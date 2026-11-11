@@ -45,6 +45,16 @@ MESA_LIB := src/broadcom/vulkan/libvulkan_broadcom.so
 MESA_ICD := src/broadcom/vulkan/broadcom_icd.$(SP_ARCH).json
 MESA_SONAME := libvulkan_broadcom.so
 MESA_ICD_NAME := broadcom_icd.json
+else ifeq ($(MESA_VARIANT),panfrost)
+MESA_BUILD := $(SP_INSTALL_PREFIX)/mesa-build-panfrost
+MESA_VARIANT_OPTIONS := $(MESA_COMMON_OPTIONS) -Dvulkan-drivers=panfrost -Dgallium-drivers= -Dllvm=disabled \
+	-Dmesa-clc=system -Dprecomp-compiler=system
+MESA_LIB := src/panfrost/vulkan/libvulkan_panfrost.so
+MESA_ICD := src/panfrost/vulkan/panfrost_icd.$(SP_ARCH).json
+MESA_SONAME := libvulkan_panfrost.so
+MESA_ICD_NAME := panfrost_icd.json
+# mesa_clc, vtn_bindgen2 and panfrost_compile of mesa-host.mk.
+MESA_ENV := PATH=$(MESA_HOST)/bin:$$PATH
 else
 MESA_BUILD := $(SP_INSTALL_PREFIX)/mesa-build
 MESA_VARIANT_OPTIONS := $(MESA_OPTIONS)
@@ -95,11 +105,11 @@ $(MESA_CROSS): mesa.mk
 # The manifest names the library by its soname: dlopen finds it among the module's libraries.
 all: $(MESA_CROSS)
 	printf '#define MESA_TAU_BUILD_ID "%s"\n' "$$(cat $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch mesa.mk lavapipe-options.mk $(MESA_CROSS) | sha256sum | cut -d' ' -f1)" > $(SP_INSTALL_PREFIX)/tau-mesa-build-id.h
-	meson setup --wipe $(MESA_BUILD) $(MESA_SRC) --cross-file $(MESA_CROSS) \
+	$(MESA_ENV) meson setup --wipe $(MESA_BUILD) $(MESA_SRC) --cross-file $(MESA_CROSS) \
 		--prefix /usr --libdir lib $(MESA_VARIANT_OPTIONS) \
-		|| meson setup $(MESA_BUILD) $(MESA_SRC) --cross-file $(MESA_CROSS) \
+		|| $(MESA_ENV) meson setup $(MESA_BUILD) $(MESA_SRC) --cross-file $(MESA_CROSS) \
 		--prefix /usr --libdir lib $(MESA_VARIANT_OPTIONS)
-	ninja -C $(MESA_BUILD) $(MESA_LIB) $(MESA_ICD)
+	$(MESA_ENV) ninja -C $(MESA_BUILD) $(MESA_LIB) $(MESA_ICD)
 	mkdir -p $(SP_INSTALL_PREFIX)/usr/lib $(SP_INSTALL_PREFIX)/usr/share/vulkan/icd.d
 	cp -f $(MESA_BUILD)/$(MESA_LIB) $(SP_INSTALL_PREFIX)/usr/lib/$(MESA_SONAME)
 	sed -e 's|"library_path": "[^"]*"|"library_path": "$(MESA_SONAME)"|' \
