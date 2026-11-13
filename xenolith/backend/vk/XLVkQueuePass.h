@@ -137,6 +137,8 @@ protected:
 	Function<void(bool)> _onPrepared;
 	bool _valid = true;
 	bool _commandsReady = false;
+	// updateMaterials found no device memory for a buffer of the set.
+	bool _materialsRefused = false;
 	bool _descriptorsReady = false;
 
 	Device *_device = nullptr;
