@@ -72,7 +72,7 @@ void PipeRenderClient::acquireFrame(uint64_t, NotNull<core::FrameRequestProxy> p
 		// Before its first frame a plane shows nothing, and the background shows through.
 		if (auto frame = it.plane->getSource()->getLatest()) {
 			input->planes.emplace_back(PlaneInput{sp::move(frame), it.state.src, it.state.dst,
-				it.state.alpha, it.state.blend, it.plane->getId()});
+				it.state.alpha, it.state.blend, it.plane->getId(), it.plane->getSource()});
 		}
 	}
 

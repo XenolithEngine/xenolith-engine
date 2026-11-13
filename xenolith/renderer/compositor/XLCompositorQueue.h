@@ -46,6 +46,8 @@ struct SP_PUBLIC PlaneInput {
 	float alpha = 1.0f;
 	PlaneBlend blend = PlaneBlend::Opaque;
 	uint32_t plane = 0;
+	// What the frames of the plane changed between two serials.
+	Rc<core::PlaneSource> source;
 };
 
 // One composed frame: the planes bottom to top, over the background.

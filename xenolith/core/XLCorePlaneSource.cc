@@ -129,6 +129,11 @@ bool PlaneFrame::init(uint64_t serial, uint32_t slot, Rc<ImageObject> &&image,
 	return _image != nullptr;
 }
 
+void PlaneFrame::setDamage(SpanView<URect> rects, bool full) {
+	_damage = rects.vec<Interface>();
+	_damageFull = full;
+}
+
 Extent2 PlaneFrame::getExtent() const {
 	auto extent = _image->getInfo().extent;
 	return Extent2(extent.width, extent.height);
@@ -196,6 +201,12 @@ void PlaneSource::publish(Rc<PlaneFrame> &&frame) {
 	Rc<PlaneFrame> released;
 	{
 		sprt::unique_lock lock(_mutex);
+		// A frame that lost the race still changed what the next one is measured against.
+		auto &record = _history[frame->getSerial() % DamageHistory];
+		record.serial = frame->getSerial();
+		record.rects = frame->getDamage().vec<Interface>();
+		record.full = frame->isDamageFull();
+
 		if (_latest && frame->getSerial() <= _latest->getSerial()) {
 			released = sp::move(frame);
 		} else {
@@ -236,6 +247,21 @@ Rc<PlaneSlotTable> PlaneSource::getSlotTable() const {
 uint64_t PlaneSource::getPublishedCount() const {
 	sprt::unique_lock lock(_mutex);
 	return _published;
+}
+
+bool PlaneSource::getDamage(uint64_t from, uint64_t to, Vector<URect> &out) const {
+	if (from > to || to - from >= DamageHistory) {
+		return false;
+	}
+	sprt::unique_lock lock(_mutex);
+	for (auto serial = from + 1; serial <= to; ++serial) {
+		auto &record = _history[serial % DamageHistory];
+		if (record.serial != serial || record.full) {
+			return false;
+		}
+		for (auto &it : record.rects) { out.emplace_back(it); }
+	}
+	return true;
 }
 
 } // namespace stappler::xenolith::core

@@ -284,6 +284,10 @@ protected:
 	bool _readyForNextFrame = false;
 	bool _waitUntilFrame = false;
 
+	// The last presented frame of a pass that tracks its damage itself, and its swapchain.
+	uint64_t _ownDamageSwapchain = 0;
+	uint64_t _ownDamageSerial = 0;
+
 	// XL_DAMAGE_DEBUG=1 - log the computed damage of every presented frame
 	bool _damageDebug = false;
 	bool _waitUntilSwapchainRecreation = false;

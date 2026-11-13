@@ -29,6 +29,12 @@
 #include "XLCoreAttachment.h"
 #include "SPRaster.h"
 
+namespace STAPPLER_VERSIONIZED stappler::xenolith::core {
+
+class SwapchainImage;
+
+}
+
 namespace STAPPLER_VERSIONIZED stappler::xenolith::soft {
 
 class Loop;
@@ -108,6 +114,9 @@ protected:
 
 	// The pass wrote its output itself, not through a direct scanout: present() must copy it.
 	static void markShadowComposed();
+
+	// The swapchain image this pass presents, or null.
+	core::SwapchainImage *getPresentedImage(core::FrameQueue &) const;
 
 	// Resolve the subpass output into a rasterizer target and record it. Returns false when it has
 	// no usable colour output; leaves `item.buffer` empty when there is nothing to draw, which ends

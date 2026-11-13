@@ -28,10 +28,59 @@
 #if MODULE_XENOLITH_RENDERER_COMPOSITOR_SOFT
 
 #include "XLSoftQueuePass.h"
+#include "XLCoreFrameRequest.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::compositor::soft {
 
 namespace sf = stappler::xenolith::soft;
+
+// What each output image holds, so that a frame composes only what changed since that image's
+// last frame, and nothing when the planes show what they showed.
+class SP_PUBLIC CompositorDamage {
+public:
+	static constexpr uint32_t History = 8;
+	static constexpr size_t MaxRects = 8;
+
+	// The regions of image `slot` of the swapchain of `serial` to compose for `input`, pairwise disjoint; empty
+	// when it already holds this frame. False: the whole image. `present` is what changed since
+	// the previous frame.
+	bool update(const PlaneSetInput *, uint64_t swapchain, uint32_t slot, Extent2,
+			Vector<URect> &redraw, core::FrameRequest::PresentDamage &present);
+
+	// The image was not composed: it holds nothing known.
+	void invalidate(uint64_t swapchain, uint32_t slot);
+
+	// At most MaxRects pairwise disjoint regions; false when they would cover most of the image.
+	static bool normalize(Vector<URect> &, Extent2);
+
+protected:
+	struct PlaneRecord {
+		uint32_t plane = 0;
+		uint64_t serial = 0;
+		Rc<core::PlaneSource> source;
+		URect src;
+		IRect dst;
+		float alpha = 1.0f;
+		PlaneBlend blend = PlaneBlend::Opaque;
+		Extent2 extent;
+	};
+
+	struct HistoryEntry {
+		uint64_t frame = 0;
+		Vector<URect> rects;
+		bool full = true;
+	};
+
+	sprt::mutex _mutex;
+	uint64_t _frame = 0;
+	bool _valid = false;
+	Color4F _background;
+	Extent2 _extent;
+	Vector<PlaneRecord> _planes;
+	HistoryEntry _history[History];
+	uint64_t _swapchain = 0;
+	Vector<uint64_t> _slots; // the frame each image holds, 0 - unknown
+};
 
 // Blends the planes of a PlaneSetInput into the output image, in row bands on the thread pool.
 class SP_PUBLIC CompositorPassHandle : public sf::QueuePassHandle {
@@ -59,8 +108,12 @@ public:
 	const core::AttachmentData *getOutput() const { return _output; }
 	const core::AttachmentData *getPlaneSet() const { return _planeSet; }
 
+	CompositorDamage &getDamage() { return _damage; }
+
 protected:
 	using core::QueuePass::init;
+
+	CompositorDamage _damage;
 
 	const core::AttachmentData *_output = nullptr;
 	const core::AttachmentData *_planeSet = nullptr;

@@ -245,6 +245,11 @@ void Swapchain::SwapchainData::invalidate(Device &dev) {
 	presentSemaphores.clear();
 }
 
+uint64_t Swapchain::makeSerial() {
+	static sprt::atomic<uint64_t> s_next{1};
+	return s_next.fetch_add(1);
+}
+
 Swapchain::~Swapchain() {
 	invalidate();
 	_surface = nullptr;

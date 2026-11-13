@@ -732,6 +732,10 @@ static core::SwapchainImage *QueuePassHandle_presentedImage(core::FrameQueue &q,
 	return nullptr;
 }
 
+core::SwapchainImage *QueuePassHandle::getPresentedImage(core::FrameQueue &q) const {
+	return QueuePassHandle_presentedImage(q, _data);
+}
+
 bool QueuePassHandle::computeRedrawArea(core::FrameQueue &q, const raster::Target &target,
 		Vector<URect> &areas) {
 	areas.clear();

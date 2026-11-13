@@ -136,6 +136,12 @@ public:
 	void setContentClock(uint64_t val) { _contentClock = val; }
 	uint64_t getContentClock() const { return _contentClock; }
 
+	// What differs from the frame of the previous serial, in the frame's pixels. Full unless the
+	// backend knows: an empty list that is not full is the same picture.
+	void setDamage(SpanView<URect> rects, bool full);
+	SpanView<URect> getDamage() const { return _damage; }
+	bool isDamageFull() const { return _damageFull; }
+
 	// On the loop thread: `cb` gets the lock once it is granted - at once, or later on the loop
 	// thread, when the readers ahead of it let go. Waiters are served in order.
 	void lock(PlaneFrameAccess, NotNull<Loop>, LockCallback &&cb);
@@ -156,6 +162,8 @@ protected:
 
 	uint64_t _serial = 0;
 	uint64_t _contentClock = 0;
+	Vector<URect> _damage;
+	bool _damageFull = true;
 	uint32_t _slot = 0;
 	Rc<ImageObject> _image;
 	Rc<PlaneSlotTable> _slots;
@@ -199,8 +207,21 @@ public:
 
 	uint64_t getPublishedCount() const;
 
+	// The union of what changed from frame `from` to frame `to` (serials), in the window's pixels.
+	// False when it is not known for every frame between them, or one of them changed whole.
+	bool getDamage(uint64_t from, uint64_t to, Vector<URect> &out) const;
+
 protected:
+	struct DamageRecord {
+		uint64_t serial = 0;
+		Vector<URect> rects;
+		bool full = true;
+	};
+
+	static constexpr uint32_t DamageHistory = 16;
+
 	mutable sprt::mutex _mutex;
+	DamageRecord _history[DamageHistory];
 	Rc<PlaneFrame> _latest;
 	Rc<PlaneSlotTable> _slots;
 	Listener _listener;

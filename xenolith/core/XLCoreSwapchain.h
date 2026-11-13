@@ -55,6 +55,8 @@ struct SP_PUBLIC PresentInfo {
 	uint64_t presentWindow = 0;
 	SpanView<URect> damage;
 	uint64_t contentClock = 0; // FrameRequest::getContentClock of the frame, 0 - unknown
+	// The frame is the presented one again; `damage` then holds the smallest legal region.
+	bool unchanged = false;
 };
 
 // Turns "current frame vs a stored snapshot of what was drawn" into a list of damaged rectangles.
@@ -147,6 +149,9 @@ public:
 	const SwapchainConfig &getConfig() const { return _config; }
 	const SurfaceInfo &getSurfaceInfo() const { return _surfaceInfo; }
 
+	// Unique in the process: a new swapchain never equals one that is gone.
+	uint64_t getSerial() const { return _serial; }
+
 	uint32_t getAcquiredImagesCount() const { return _acquiredImages; }
 	uint64_t getPresentedFramesCount() const { return _presentedFrames; }
 
@@ -181,6 +186,8 @@ public:
 protected:
 	using core::Object::init;
 
+	static uint64_t makeSerial();
+
 	ImageViewInfo getSwapchainImageViewInfo(const ImageInfo &image) const;
 
 	bool _deprecated = false; // should we recreate swapchain
@@ -193,6 +200,7 @@ protected:
 	uint32_t _acquiredImages = 0;
 	uint64_t _presentedFrames = 0;
 	uint64_t _presentTime = 0;
+	uint64_t _serial = makeSerial();
 
 	sprt::mutex _resourceMutex;
 	Rc<Surface> _surface;
