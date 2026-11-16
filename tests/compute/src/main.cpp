@@ -19,6 +19,8 @@ and does not come up is a failure. XL_COMPUTE_DEVICE picks a device index, XL_CO
 turns the validation layer on. */
 
 #include "ComputeHarness.h"
+#include "XLCoreFrameRequest.h"
+#include "XLCoreFrameQueue.h"
 
 #include "SPPlatform.h"
 
@@ -45,6 +47,105 @@ void check(bool ok, StringView name, StringView detail = StringView()) {
 }
 
 uint64_t now() { return sp::platform::clock(ClockType::Monotonic); }
+
+class LeaseDevice final : public core::Device {
+public:
+	bool init() {
+		auto &family = _families.emplace_back();
+		family.index = 0;
+		family.count = 1;
+		family.flags = family.preferred = core::QueueFlags::Graphics;
+		family.queues.emplace_back(Rc<core::DeviceQueue>::create(*this, 0, family.flags));
+		return true;
+	}
+};
+
+class LeaseFrame final : public core::FrameHandle {
+public:
+	using FrameHandle::init;
+
+	void invalidate() override { _valid = false; }
+
+protected:
+	bool setup() override { return true; }
+};
+
+void checkQueueLeases(Rig &rig) {
+	auto &loop = *rig.getLoop();
+	auto device = Rc<LeaseDevice>::create();
+	auto graph = Rc<core::Queue>::create(core::Queue::Builder("queue-leases"));
+	auto makeFrame = [&] {
+		return Rc<LeaseFrame>::create(loop, *device, Rc<core::FrameRequest>::create(graph), 0);
+	};
+	constexpr auto flags = core::QueueFlags::Graphics;
+
+	for (uint32_t cancelled : {1u, 3u}) {
+		for (uint32_t successor : {0u, 1u, 2u}) {
+			auto queue = device->tryAcquireQueue(flags);
+			check(bool(queue), "queue-leases/available");
+			if (!queue) {
+				device->invalidateQueueWaiters();
+				return;
+			}
+			auto identity = queue.get();
+			uint32_t acquired = 0, invalidated = 0;
+			for (uint32_t i = 0; i < cancelled; ++i) {
+				auto frame = makeFrame();
+				device->acquireQueue(flags, *frame,
+						[&](core::FrameHandle &, const Rc<core::DeviceQueue> &) { ++acquired; },
+						[&](core::FrameHandle &) {
+					++invalidated;
+					check(!device->tryAcquireQueue(flags), "queue-leases/cancel-unlocked");
+				});
+				frame->invalidate();
+			}
+			if (successor == 1) {
+				device->acquireQueue(flags, loop,
+						[&](core::Loop &, const Rc<core::DeviceQueue> &value) {
+					++acquired;
+					check(value.get() == identity, "queue-leases/same-queue");
+					device->releaseQueue(Rc<core::DeviceQueue>(value));
+				}, [&](core::Loop &) { ++invalidated; });
+			} else if (successor == 2) {
+				auto frame = makeFrame();
+				device->acquireQueue(flags, *frame,
+						[&](core::FrameHandle &owner, const Rc<core::DeviceQueue> &value) {
+					++acquired;
+					check(value.get() == identity && value->getFrameIndex() == owner.getOrder(),
+							"queue-leases/frame-owner");
+					device->releaseQueue(Rc<core::DeviceQueue>(value));
+				}, [&](core::FrameHandle &) { ++invalidated; });
+			}
+			device->releaseQueue(sp::move(queue));
+			check(!queue, "queue-leases/release-consumes");
+			check(invalidated == cancelled && acquired == uint32_t(successor != 0),
+					"queue-leases/cancel-and-serve");
+			queue = device->tryAcquireQueue(flags);
+			check(queue.get() == identity && !device->tryAcquireQueue(flags),
+					"queue-leases/one-queue-retained");
+			if (queue) {
+				device->releaseQueue(sp::move(queue));
+			}
+			device->invalidateQueueWaiters();
+		}
+	}
+	auto queue = device->tryAcquireQueue(flags);
+	uint32_t acquired = 0, invalidated = 0;
+	device->acquireQueue(flags, loop, [&](core::Loop &, const Rc<core::DeviceQueue> &) {
+		++acquired;
+	}, [&](core::Loop &) { ++invalidated; });
+	loop.stop();
+	check(rig.pump([&] { return !loop.isRunning(); }, 5'000), "queue-leases/loop-stopped");
+	if (queue) {
+		device->releaseQueue(sp::move(queue));
+	}
+	queue = device->tryAcquireQueue(flags);
+	check(acquired == 0 && invalidated == 1 && bool(queue), "queue-leases/stopped-loop-retains");
+	if (queue) {
+		device->releaseQueue(sp::move(queue));
+	}
+	device->invalidateQueueWaiters();
+}
 
 #if LINUX
 uint32_t countOpenFds() {
@@ -181,6 +282,9 @@ int performPath(FencePath path) {
 		check(path == FencePath::Export ? exported > 0 : exported == 0, name("fences-used"),
 				toString(exported, " fences exported"));
 
+		watchdogArm(name("queue-leases"), 30);
+		checkQueueLeases(rig);
+		watchdogDisarm();
 		tearDown(rig, name("roundtrip"));
 	}
 
