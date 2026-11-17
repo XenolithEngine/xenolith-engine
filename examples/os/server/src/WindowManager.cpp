@@ -471,7 +471,9 @@ void WindowManager::handleProcessExit(App *app, int exitCode, Status status) {
 		}
 	}
 
-	if (!_started || _mode != Mode::Shell || app->role == Role::Application) {
+	// Cancellation ends supervision, including when the app looper is being torn down.
+	if (!_started || status == Status::ErrorCancelled || _mode != Mode::Shell
+			|| app->role == Role::Application) {
 		sendApps();
 		return;
 	}

@@ -55,10 +55,13 @@ Stage `wm` (M11): the full window manager - no XL_WM_APPS, so the server launche
 
 Without `--stage` every stage runs.
 
+Stage `shutdown`: quit with both system processes running, then with either process waiting
+to restart. Cancelling process watches and restart timers must leave the server with exit 0.
+
 `--soak SECONDS` runs a long mixed load instead - animation, screenshots, plane alpha, pause and
 resume in turn - and checks that the host never stops composing and the server exits cleanly.
 
-    tests/window/wm-compositor-check.py [--stage basic|input|wm] [--gapi soft|vulkan] [--soak SECONDS]
+    tests/window/wm-compositor-check.py [--stage basic|input|wm|shutdown] [--gapi soft|vulkan] [--soak SECONDS]
             [path-to-wmserver] [path-to-clientapp]
 
 Without paths the debug builds of this checkout are used; clientapp is looked for next to the
@@ -888,6 +891,31 @@ def run_wm(server_bin, client_bin, gapi):
     check_log(gapi)
 
 
+def run_shutdown(server_bin, client_bin, gapi):
+    for role in (None, "shell", "shade"):
+        print(f"== shutdown ({gapi}, restart={role})")
+        proc, s = start_server(server_bin, client_bin, gapi, shell=True)
+        try:
+            st = wait_state(s, lambda st: all(plane_of(st, name).get("shown")
+                    for name in ("shell", "shade")), timeout=30.0)
+            ready = all(plane_of(st, name).get("shown") for name in ("shell", "shade"))
+            check("shutdown: both system processes have drawn", ready)
+            if ready and role:
+                inspector = app_by_label(st, role).get("inspector", "")
+                pid = pid_of(inspector) if inspector else None
+                check("shutdown: the system process is found", pid is not None, role)
+                if pid:
+                    os.kill(pid, signal.SIGKILL)
+                    st = wait_state(s, lambda st: not app_by_label(st, role).get("running"),
+                            timeout=5.0)
+                    check("shutdown: the killed process is waiting to restart",
+                            not app_by_label(st, role).get("running"), role)
+        finally:
+            code = quit_server(proc, s)
+            check("shutdown: the server exits with 0", code == 0, code)
+        check_log(gapi)
+
+
 def check_log(gapi):
     text = open(SERVER_LOG, errors="replace").read()
     errors = [l.rstrip() for l in text.splitlines() if l.startswith("[E]")]
@@ -973,7 +1001,7 @@ def default_binary(project, name, near=None):
 
 def main():
     args = sys.argv[1:]
-    stages, gapis, soak, paths = ["basic", "input", "wm"], ["vulkan", "soft"], 0, []
+    stages, gapis, soak, paths = ["basic", "input", "wm", "shutdown"], ["vulkan", "soft"], 0, []
     while args:
         a = args.pop(0)
         if a == "--stage":
@@ -993,7 +1021,7 @@ def main():
             raise SystemExit(f"not built: {b}")
 
     for stage in stages:
-        if stage not in ("basic", "input", "wm"):
+        if stage not in ("basic", "input", "wm", "shutdown"):
             raise SystemExit(f"unknown stage: {stage}")
     for gapi in gapis:
         if soak > 0:
@@ -1004,8 +1032,10 @@ def main():
                 run_basic(server_bin, client_bin, gapi)
             elif stage == "input":
                 run_input(server_bin, client_bin, gapi)
-            else:
+            elif stage == "wm":
                 run_wm(server_bin, client_bin, gapi)
+            else:
+                run_shutdown(server_bin, client_bin, gapi)
 
     print(f"{rc.checks} checks, {rc.failures} failures")
     if rc.failures:
