@@ -522,3 +522,22 @@ To keep the project portable in git:
 
 * Open the project file in a text editor (*.xcodeproj -> Show Package Contents -> project.pbxproj)
 * Replace absolute paths starting with /Users with relative ones
+
+## Compositor text sessions
+
+`window` with `op=text-session` reads a local native window's identity, generation,
+request serial, enablement and focus without returning its text. `action=observe`
+installs a counter of processor/focus notifications. `action=insert|cancel` takes
+`identity`, `generation` and `request` from that snapshot and reports `accepted`.
+These commands run on the context thread, like a compositor keyboard.
+
+`NativeWindow::setTextInputObserver` observes the processor directly; the checked
+`performTextInput(session, command)` refuses stale sessions and unfocused windows.
+Observers queue commands after the current state publication. Window teardown ends
+capture and removes the observer. A compositor keeps the window alive while holding
+its local address; the session token is never a remote authentication credential.
+
+`TextInputManager` assigns unique window request tags and restores the handler's
+original tag for callbacks. Replacing the handler discards earlier mappings, so
+an echo from another field cannot change the current field or release its capture.
+The remote request/state arrays and their serial slot retain their format.

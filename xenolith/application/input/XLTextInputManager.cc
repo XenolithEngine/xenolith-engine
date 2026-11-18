@@ -73,6 +73,7 @@ bool TextInputManager::init(NotNull<Director> d) {
 }
 
 bool TextInputManager::run(TextInputHandler *h, TextInputRequest &&req) {
+	_requestTags.clear();
 	auto oldH = _handler;
 	_handler = h;
 
@@ -90,6 +91,8 @@ bool TextInputManager::run(TextInputHandler *h, TextInputRequest &&req) {
 
 	_state = req.getState();
 
+	_requestTags.emplace(++_requestSerial, req.serial);
+	req.serial = _requestSerial;
 	_director->getRenderServer()->acquireTextInput(move(req));
 	return true;
 }
@@ -111,6 +114,8 @@ bool TextInputManager::update(TextInputHandler *h, TextInputRequest &&req) {
 	}
 
 	_state = move(newState);
+	_requestTags.emplace(++_requestSerial, req.serial);
+	req.serial = _requestSerial;
 	_director->getRenderServer()->acquireTextInput(move(req));
 	return true;
 }
@@ -136,6 +141,7 @@ TextCursor TextInputManager::getCursor() const { return _state.cursor; }
 TextCursor TextInputManager::getMarked() const { return _state.marked; }
 
 void TextInputManager::cancel() {
+	_requestTags.clear();
 	if (_handler) {
 		auto copy = _state;
 		copy.enabled = false;
@@ -153,7 +159,13 @@ void TextInputManager::cancel() {
 bool TextInputManager::isEnabled() const { return _state.enabled; }
 
 void TextInputManager::handleInputUpdate(const TextInputState &state) {
+	auto tag = _requestTags.find(state.serial);
+	if (!_handler || tag == _requestTags.end()) {
+		return;
+	}
 	_state = state;
+	_state.serial = tag->second;
+	_requestTags.erase(_requestTags.begin(), tag);
 
 	if (!_state.enabled) {
 		cancel();

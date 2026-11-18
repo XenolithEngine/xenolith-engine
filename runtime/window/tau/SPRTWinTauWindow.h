@@ -77,8 +77,9 @@ public:
 
 	bool init(NotNull<TauContextController>, Rc<WindowInfo> &&);
 
-	virtual void mapWindow() override { }
-	virtual void unmapWindow() override { }
+	virtual void mapWindow() override;
+	virtual void unmapWindow() override;
+	virtual bool isMapped() const override { return _mapped; }
 	virtual bool close() override;
 
 	virtual Extent2 getExtent() const override { return _extent; }
@@ -99,9 +100,10 @@ public:
 
 protected:
 	virtual bool updateTextInput(const TextInputRequest &, TextInputFlags = TextInputFlags::RunIfDisabled) override {
-		return false;
+		_textInput->handleInputEnabled(true);
+		return true;
 	}
-	virtual void cancelTextInput() override { }
+	virtual void cancelTextInput() override { _textInput->handleInputEnabled(false); }
 
 	bool connect(bool wait);
 	void teardown();
@@ -156,6 +158,7 @@ protected:
 	Rect _last = {0, 0, 0, 0}; // the damage of the last frame shown, without the one before it
 	uint32_t _stride = 0;
 	Extent2 _extent;
+	bool _mapped = false;
 	bool _closed = false;
 	bool _lost = false;
 	uint64_t _lostTriedUs = 0;

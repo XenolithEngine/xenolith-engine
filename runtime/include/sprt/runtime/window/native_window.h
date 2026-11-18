@@ -39,6 +39,17 @@ namespace sprt::window {
 
 class ContextController;
 
+// Local compositor address; request serials remain application-defined and unchanged on the wire.
+struct TextInputSession {
+	uint64_t window = 0;
+	uint64_t generation = 0;
+	uint64_t serial = 0;
+	bool enabled = false;
+	bool focused = false;
+
+	bool operator==(const TextInputSession &) const = default;
+};
+
 class SPRT_API NativeWindow : public Ref {
 public:
 	using InputEventData = sprt::window::InputEventData;
@@ -132,9 +143,13 @@ public:
 	void acquireTextInput(const TextInputRequest &);
 	void releaseTextInput();
 
-	// Drive this window's TextInputProcessor as the platform IME would. Used by a test harness to
-	// reproduce composition, autocorrection and paste - edits that arrive without a keystroke and
-	// therefore cannot be injected as input events. Context thread.
+	// Context thread. Observers must queue edits; the processor may still be publishing its state.
+	using TextInputObserver = Function<void(const TextInputSession &, const TextInputState &)>;
+	void setTextInputObserver(TextInputObserver &&);
+	TextInputSession getTextInputSession() const;
+	bool performTextInput(const TextInputSession &, const TextInputCommand &);
+
+	// Context thread: drive the processor as an IME, including edits without a keystroke.
 	void performTextInput(const TextInputCommand &);
 
 	void setAppWindow(Rc<AppWindow> &&);
@@ -207,7 +222,15 @@ protected:
 
 	Rc<ContextController> _controller;
 	Rc<WindowInfo> _info;
+	friend class ContextController;
+	void notifyTextInputObserver();
+	void retireTextInput();
+
 	Rc<TextInputProcessor> _textInput;
+	TextInputObserver _textInputObserver;
+	uint64_t _textInputWindow = 0;
+	uint64_t _textInputGeneration = 0;
+	bool _textInputRetired = false;
 
 	Rc<AppWindow> _appWindow;
 

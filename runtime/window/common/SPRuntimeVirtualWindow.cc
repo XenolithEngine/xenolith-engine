@@ -197,9 +197,7 @@ void VirtualWindow::updateVirtualState(WindowState mask, bool value) {
 	updateState(0, value ? (_info->state | managed) : (_info->state & ~managed));
 }
 
-// There is no on-screen keyboard to raise, but the window still stands in for the IME, so text input
-// works through the shared TextInputProcessor exactly as on the headless window: events delivered to
-// handleInputEvents are intercepted by it, and performTextInput() reproduces composition.
+// The virtual window owns its processor; the compositor observes it through NativeWindow.
 bool VirtualWindow::updateTextInput(const TextInputRequest &, TextInputFlags) {
 	if (_textInput) {
 		_textInput->handleInputEnabled(true);

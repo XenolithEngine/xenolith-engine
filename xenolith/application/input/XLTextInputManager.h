@@ -30,14 +30,7 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith {
 class Director;
 class TextInputManager;
 
-// TextInputHandler used to capture text input
-// - Only one handler can be active for one view, new running handler will displace old one
-// - Owner is responsible for handler's existence and callback's correctness when handler
-// is active (attached to manager)
-// - setString/setCursor has no meaning if handler is not active
-// - Whole input string from handler will be transferred to device input manager, so, try to
-// keep it small (e.g. when working with paragraphs, send only current paragraph). Large
-// strings can significantly reduce performance
+// One active handler per window; its owner keeps it alive while attached to the manager.
 struct SP_PUBLIC TextInputHandler {
 	Function<void(const TextInputState &)> onData;
 
@@ -88,6 +81,9 @@ protected:
 	Director *_director = nullptr;
 	TextInputHandler *_handler = nullptr;
 
+	// Wire tags identify requests across handlers; callbacks retain the handler's original serial.
+	uint64_t _requestSerial = 0;
+	Map<uint64_t, uint64_t> _requestTags;
 	TextInputState _state;
 };
 
