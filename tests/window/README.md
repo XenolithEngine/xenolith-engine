@@ -541,3 +541,15 @@ its local address; the session token is never a remote authentication credential
 original tag for callbacks. Replacing the handler discards earlier mappings, so
 an echo from another field cannot change the current field or release its capture.
 The remote request/state arrays and their serial slot retain their format.
+
+`performTextInputKey(session, key, select)` uses the same session guard for arrows,
+Home/End, Tab and Enter. It delivers a press/release pair to that window's existing input
+route; other key codes are refused. The local `text-session` inspector probe also accepts
+`action=key`, `select`, `backspace` and `delete`, with the same identity/generation/request.
+The `text` inspector command's marked range is relative to its inserted text, as on the
+native IME API; the returned state's marked range is absolute within the field.
+
+With `XL_CLIENT_SECOND_FIELD=1`, `client-field op=set` prepares synthetic test text, cursor,
+limit and Return type. `multiline=true` replaces the selected fixture with a `TextView`.
+`client-text` reports accept counts as well as the field state. These are inspector fixtures,
+not a compositor's application-message protocol.

@@ -215,6 +215,37 @@ bool NativeWindow::performTextInput(const TextInputSession &session, const TextI
 	return true;
 }
 
+bool NativeWindow::performTextInputKey(const TextInputSession &session, InputKeyCode key,
+		bool select) {
+	auto current = getTextInputSession();
+	if (!current.enabled || !current.focused || current != session) {
+		return false;
+	}
+	switch (key) {
+	case InputKeyCode::LEFT:
+	case InputKeyCode::RIGHT:
+	case InputKeyCode::UP:
+	case InputKeyCode::DOWN:
+	case InputKeyCode::HOME:
+	case InputKeyCode::END:
+	case InputKeyCode::TAB:
+	case InputKeyCode::ENTER: break;
+	default: return false;
+	}
+	InputEventData press;
+	press.id = 0x8000'0000U | uint32_t(key);
+	press.event = InputEventName::KeyPressed;
+	press.input.modifiers = select ? InputModifier::Shift : InputModifier::None;
+	press.key.keycode = key;
+	press.key.compose = InputKeyComposeState::Nothing;
+	press.key.keysym = 0;
+	press.key.keychar = key == InputKeyCode::ENTER ? U'\n' : 0;
+	auto release = press;
+	release.event = InputEventName::KeyReleased;
+	handleInputEvents(Vector<InputEventData>{press, release});
+	return true;
+}
+
 void NativeWindow::retireTextInput() {
 	_textInputRetired = true;
 	releaseTextInput();

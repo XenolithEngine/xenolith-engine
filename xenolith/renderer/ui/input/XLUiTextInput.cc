@@ -1347,7 +1347,13 @@ bool TextInput::validateInput(TextInputState &state) {
 	}
 
 	if (_maxChars > 0 && state.size() > _maxChars) {
-		state.string = TextInputString::create(WideStringView(state.getStringView(), 0, _maxChars));
+		auto text = state.getStringView();
+		auto end = _maxChars;
+		if (end > 0 && sprt::unicode::isUtf16HighSurrogate(text[end - 1])
+				&& sprt::unicode::isUtf16LowSurrogate(text[end])) {
+			--end;
+		}
+		state.string = TextInputString::create(text.sub(0, end));
 		changed = true;
 	}
 
@@ -1424,7 +1430,13 @@ uint32_t TextInput::offsetCursor(int32_t delta) const {
 		from = activeCursorPosition(cursor);
 	}
 
-	return uint32_t(math::clamp(from + delta, int64_t(0), size));
+	auto target = uint32_t(math::clamp(from + delta, int64_t(0), size));
+	auto text = _inputState.getStringView();
+	if (target > 0 && target < text.size() && sprt::unicode::isUtf16HighSurrogate(text[target - 1])
+			&& sprt::unicode::isUtf16LowSurrogate(text[target])) {
+		target = delta > 0 ? target + 1 : target - 1;
+	}
+	return target;
 }
 
 void TextInput::moveCursor(uint32_t target, bool select) {

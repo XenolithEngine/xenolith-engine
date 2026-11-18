@@ -1172,7 +1172,13 @@ uint32_t TextView::offsetGlobal(int32_t delta) const {
 		from = activeGlobal();
 	}
 
-	return uint32_t(math::clamp(from + delta, int64_t(0), size));
+	auto target = uint32_t(math::clamp(from + delta, int64_t(0), size));
+	auto text = _doc.getView();
+	if (target > 0 && target < text.size() && sprt::unicode::isUtf16HighSurrogate(text[target - 1])
+			&& sprt::unicode::isUtf16LowSurrogate(text[target])) {
+		target = delta > 0 ? target + 1 : target - 1;
+	}
+	return target;
 }
 
 void TextView::moveGlobal(uint32_t target, bool select) {

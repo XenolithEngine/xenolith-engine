@@ -196,10 +196,10 @@ print("== 8. composition (marked text) ==")
 before = state()["changeCallbacks"]
 s.invoke("text-input.set-cursor", widget="plain", start=4, length=0, settle=0.0)
 step()
-s.ok("text", op="marked", text="にほ", markedStart=4, markedLength=2)
+s.ok("text", op="marked", text="にほ", markedStart=0, markedLength=2)
 step()
 st = state()
-expect(st["markedLength"] == 2, "marked range reported", st)
+expect(st["markedStart"] == 4 and st["markedLength"] == 2, "marked range reported", st)
 expect(st["changeCallbacks"] == before, "no change callback while composing",
        f"{st['changeCallbacks']} vs {before}")
 s.ok("text", op="unmark")

@@ -32,8 +32,8 @@
 #include <sprt/cxx/atomic>
 #include <sprt/runtime/platform.h>
 
-#include <cmath>
-#include <cstdlib>
+#include <math.h>
+#include <stdlib.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::soft {
 

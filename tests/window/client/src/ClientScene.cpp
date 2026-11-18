@@ -34,6 +34,7 @@
 #include "XLClientContext.h"
 #include "XLSceneInspector.h"
 #include "XLUiTextInput.h"
+#include "XLUiTextView.h"
 #include "XLTextInputManager.h"
 #include "XLUiStyleResolver.h"
 #include "XLUiSelect.h"
@@ -104,6 +105,16 @@ bool ClientScene::init(NotNull<AppThread> app, NotNull<core::RenderServerChannel
 		_secondInput->setCaretBlink(false);
 		_secondInput->setContentSize(Size2(320.0f, 48.0f));
 		_secondInput->setPosition(Vec2(48.0f, 48.0f));
+		_input->setNavigateCallback([this](bool) {
+			_secondInput->focus();
+			return true;
+		});
+		_secondInput->setNavigateCallback([this](bool) {
+			_input->focus();
+			return true;
+		});
+		_input->setEnterCallback([this] { ++_accepts[0]; });
+		_secondInput->setEnterCallback([this] { ++_accepts[1]; });
 	}
 
 	_select = content->addChild(Rc<ui::Select>::create(), ZOrder(2));
@@ -575,6 +586,7 @@ void ClientScene::registerTextCommand() {
 		result.setInteger(marked.start, "markedStart");
 		result.setInteger(marked.length, "markedLength");
 		result.setBool(input->isFocused(), "focused");
+		result.setInteger(_accepts[args.getInteger("field") == 2 ? 1 : 0], "accepts");
 		done(sp::move(result));
 	});
 }
@@ -629,6 +641,39 @@ void ClientScene::registerInputCommand() {
 				state.enabled = req.hasValue("enabled") ? req.getBool("enabled") : true;
 				state.string = sprt::window::TextInputString::create(u"stale");
 				manager->handleInputUpdate(state);
+			} else if (req.getString("op") == "set") {
+				if (req.hasValue("limit")) {
+					input->setMaxChars(size_t(req.getInteger("limit")));
+				}
+				if (req.hasValue("text")) {
+					input->setText(req.getString("text"));
+				}
+				if (req.hasValue("cursor")) {
+					input->setCursor(TextCursor(uint32_t(req.getInteger("cursor")),
+							uint32_t(req.getInteger("length"))));
+				}
+				if (req.hasValue("multiline")) {
+					auto view = req.getBool("multiline") ? Rc<ui::TextView>::create() : nullptr;
+					if (view) {
+						input->blur();
+						getContent()->removeChild(input);
+						view->setContentSize(Size2(320, 96));
+						view->setPosition(Vec2(48, 160));
+						view->setCaretBlink(false);
+						input = getContent()->addChild(view, ZOrder(1));
+						if (req.getInteger("field") == 2) {
+							_secondInput = input;
+						} else {
+							_input = input;
+						}
+						input->focus();
+					}
+				}
+				if (req.hasValue("next")) {
+					input->setInputType(TextInputType::Text
+							| (req.getBool("next") ? TextInputType::ReturnKeyNext
+												   : TextInputType::ReturnKeyDone));
+				}
 			} else if (req.getString("op") == "blur") {
 				input->blur();
 				if (_inputListener) {

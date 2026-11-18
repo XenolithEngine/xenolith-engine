@@ -1454,7 +1454,12 @@ void SceneInspector::handleWindow(NotNull<Session> session, int64_t serial, Valu
 				const Value &req = request;
 				if (req.getString("action") == "observe") {
 					native->setTextInputObserver([probe](const auto &, const auto &) { ++probe->updates; });
-				} else if (req.getString("action") == "insert" || req.getString("action") == "cancel") {
+				} else if (req.getString("action") == "insert"
+						|| req.getString("action") == "cancel"
+						|| req.getString("action") == "select"
+						|| req.getString("action") == "backspace"
+						|| req.getString("action") == "delete"
+						|| req.getString("action") == "key") {
 					sprt::window::TextInputSession target{
 						uint64_t(req.getInteger("identity")), uint64_t(req.getInteger("generation")),
 						uint64_t(req.getInteger("request")), true, true};
@@ -1465,7 +1470,22 @@ void SceneInspector::handleWindow(NotNull<Session> session, int64_t serial, Valu
 					command.text.resize(sprt::unicode::getUtf16Length(text));
 					size_t size = command.text.size();
 					sprt::unicode::toUtf16(command.text.data(), size, text, &size);
-					result.setBool(native->performTextInput(target, command), "accepted");
+					if (req.getString("action") == "select") {
+						command.replacement = core::TextCursor(uint32_t(req.getInteger("cursor")),
+								uint32_t(req.getInteger("length")));
+					} else if (req.getString("action") == "backspace") {
+						command.op = core::TextInputCommandOp::DeleteBackward;
+					} else if (req.getString("action") == "delete") {
+						command.op = core::TextInputCommandOp::DeleteForward;
+					}
+					if (req.getString("action") == "key") {
+						result.setBool(native->performTextInputKey(target,
+											   parseKeyCodeName(req.getString("key")),
+											   req.getBool("select")),
+								"accepted");
+					} else {
+						result.setBool(native->performTextInput(target, command), "accepted");
+					}
 				}
 				auto target = native->getTextInputSession();
 				result.setInteger(int64_t(target.window), "identity");

@@ -94,6 +94,50 @@ InputKeyCode hidKey(uint32_t usage) {
 	return InputKeyCode::Unknown;
 }
 
+char32_t hidChar(InputKeyCode code, InputModifier modifiers) {
+	if (hasFlag(modifiers, InputModifier::Ctrl) || hasFlag(modifiers, InputModifier::Alt)
+			|| hasFlag(modifiers, InputModifier::Mod4)) {
+		return 0;
+	}
+	const bool shift = hasFlag(modifiers, InputModifier::Shift);
+	if (code >= InputKeyCode::A && code <= InputKeyCode::Z) {
+		const bool upper = shift != hasFlag(modifiers, InputModifier::CapsLock);
+		return char32_t(code) + (upper ? 0 : U'a' - U'A');
+	}
+	if (code >= InputKeyCode::_0 && code <= InputKeyCode::_9) {
+		return shift ? U")!@#$%^&*("[uint32_t(code) - uint32_t(InputKeyCode::_0)] : char32_t(code);
+	}
+	if (code >= InputKeyCode::KP_0 && code <= InputKeyCode::KP_9) {
+		return hasFlag(modifiers, InputModifier::NumLock)
+				? U'0' + uint32_t(code) - uint32_t(InputKeyCode::KP_0)
+				: 0;
+	}
+	switch (code) {
+	case InputKeyCode::SPACE: return U' ';
+	case InputKeyCode::APOSTROPHE: return shift ? U'"' : U'\'';
+	case InputKeyCode::COMMA: return shift ? U'<' : U',';
+	case InputKeyCode::MINUS: return shift ? U'_' : U'-';
+	case InputKeyCode::PERIOD: return shift ? U'>' : U'.';
+	case InputKeyCode::SLASH: return shift ? U'?' : U'/';
+	case InputKeyCode::SEMICOLON: return shift ? U':' : U';';
+	case InputKeyCode::EQUAL: return shift ? U'+' : U'=';
+	case InputKeyCode::LEFT_BRACKET: return shift ? U'{' : U'[';
+	case InputKeyCode::BACKSLASH: return shift ? U'|' : U'\\';
+	case InputKeyCode::RIGHT_BRACKET: return shift ? U'}' : U']';
+	case InputKeyCode::GRAVE_ACCENT: return shift ? U'~' : U'`';
+	case InputKeyCode::KP_DECIMAL: return hasFlag(modifiers, InputModifier::NumLock) ? U'.' : 0;
+	case InputKeyCode::KP_DIVIDE: return U'/';
+	case InputKeyCode::KP_MULTIPLY: return U'*';
+	case InputKeyCode::KP_SUBTRACT: return U'-';
+	case InputKeyCode::KP_ADD: return U'+';
+	case InputKeyCode::KP_EQUAL: return U'=';
+	case InputKeyCode::ENTER:
+	case InputKeyCode::KP_ENTER: return U'\n';
+	case InputKeyCode::TAB: return U'\t';
+	default: return 0;
+	}
+}
+
 // Buttons 1, 2, 3 of HID: left, right, middle.
 constexpr InputMouseButton s_buttons[] = {InputMouseButton::MouseLeft, InputMouseButton::MouseRight,
 	InputMouseButton::MouseMiddle};
@@ -279,11 +323,31 @@ void TauWindow::usbKey(uint32_t usage, bool down, uint64_t now) {
 		return;
 	}
 	if (usage >= 0xe0 && usage <= 0xe7) {
-		_modifiers = down ? (_modifiers | s_hidModifierBits[usage - 0xe0]) : (_modifiers & ~s_hidModifierBits[usage - 0xe0]);
+		_modifiers = down ? (_modifiers | s_hidModifierBits[usage - 0xe0])
+						  : (_modifiers & ~s_hidModifierBits[usage - 0xe0]);
+		for (auto pair : {InputModifier::Shift, InputModifier::Ctrl, InputModifier::Alt,
+				 InputModifier::Mod4}) {
+			InputModifier sides = pair == InputModifier::Shift
+					? InputModifier::ShiftL | InputModifier::ShiftR
+					: pair == InputModifier::Ctrl ? InputModifier::CtrlL | InputModifier::CtrlR
+					: pair == InputModifier::Alt  ? InputModifier::AltL | InputModifier::AltR
+												  : InputModifier::Mod4L | InputModifier::Mod4R;
+			_modifiers = (_modifiers & sides) != InputModifier::None ? _modifiers | pair
+																	 : _modifiers & ~pair;
+		}
 	}
 	size_t at = _usbKeyCount;
 	for (size_t i = 0; i < _usbKeyCount; ++i) {
 		at = _usbKeys[i].keycode == code ? i : at;
+	}
+	if (down && at == _usbKeyCount) {
+		if (code == InputKeyCode::CAPS_LOCK) {
+			_modifiers ^= InputModifier::CapsLock;
+		} else if (code == InputKeyCode::NUM_LOCK) {
+			_modifiers ^= InputModifier::NumLock;
+		} else if (code == InputKeyCode::SCROLL_LOCK) {
+			_modifiers ^= InputModifier::ScrollLock;
+		}
 	}
 	if (down && at == _usbKeyCount && _usbKeyCount < sizeof(_usbKeys) / sizeof(_usbKeys[0])) {
 		_usbKeys[_usbKeyCount++] = UsbKey{code, now + s_usbRepeatDelayUs};
@@ -295,7 +359,7 @@ void TauWindow::usbKey(uint32_t usage, bool down, uint64_t now) {
 	ev.input.modifiers = _modifiers;
 	ev.key.keycode = code;
 	ev.key.keysym = usage;
-	ev.key.keychar = 0;
+	ev.key.keychar = hidChar(code, _modifiers);
 	postEvent(ev);
 }
 
@@ -303,7 +367,9 @@ void TauWindow::usbRepeat(uint64_t now) {
 	for (size_t i = 0; i < _usbKeyCount; ++i) {
 		UsbKey &k = _usbKeys[i];
 		bool modifier = k.keycode >= InputKeyCode::LEFT_SHIFT && k.keycode <= InputKeyCode::RIGHT_SUPER;
-		if (modifier || now < k.repeatUs) {
+		const bool lock =
+				k.keycode >= InputKeyCode::CAPS_LOCK && k.keycode <= InputKeyCode::NUM_LOCK;
+		if (modifier || lock || now < k.repeatUs) {
 			continue;
 		}
 		k.repeatUs = now + s_usbRepeatUs;
@@ -312,7 +378,7 @@ void TauWindow::usbRepeat(uint64_t now) {
 		ev.input.modifiers = _modifiers;
 		ev.key.keycode = k.keycode;
 		ev.key.keysym = 0;
-		ev.key.keychar = 0;
+		ev.key.keychar = hidChar(k.keycode, _modifiers);
 		postEvent(ev);
 	}
 }

@@ -148,6 +148,7 @@ public:
 	void setTextInputObserver(TextInputObserver &&);
 	TextInputSession getTextInputSession() const;
 	bool performTextInput(const TextInputSession &, const TextInputCommand &);
+	bool performTextInputKey(const TextInputSession &, InputKeyCode, bool select = false);
 
 	// Context thread: drive the processor as an IME, including edits without a keystroke.
 	void performTextInput(const TextInputCommand &);
