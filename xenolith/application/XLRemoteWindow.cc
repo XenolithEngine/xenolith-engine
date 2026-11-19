@@ -81,7 +81,9 @@ bool RemoteWindow::init(NotNull<ClientAppThread> thread, const Value &val) {
 }
 
 void RemoteWindow::compileRenderQueue(const Rc<core::Queue> &q, Function<void(bool)> &&cb) {
-	if (!cb) { cb = [](bool) { }; }
+	if (!cb) {
+		cb = [](bool) { };
+	}
 	auto n = q->getName();
 	uint64_t id = 0;
 	for (auto &it : _queues) {
@@ -383,6 +385,7 @@ The application only requests a state; the IME owns it. The local TextInputManag
 by the echo in handleTextInput, never optimistically. */
 
 void RemoteWindow::acquireTextInput(core::TextInputRequest &&req) {
+	_textSerial = req.serial;
 	_textHintsSerial = 0;
 	_textHints = {};
 	Value args;
@@ -409,6 +412,10 @@ void RemoteWindow::flushTextInputHints() {
 }
 
 void RemoteWindow::releaseTextInput() {
+	if (_client && _textSerial) {
+		_client->handleTextInputOcclusion(0, _textSerial, {});
+	}
+	_textSerial = 0;
 	_textHintsSerial = 0;
 	_textHints = {};
 	Value args;
@@ -431,6 +438,16 @@ void RemoteWindow::sendTextInputControl(Value &&args) {
 	args.setInteger(int64_t(_id), "w");
 	conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::TextInputControl),
 			args);
+}
+
+void RemoteWindow::handleTextInputOcclusion(uint64_t serial,
+		const core::TextInputOcclusion &coverage) {
+	auto &c = getConstraints();
+	if (_client && serial == _textSerial && serial
+			&& remote::validateTextInputOcclusion(coverage,
+					Size2(c.extent.width / c.density, c.extent.height / c.density))) {
+		_client->handleTextInputOcclusion(0, serial, coverage);
+	}
 }
 
 void RemoteWindow::handleTextInput(const core::TextInputState &state) {
@@ -603,7 +620,8 @@ void RemoteWindow::updateLayers(sprt::window::Vector<sprt::window::WindowLayer> 
 	/* Dedup: the dispatcher recomputes layers on every input commit. Compare serialized bytes, not
 	structs: WindowLayer has uninitialized padding. */
 	if (_lastLayersBlob.size() == blob.size()
-			&& (blob.empty() || sprt::memcmp(_lastLayersBlob.data(), blob.data(), blob.size()) == 0)) {
+			&& (blob.empty()
+					|| sprt::memcmp(_lastLayersBlob.data(), blob.data(), blob.size()) == 0)) {
 		return;
 	}
 	_lastLayersBlob = blob;

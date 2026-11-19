@@ -207,13 +207,15 @@ public:
 	/* The window moved or changed size: where it now is, in the logical space WindowInfo::rect
 	uses, plus the surface extent and density that go with it. Separate from
 	handleConstraintsChanged so that moving a window does not relayout the scene. */
-	virtual void handleWindowGeometryChanged(uint64_t windowId, const sprt::window::WindowGeometry &) {
-	}
+	virtual void handleWindowGeometryChanged(uint64_t windowId,
+			const sprt::window::WindowGeometry &) { }
 
 	// Input + window-state events from the platform. WindowState changes arrive as
 	// InputEventName::WindowState entries within the batch.
 	virtual void handleInputEvents(uint64_t windowId, Vector<InputEventData> &&) = 0;
 	virtual void handleTextInput(uint64_t windowId, const TextInputState &) = 0;
+	virtual void handleTextInputOcclusion(uint64_t windowId, uint64_t serial,
+			const TextInputOcclusion &) { }
 
 	// A drag from another application over the window. The default refuses it, which is the
 	// answer of a client that cannot take one (a remote client)

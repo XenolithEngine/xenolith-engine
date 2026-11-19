@@ -187,6 +187,9 @@ struct SP_PUBLIC PeerInfo {
 	// Whether the peer implements `code` in `domain`. A peer that advertised nothing is treated as
 	// supporting everything.
 	bool supports(Domain domain, uint8_t code) const;
+	bool supportsTextInputOcclusion() const {
+		return (windowCodes & codeBit(WindowCode::TextInputOcclusion)) != 0;
+	}
 	bool supportsTextInputHints() const {
 		return (windowCodes & codeBit(WindowCode::TextInputHints)) != 0;
 	}

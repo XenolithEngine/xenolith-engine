@@ -328,6 +328,13 @@ void AppWindow::handleNativeInputEvents(Vector<InputEventData> &&events) {
 	}, this);
 }
 
+void AppWindow::setTextInputOcclusion(uint64_t serial, const core::TextInputOcclusion &coverage) {
+	if (_client) {
+		_client->handleTextInputOcclusion(getSharedWindowId(), serial, coverage);
+	}
+	setReadyForNextFrame();
+}
+
 void AppWindow::handleTextInput(const TextInputState &state) {
 	if (!_presentationEngine) {
 		return;

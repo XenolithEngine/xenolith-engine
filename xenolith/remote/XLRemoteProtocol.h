@@ -248,6 +248,9 @@ enum class WindowCode {
 
 	// Client -> server: bounded, versioned layout hints for an owned window's text request.
 	TextInputHints = 19,
+
+	// Server -> client: logical keyboard coverage for one text request.
+	TextInputOcclusion = 20,
 };
 
 // Every WindowCode has a handler on the side that receives it; see the note on codeBit.
@@ -261,7 +264,7 @@ constexpr uint64_t kSupportedWindowCodes = codeBit(WindowCode::CompileQueue)
 		| codeBit(WindowCode::TextInputControl) | codeBit(WindowCode::TextInputState)
 		| codeBit(WindowCode::CreateWindow) | codeBit(WindowCode::FrameDeclined)
 		| codeBit(WindowCode::FrameDataReset) | codeBit(WindowCode::CompileResource)
-		| codeBit(WindowCode::TextInputHints);
+		| codeBit(WindowCode::TextInputHints) | codeBit(WindowCode::TextInputOcclusion);
 
 
 // Operations carried by WindowCode::TextInputControl.
@@ -321,8 +324,8 @@ enum class DataCode : uint8_t {
 };
 
 constexpr uint64_t kSupportedDataCodes = codeBit(DataCode::Announce) | codeBit(DataCode::Packet)
-		| codeBit(DataCode::Complete) | codeBit(DataCode::Release)
-		| codeBit(DataCode::Unavailable) | codeBit(DataCode::Cancel);
+		| codeBit(DataCode::Complete) | codeBit(DataCode::Release) | codeBit(DataCode::Unavailable)
+		| codeBit(DataCode::Cancel);
 
 
 enum class DataError : uint8_t {

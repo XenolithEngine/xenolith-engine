@@ -80,6 +80,7 @@ bool TextInputManager::init(NotNull<Director> d) {
 }
 
 bool TextInputManager::run(TextInputHandler *h, TextInputRequest &&req) {
+	handleOcclusion(_requestSerial, {});
 	_requestTags.clear();
 	auto oldH = _handler;
 	_handler = h;
@@ -156,6 +157,7 @@ TextCursor TextInputManager::getCursor() const { return _state.cursor; }
 TextCursor TextInputManager::getMarked() const { return _state.marked; }
 
 void TextInputManager::cancel() {
+	handleOcclusion(_requestSerial, {});
 	_requestTags.clear();
 	if (_handler) {
 		auto copy = _state;
@@ -172,6 +174,16 @@ void TextInputManager::cancel() {
 }
 
 bool TextInputManager::isEnabled() const { return _state.enabled; }
+
+void TextInputManager::handleOcclusion(uint64_t serial, const core::TextInputOcclusion &coverage) {
+	if (!_handler || serial != _requestSerial || _occlusion == coverage) {
+		return;
+	}
+	_occlusion = coverage;
+	if (_onOcclusion) {
+		_onOcclusion(_occlusion);
+	}
+}
 
 void TextInputManager::handleInputUpdate(const TextInputState &state) {
 	auto tag = _requestTags.find(state.serial);

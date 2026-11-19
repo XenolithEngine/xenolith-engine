@@ -59,6 +59,65 @@ static String toHex(BytesView b) { return base16::encode<Interface>(b); }
 
 void performWireTests() {
 	sprt::cout << "--- remote wire format ---\n";
+	{
+		const uint8_t bytes[] = {0xd9, 0xd9, 0xf7, 0xa1, 0x3b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff,
+			0xff, 0xff, 0x00};
+		const auto v = readMessagePayload<Interface>(BytesView(bytes, sizeof(bytes)));
+		check(v.isDictionary() && v.hasValue("-9223372036854775808")
+						&& v.getInteger("-9223372036854775808") == 0,
+				"CBOR: minimum signed dictionary key is formatted without overflow");
+	}
+
+	{
+		const uint64_t address = UINT64_MAX;
+		core::TextInputOcclusion source{Rect(0, 300, 1'024, 300), Padding(0, 0, 300, 0)}, decoded;
+		auto v = serializeTextInputOcclusion(address, address - 1, source);
+		uint64_t window = 0, serial = 0;
+		check(deserializeTextInputOcclusion(v, window, serial, decoded) && decoded == source
+						&& window == address && serial == address - 1,
+				"occlusion: uint64 addresses and logical geometry round trip");
+		check(validateTextInputOcclusion(decoded, Size2(1'024, 600)),
+				"occlusion: content bounds accept bottom coverage");
+		check(!validateTextInputOcclusion(decoded, Size2(800, 600)),
+				"occlusion: wider than content is refused");
+		for (auto key : {"w", "v", "serial", "rect", "insets"}) {
+			auto bad = v;
+			bad.erase(key);
+			check(!deserializeTextInputOcclusion(bad, window, serial, decoded),
+					"occlusion: missing field refused");
+		}
+		for (auto key : {"w", "serial"}) {
+			auto bad = v;
+			bad.setInteger(0, key);
+			check(!deserializeTextInputOcclusion(bad, window, serial, decoded),
+					"occlusion: zero address refused");
+		}
+		auto bad = v;
+		bad.setInteger(2, "v");
+		check(!deserializeTextInputOcclusion(bad, window, serial, decoded),
+				"occlusion: unknown schema refused");
+		bad = v;
+		bad.setInteger(1, "extra");
+		check(!deserializeTextInputOcclusion(bad, window, serial, decoded),
+				"occlusion: extra field refused");
+		for (auto key : {"rect", "insets"}) {
+			for (auto n : {-1.0, 1e30, __builtin_inf(), __builtin_nan("")}) {
+				bad = v;
+				bad.getValue(key).setDouble(n, 0);
+				check(!deserializeTextInputOcclusion(bad, window, serial, decoded),
+						"occlusion: invalid coordinate refused");
+			}
+			bad = v;
+			bad.getValue(key).addDouble(0);
+			check(!deserializeTextInputOcclusion(bad, window, serial, decoded),
+					"occlusion: wrong array length refused");
+		}
+		check(deserializeTextInputOcclusion(serializeTextInputOcclusion(1, 7, {}), window, serial,
+					  decoded)
+						&& decoded == core::TextInputOcclusion{},
+				"occlusion: hide is zero geometry");
+	}
+
 
 	{
 		/* GOLDEN VECTOR, key event. Written by hand from the layout note in XLRemoteSerialize.h:
@@ -299,7 +358,8 @@ void performWireTests() {
 				"wire: the layer decodes");
 		if (decoded.size() == 1) {
 			check(decoded[0] == l, "wire: the layer round-trips field for field");
-			checkEq(uint64_t(windowId), uint64_t(0xAB), "wire: the layer batch keeps its window id");
+			checkEq(uint64_t(windowId), uint64_t(0xAB),
+					"wire: the layer batch keeps its window id");
 		}
 	}
 

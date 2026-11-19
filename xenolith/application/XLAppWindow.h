@@ -87,6 +87,7 @@ public:
 	virtual void handleInputEvents(Vector<InputEventData> &&) override;
 	virtual void handleNativeInputEvents(Vector<InputEventData> &&) override;
 	virtual void handleTextInput(const TextInputState &);
+	void setTextInputOcclusion(uint64_t serial, const core::TextInputOcclusion &);
 
 	// One step of an OS drag, from the native window; delivered to the client on the app thread
 	virtual void handleDropEvent(core::DropEvent &&);

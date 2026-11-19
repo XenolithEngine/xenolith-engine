@@ -63,6 +63,9 @@ public:
 			const sprt::window::WindowGeometry &) override;
 	virtual void handleInputEvents(uint64_t windowId, Vector<core::InputEventData> &&) override;
 	virtual void handleTextInput(uint64_t windowId, const core::TextInputState &) override;
+	virtual void handleTextInputOcclusion(uint64_t, uint64_t,
+			const core::TextInputOcclusion &) override;
+	void flushTextInputOcclusion(bool peerKnown = false);
 	virtual void handleFramePresented(uint64_t frameOrder) override;
 
 	virtual void pushDrawStat(uint64_t windowId, const core::DrawStat &) override;
@@ -136,6 +139,8 @@ protected:
 
 	ServerAppThread *_host = nullptr;
 	RemoteSession *_session = nullptr;
+	Map<uint64_t, Pair<uint64_t, core::TextInputOcclusion>> _textOcclusion;
+	bool _occlusionPeerKnown = false;
 	uint64_t _nextFrameId = 1; // monotonic wire token correlating an AcquireFrame request/reply
 
 	// In-flight frames the client is still streaming input for, keyed by wire frame id; app thread

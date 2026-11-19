@@ -53,7 +53,7 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
 // it dereferences the (null) attachment object.
 class SP_PUBLIC QueueCodec {
 public:
-	static constexpr uint64_t ResourceUploadMaxBytes = 16 * 1024 * 1024;
+	static constexpr uint64_t ResourceUploadMaxBytes = 16 * 1'024 * 1'024;
 	// RGBA sampled images from an untrusted client; failure consumes none of its byte budget.
 	static Rc<core::Resource> decodeResourceUpload(const Value &, uint64_t budget, uint64_t &used);
 	// Encode a compiled queue (with its internal + linked resources) to a CBOR blob; gAPI objects get
@@ -131,6 +131,13 @@ SP_PUBLIC core::DrawStat deserializeDrawStat(const Value &);
  *
  * TextCursor::InvalidCursor ({Max<uint32_t>, 0}) is a value, the default for a command's
  * replacement/marked ranges, and travels as those numbers. */
+constexpr size_t kTextInputOcclusionMaxBytes = 512;
+SP_PUBLIC Value serializeTextInputOcclusion(uint64_t window, uint64_t serial,
+		const core::TextInputOcclusion &);
+SP_PUBLIC bool deserializeTextInputOcclusion(const Value &, uint64_t &window, uint64_t &serial,
+		core::TextInputOcclusion &);
+SP_PUBLIC bool validateTextInputOcclusion(const core::TextInputOcclusion &, Size2 content);
+
 constexpr size_t kTextInputHintsMaxBytes = 256;
 SP_PUBLIC Value serializeTextInputHints(uint64_t window, uint64_t serial,
 		const core::TextInputHints &);
@@ -182,8 +189,7 @@ SP_PUBLIC core::MaterialImage deserializeMaterialImage(const Value &, uint64_t &
 //   None   : 16 zero bytes
 // The size itself lives in XLRemoteProtocol.h, with the other facts about the wire.
 
-SP_PUBLIC void serializeInputEvents(Bytes &out, uint64_t windowId,
-		SpanView<core::InputEventData>);
+SP_PUBLIC void serializeInputEvents(Bytes &out, uint64_t windowId, SpanView<core::InputEventData>);
 
 // Returns false when the blob is not a well-formed batch (short header, or a record size that
 // cannot hold the fields this build reads). `outWindowId` is filled whenever the header parsed.

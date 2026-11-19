@@ -114,6 +114,7 @@ public:
 	// Server-pushed text-input state (WindowCode::TextInputState), the echo from the window's
 	// processor. Not an override: the receiving end of a RenderClientChannel call on the server.
 	void handleTextInput(const core::TextInputState &);
+	void handleTextInputOcclusion(uint64_t, const core::TextInputOcclusion &);
 	void flushTextInputHints();
 
 	// Server-pushed window geometry (WindowCode::WindowGeometryChanged): updates the
@@ -171,6 +172,7 @@ protected:
 
 	uint64_t _textHintsSerial = 0;
 	core::TextInputHints _textHints;
+	uint64_t _textSerial = 0;
 	bool _attached = false;
 };
 

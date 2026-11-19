@@ -79,6 +79,11 @@ public:
 	const TextInputState &getState() const { return _state; }
 
 	void handleInputUpdate(const TextInputState &);
+	void handleOcclusion(uint64_t serial, const core::TextInputOcclusion &);
+	const core::TextInputOcclusion &getOcclusion() const { return _occlusion; }
+	void setOcclusionCallback(Function<void(const core::TextInputOcclusion &)> &&callback) {
+		_onOcclusion = sp::move(callback);
+	}
 
 protected:
 	Director *_director = nullptr;
@@ -88,6 +93,8 @@ protected:
 	uint64_t _requestSerial = 0;
 	Map<uint64_t, uint64_t> _requestTags;
 	TextInputState _state;
+	core::TextInputOcclusion _occlusion;
+	Function<void(const core::TextInputOcclusion &)> _onOcclusion;
 };
 
 } // namespace stappler::xenolith

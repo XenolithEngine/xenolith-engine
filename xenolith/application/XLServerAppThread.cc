@@ -167,7 +167,9 @@ bool ServerAppThread::sendAppRequest(NotNull<RemoteSession> session, const Value
 			toInt(remote::GlobalCode::AppRequest), val,
 			[cb = sp::move(cb)](const remote::MessageHeader &h, BytesView payload) {
 		auto st = getAppReplyStatus(h);
-		cb(st, sprt::status::isSuccessful(st) ? remote::readMessagePayload<Interface>(payload) : Value());
+		cb(st,
+				sprt::status::isSuccessful(st) ? remote::readMessagePayload<Interface>(payload)
+											   : Value());
 	}, timeoutUs, false);
 }
 
@@ -1010,7 +1012,8 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			if (isRequest) {
 				reply = Rc<AppReply>::create(session, session, h.serial);
 			}
-			_appMessageHandler(session, remote::readMessagePayload<Interface>(payload), sp::move(reply));
+			_appMessageHandler(session, remote::readMessagePayload<Interface>(payload),
+					sp::move(reply));
 			return true;
 		}
 		default:
@@ -1025,7 +1028,9 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 	} else if (remote::Domain(h.domain) == remote::Domain::Window) {
 		switch (remote::WindowCode(h.code)) {
 		case remote::WindowCode::CompileResource: {
-			if (conn) { session->compileResource(h, payload); }
+			if (conn) {
+				session->compileResource(h, payload);
+			}
 			return true;
 		}
 		case remote::WindowCode::CompileQueue: {
@@ -1086,8 +1091,8 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			// compile.
 			// Compiled into the window's queue, so only for a window this session owns.
 			if (client
-					&& resolveOwnedWindow(
-							uint64_t(remote::readMessagePayload<Interface>(payload).getInteger("window")))) {
+					&& resolveOwnedWindow(uint64_t(
+							remote::readMessagePayload<Interface>(payload).getInteger("window")))) {
 				client->handleCompileMaterials(payload);
 			}
 			return true;
@@ -1162,7 +1167,8 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			// Domain::Data as a Screenshot transfer; `reason` references this request so the client
 			// can match it. No reply.
 			if (_sharedObjects) {
-				auto windowId = uint64_t(remote::readMessagePayload<Interface>(payload).getInteger());
+				auto windowId =
+						uint64_t(remote::readMessagePayload<Interface>(payload).getInteger());
 				auto reqSerial = h.serial;
 				if (auto w = resolveOwnedWindow(windowId)) {
 					w->captureScreenshot(
@@ -1687,6 +1693,8 @@ void ServerAppThread::handleClientInfo(RemoteSession *session, const remote::Mes
 
 		session->setPeerInfo(sp::move(info));
 	}
+
+	session->getRenderClient()->flushTextInputOcclusion(true);
 
 	// Do not take the windows over yet: each is handed over when the client sends
 	// WindowCode::AttachQueue, so AcquireFrame never reaches a client not ready to serve it.

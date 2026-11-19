@@ -52,7 +52,7 @@ every N frames. Compare the two logs as averages of one run, not line by line.
 `work` (summed across worker threads) and `wait` (one thread idle) come from DrawStat and must not
 be added together. */
 static uint64_t Director_accountInterval() {
-	static const uint64_t value = [] () -> uint64_t {
+	static const uint64_t value = []() -> uint64_t {
 		auto env = ::getenv("XL_APP_ACCOUNT");
 		if (!env) {
 			return 0;
@@ -107,24 +107,22 @@ static void Director_reportAccount(uint64_t update, uint64_t visit, uint32_t spa
 	}
 
 	// Microseconds, to match the frame budget output; the clocks below are nanoseconds.
-	auto per = [&] (uint64_t v) { return double(v) / double(frames) / 1'000.0; };
+	auto per = [&](uint64_t v) { return double(v) / double(frames) / 1'000.0; };
 
-	log::source().debug("app::account", "frames=", frames,
-			" appHalf=", per(updateSum + visitSum), "us",
-			" (update=", per(updateSum), "us visit=", per(visitSum), "us)",
+	log::source().debug("app::account", "frames=", frames, " appHalf=", per(updateSum + visitSum),
+			"us", " (update=", per(updateSum), "us visit=", per(visitSum), "us)",
 			" spawned/frame=", double(spawnedSum) / double(frames),
 			" clock=", core::getAccountClockName(),
 			" res=", double(core::getAccountClockResolution()) / 1'000.0, "us");
 	log::source().debug("app::account", "  defer: work=", per(deferWork), "us",
-			" wait=", per(deferWait), "us",
-			" count/frame=", double(deferCount) / double(frames),
+			" wait=", per(deferWait), "us", " count/frame=", double(deferCount) / double(frames),
 			" waited/frame=", double(deferWaited) / double(frames));
 
 	// The vertex stage's phases (VertexPlan), reported here because they arrive on DrawStat.
 	// `damage` and `plan` are nested parts of the command walk, not additive with write and span.
 	log::source().debug("app::account", "  vertexPlan: write=", per(writeTime), "us",
-			" span=", per(spanTime), "us",
-			" (walk: damage=", per(damageTime), "us plan=", per(planTime), "us)");
+			" span=", per(spanTime), "us", " (walk: damage=", per(damageTime),
+			"us plan=", per(planTime), "us)");
 }
 #endif
 
@@ -389,6 +387,12 @@ void Director::handleInputEvents(uint64_t, Vector<core::InputEventData> &&events
 		}
 		_inputDispatcher->handleInputEvent(event);
 	}
+}
+
+void Director::handleTextInputOcclusion(uint64_t, uint64_t serial,
+		const core::TextInputOcclusion &coverage) {
+	_textInput->handleOcclusion(serial, coverage);
+	_frameRequested = true;
 }
 
 void Director::handleTextInput(uint64_t, const core::TextInputState &state) {
