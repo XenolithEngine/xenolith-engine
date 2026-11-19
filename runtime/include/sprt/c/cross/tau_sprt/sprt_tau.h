@@ -287,6 +287,21 @@ long __sprt_tau_sock_send(__sprt_tau_sock *s, const void *buf, unsigned long len
 // *flags: IO_NONBLOCK and MSG_PEEK in, MSG_TRUNC out (a datagram longer than len).
 long __sprt_tau_sock_recv(__sprt_tau_sock *s, void *buf, unsigned long len, struct __sprt_tau_inet *from,
 		unsigned *flags, unsigned long long timeout_ns);
+#define __SPRT_TAU_MC_IF 1u
+#define __SPRT_TAU_MC_TTL 2u
+#define __SPRT_TAU_MC_LOOP 3u
+struct __sprt_tau_packet {
+	struct __sprt_tau_inet source;
+	unsigned destination, local_addr, ifindex, ttl, size;
+	unsigned long long generation;
+};
+int __sprt_tau_sock_reuse(__sprt_tau_sock *, int) __attribute__((weak));
+int __sprt_tau_sock_reuse_get(__sprt_tau_sock *, int *) __attribute__((weak));
+int __sprt_tau_sock_multicast(__sprt_tau_sock *, unsigned field, unsigned value, unsigned ifindex) __attribute__((weak));
+int __sprt_tau_sock_multicast_get(__sprt_tau_sock *, unsigned field, unsigned *) __attribute__((weak));
+int __sprt_tau_sock_membership(__sprt_tau_sock *, unsigned group, unsigned local, unsigned ifindex, int join) __attribute__((weak));
+long __sprt_tau_sock_recv_packet(__sprt_tau_sock *, void *, unsigned long, struct __sprt_tau_packet *, unsigned *, unsigned long long) __attribute__((weak));
+
 int __sprt_tau_sock_shutdown(__sprt_tau_sock *s, int how);
 // Sends in flight reach the stack first.
 int __sprt_tau_sock_close(__sprt_tau_sock *s);
