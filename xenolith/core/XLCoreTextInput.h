@@ -31,6 +31,10 @@
 namespace STAPPLER_VERSIONIZED stappler::xenolith::core {
 
 using sprt::window::TextInputType;
+using sprt::window::TextInputHints;
+using sprt::window::TextInputLayout;
+using sprt::window::TextInputHintFlags;
+using sprt::window::TextInputReturn;
 using sprt::window::TextCursorPosition;
 using sprt::window::TextCursorLength;
 using sprt::window::TextCursor;

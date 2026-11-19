@@ -282,6 +282,7 @@ public:
 	virtual void acquireScreenInfo(Function<void(NotNull<ScreenInfo>)> &&, Ref * = nullptr) = 0;
 	virtual void acquireTextInput(TextInputRequest &&) = 0;
 	virtual void releaseTextInput() = 0;
+	virtual void setTextInputHints(uint64_t serial, const TextInputHints &) { }
 
 	// Drive the window's text-input processor as the platform IME would: composition (marked text),
 	// insertion at an explicit range, deletion. These edits arrive without a keystroke, so they

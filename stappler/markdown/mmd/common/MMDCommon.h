@@ -43,6 +43,8 @@
 #define STAPPLER_MARKDOWN_MMD_COMMON_MMDCOMMON_H_
 
 #include "SPCommon.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 extern "C" {
 typedef struct _sp_mmd_token _sp_mmd_token;

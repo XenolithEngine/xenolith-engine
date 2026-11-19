@@ -43,6 +43,13 @@ bool TextInputHandler::run(TextInputManager *manager, TextInputRequest &&req) {
 	return false;
 }
 
+void TextInputHandler::setInputHints(const TextInputHints &value) {
+	hints = value;
+	if (isActive()) {
+		manager->updateHints(this);
+	}
+}
+
 void TextInputHandler::cancel() {
 	if (isActive()) {
 		this->manager->cancel();
@@ -94,6 +101,7 @@ bool TextInputManager::run(TextInputHandler *h, TextInputRequest &&req) {
 	_requestTags.emplace(++_requestSerial, req.serial);
 	req.serial = _requestSerial;
 	_director->getRenderServer()->acquireTextInput(move(req));
+	updateHints(h);
 	return true;
 }
 
@@ -117,7 +125,14 @@ bool TextInputManager::update(TextInputHandler *h, TextInputRequest &&req) {
 	_requestTags.emplace(++_requestSerial, req.serial);
 	req.serial = _requestSerial;
 	_director->getRenderServer()->acquireTextInput(move(req));
+	updateHints(h);
 	return true;
+}
+
+void TextInputManager::updateHints(TextInputHandler *handler) {
+	if (_handler == handler) {
+		_director->getRenderServer()->setTextInputHints(_requestSerial, handler->hints);
+	}
 }
 
 WideStringView TextInputManager::getString() const { return _state.getStringView(); }

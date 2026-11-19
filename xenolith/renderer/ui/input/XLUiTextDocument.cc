@@ -22,17 +22,16 @@
 
 #include "XLUiTextDocument.h"
 
-#include <algorithm>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
 TextDocument::Edit TextDocument::diff(WideStringView oldStr, WideStringView newStr) {
 	const size_t os = oldStr.size(), ns = newStr.size();
 	size_t p = 0;
-	const size_t maxP = std::min(os, ns);
+	const size_t maxP = sprt::min(os, ns);
 	while (p < maxP && oldStr[p] == newStr[p]) { ++p; }
 	size_t s = 0;
-	const size_t maxS = std::min(os, ns) - p;
+	const size_t maxS = sprt::min(os, ns) - p;
 	while (s < maxS && oldStr[os - 1 - s] == newStr[ns - 1 - s]) { ++s; }
 	return Edit{uint32_t(p), uint32_t(os - p - s), uint32_t(ns - p - s)};
 }
@@ -70,7 +69,7 @@ WideStringView TextDocument::slice(uint32_t pos, uint32_t len) const {
 	if (pos >= _text.size()) {
 		return WideStringView();
 	}
-	return WideStringView(_text.data() + pos, std::min(size_t(len), _text.size() - pos));
+	return WideStringView(_text.data() + pos, sprt::min(size_t(len), _text.size() - pos));
 }
 
 void TextDocument::setText(WideStringView str) {
@@ -88,8 +87,8 @@ void TextDocument::setText(WideStringView str) {
 }
 
 void TextDocument::apply(uint32_t pos, uint32_t removed, WideStringView inserted) {
-	pos = uint32_t(std::min(size_t(pos), _text.size()));
-	removed = uint32_t(std::min(size_t(removed), _text.size() - pos));
+	pos = uint32_t(sprt::min(size_t(pos), _text.size()));
+	removed = uint32_t(sprt::min(size_t(removed), _text.size() - pos));
 
 	const uint32_t oldEnd = pos + removed;
 	const uint32_t firstLine = getLineForIndex(pos);
@@ -97,8 +96,8 @@ void TextDocument::apply(uint32_t pos, uint32_t removed, WideStringView inserted
 	// Line starts strictly inside (pos, oldEnd] vanish with the removed range. Everything the
 	// edit touches - the old affected span and the block count it owned - is measured before
 	// the arrays change, because both are expressed through the old prefix values.
-	auto lo = std::upper_bound(_lineStarts.begin(), _lineStarts.end(), pos);
-	auto hi = std::upper_bound(_lineStarts.begin(), _lineStarts.end(), oldEnd);
+	auto lo = sprt::upper_bound(_lineStarts.begin(), _lineStarts.end(), pos);
+	auto hi = sprt::upper_bound(_lineStarts.begin(), _lineStarts.end(), oldEnd);
 	const size_t loIdx = size_t(lo - _lineStarts.begin());
 	const uint32_t oldLines = uint32_t(hi - lo) + 1; // affected = removed starts + the host line
 	const uint32_t oldBlocks = _blockPrefix[firstLine + oldLines] - _blockPrefix[firstLine];
@@ -123,11 +122,11 @@ void TextDocument::apply(uint32_t pos, uint32_t removed, WideStringView inserted
 }
 
 uint32_t TextDocument::getLineStart(uint32_t line) const {
-	return _lineStarts[std::min(size_t(line), _lineStarts.size() - 1)];
+	return _lineStarts[sprt::min(size_t(line), _lineStarts.size() - 1)];
 }
 
 uint32_t TextDocument::getLineLength(uint32_t line) const {
-	line = uint32_t(std::min(size_t(line), _lineStarts.size() - 1));
+	line = uint32_t(sprt::min(size_t(line), _lineStarts.size() - 1));
 	const uint32_t start = _lineStarts[line];
 	const uint32_t end =
 			(line + 1 < _lineStarts.size()) ? _lineStarts[line + 1] - 1 : uint32_t(_text.size());
@@ -135,23 +134,23 @@ uint32_t TextDocument::getLineLength(uint32_t line) const {
 }
 
 uint32_t TextDocument::getLineForIndex(uint32_t index) const {
-	auto it = std::upper_bound(_lineStarts.begin(), _lineStarts.end(), index);
+	auto it = sprt::upper_bound(_lineStarts.begin(), _lineStarts.end(), index);
 	return uint32_t(it - _lineStarts.begin()) - 1;
 }
 
 Pair<uint32_t, uint32_t> TextDocument::getLineColumn(uint32_t index) const {
-	index = uint32_t(std::min(size_t(index), _text.size()));
+	index = uint32_t(sprt::min(size_t(index), _text.size()));
 	const uint32_t line = getLineForIndex(index);
 	return pair(line, index - _lineStarts[line]);
 }
 
 uint32_t TextDocument::getIndexForLineColumn(uint32_t line, uint32_t column) const {
-	line = uint32_t(std::min(size_t(line), _lineStarts.size() - 1));
-	return _lineStarts[line] + std::min(column, getLineLength(line));
+	line = uint32_t(sprt::min(size_t(line), _lineStarts.size() - 1));
+	return _lineStarts[line] + sprt::min(column, getLineLength(line));
 }
 
 void TextDocument::setChunkSize(uint32_t value) {
-	value = std::max(value, uint32_t(1));
+	value = sprt::max(value, uint32_t(1));
 	if (value != _chunk) {
 		_chunk = value;
 		rebuildAllBlocks();
@@ -162,29 +161,29 @@ uint32_t TextDocument::getBlockCount() const { return _blockPrefix.back(); }
 
 uint32_t TextDocument::getBlocksForLine(uint32_t line) const {
 	const uint32_t len = getLineLength(line);
-	return std::max(uint32_t(1), (len + _chunk - 1) / _chunk);
+	return sprt::max(uint32_t(1), (len + _chunk - 1) / _chunk);
 }
 
 uint32_t TextDocument::getFirstBlockForLine(uint32_t line) const {
-	return _blockPrefix[std::min(size_t(line), _blockPrefix.size() - 1)];
+	return _blockPrefix[sprt::min(size_t(line), _blockPrefix.size() - 1)];
 }
 
 uint32_t TextDocument::getBlockForIndex(uint32_t index) const {
-	index = uint32_t(std::min(size_t(index), _text.size()));
+	index = uint32_t(sprt::min(size_t(index), _text.size()));
 	const uint32_t line = getLineForIndex(index);
 	const uint32_t offset = index - _lineStarts[line];
 	// An index at the very end of the line (on its '\n', or past a chunk-aligned tail) belongs
 	// to the last chunk: it is a caret position there, not the start of a chunk that does not
 	// exist.
-	const uint32_t chunk = std::min(offset / _chunk, getBlocksForLine(line) - 1);
+	const uint32_t chunk = sprt::min(offset / _chunk, getBlocksForLine(line) - 1);
 	return _blockPrefix[line] + chunk;
 }
 
 TextDocument::BlockSpan TextDocument::getBlock(uint32_t blockIndex) const {
 	const uint32_t total = getBlockCount();
-	blockIndex = std::min(blockIndex, total - 1);
+	blockIndex = sprt::min(blockIndex, total - 1);
 
-	auto it = std::upper_bound(_blockPrefix.begin(), _blockPrefix.end(), blockIndex);
+	auto it = sprt::upper_bound(_blockPrefix.begin(), _blockPrefix.end(), blockIndex);
 	const uint32_t line = uint32_t(it - _blockPrefix.begin()) - 1;
 	const uint32_t chunk = blockIndex - _blockPrefix[line];
 	const uint32_t len = getLineLength(line);
@@ -193,7 +192,7 @@ TextDocument::BlockSpan TextDocument::getBlock(uint32_t blockIndex) const {
 	span.line = line;
 	span.chunk = chunk;
 	span.start = _lineStarts[line] + chunk * _chunk;
-	span.length = std::min(_chunk, len - chunk * _chunk);
+	span.length = sprt::min(_chunk, len - chunk * _chunk);
 	return span;
 }
 
@@ -202,10 +201,10 @@ uint32_t TextDocument::getBlockRows(uint32_t blockIndex) const {
 }
 
 void TextDocument::setBlockRows(uint32_t blockIndex, uint32_t rows) {
-	rows = std::max(rows, uint32_t(1));
+	rows = sprt::max(rows, uint32_t(1));
 	if (blockIndex < _blockRows.size() && _blockRows[blockIndex] != rows) {
 		_blockRows[blockIndex] = rows;
-		_rowPrefixValid = std::min(_rowPrefixValid, blockIndex);
+		_rowPrefixValid = sprt::min(_rowPrefixValid, blockIndex);
 	}
 }
 
@@ -228,7 +227,7 @@ void TextDocument::estimateRowsRange(uint32_t firstBlock, uint32_t pastLast, uin
 
 uint64_t TextDocument::getRowsBefore(uint32_t blockIndex) const {
 	ensureRowPrefix();
-	return _rowPrefix[std::min(size_t(blockIndex), _rowPrefix.size() - 1)];
+	return _rowPrefix[sprt::min(size_t(blockIndex), _rowPrefix.size() - 1)];
 }
 
 uint64_t TextDocument::getTotalRows() const {
@@ -238,11 +237,11 @@ uint64_t TextDocument::getTotalRows() const {
 
 uint32_t TextDocument::getBlockForRow(uint64_t row) const {
 	ensureRowPrefix();
-	auto it = std::upper_bound(_rowPrefix.begin(), _rowPrefix.end(), row);
+	auto it = sprt::upper_bound(_rowPrefix.begin(), _rowPrefix.end(), row);
 	if (it == _rowPrefix.begin()) {
 		return 0;
 	}
-	return std::min(uint32_t(it - _rowPrefix.begin()) - 1, uint32_t(_blockRows.size() - 1));
+	return sprt::min(uint32_t(it - _rowPrefix.begin()) - 1, uint32_t(_blockRows.size() - 1));
 }
 
 void TextDocument::rebuildAllBlocks() {
@@ -293,7 +292,7 @@ void TextDocument::spliceBlocks(uint32_t firstLine, uint32_t oldLines, uint32_t 
 		_blockPrefix[i] = uint32_t(int64_t(_blockPrefix[i]) + deltaBlocks);
 	}
 
-	_rowPrefixValid = std::min(_rowPrefixValid, base);
+	_rowPrefixValid = sprt::min(_rowPrefixValid, base);
 }
 
 void TextDocument::ensureRowPrefix() const {

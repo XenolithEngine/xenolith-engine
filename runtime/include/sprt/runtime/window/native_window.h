@@ -142,6 +142,8 @@ public:
 	// application requests
 	void acquireTextInput(const TextInputRequest &);
 	void releaseTextInput();
+	bool setTextInputHints(uint64_t serial, const TextInputHints &);
+	const TextInputHints &getTextInputHints() const { return _textInputHints; }
 
 	// Context thread. Observers must queue edits; the processor may still be publishing its state.
 	using TextInputObserver = Function<void(const TextInputSession &, const TextInputState &)>;
@@ -229,6 +231,7 @@ protected:
 
 	Rc<TextInputProcessor> _textInput;
 	TextInputObserver _textInputObserver;
+	TextInputHints _textInputHints;
 	uint64_t _textInputWindow = 0;
 	uint64_t _textInputGeneration = 0;
 	bool _textInputRetired = false;

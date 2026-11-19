@@ -67,6 +67,7 @@ public:
 			Ref * = nullptr) override;
 	virtual void acquireTextInput(core::TextInputRequest &&) override;
 	virtual void releaseTextInput() override;
+	virtual void setTextInputHints(uint64_t, const core::TextInputHints &) override;
 	virtual void performTextInput(core::TextInputCommand &&) override;
 	virtual void close(bool graceful = true) override;
 
@@ -113,6 +114,7 @@ public:
 	// Server-pushed text-input state (WindowCode::TextInputState), the echo from the window's
 	// processor. Not an override: the receiving end of a RenderClientChannel call on the server.
 	void handleTextInput(const core::TextInputState &);
+	void flushTextInputHints();
 
 	// Server-pushed window geometry (WindowCode::WindowGeometryChanged): updates the
 	// getWindowGeometry() mirror and notifies the local Director. Not an override: the receiving
@@ -167,6 +169,8 @@ protected:
 	// A ReadyForNextFrame is unanswered: no AcquireFrame and no FrameDeclined since it was sent.
 	bool _frameRequested = false;
 
+	uint64_t _textHintsSerial = 0;
+	core::TextInputHints _textHints;
 	bool _attached = false;
 };
 

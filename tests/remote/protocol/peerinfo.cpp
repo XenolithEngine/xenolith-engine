@@ -43,6 +43,15 @@ using stappler::test::checkEq;
 
 void performPeerInfoTests() {
 	sprt::cout << "--- remote peer info ---\n";
+	{
+		auto peer = PeerInfo::makeLocal();
+		check(peer.supportsTextInputHints(), "peerinfo: hints have an explicit capability");
+		peer.windowCodes &= ~codeBit(WindowCode::TextInputHints);
+		check(!peer.supportsTextInputHints(), "peerinfo: an old peer receives no hint code");
+		peer.windowCodes = 0;
+		check(!peer.supportsTextInputHints(), "peerinfo: an absent mask never negotiates hints");
+	}
+
 
 	{
 		auto local = PeerInfo::makeLocal();

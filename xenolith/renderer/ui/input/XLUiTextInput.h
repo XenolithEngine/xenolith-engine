@@ -259,6 +259,8 @@ public:
 	bool isEnabled() const override { return isControlEnabled(this); }
 
 	virtual void setInputType(TextInputType);
+	void setInputHints(const TextInputHints &hints) { _handler.setInputHints(hints); }
+	const TextInputHints &getInputHints() const { return _handler.hints; }
 	virtual TextInputType getInputType() const { return _inputType; }
 
 	virtual void setPasswordMode(TextInputPasswordMode);

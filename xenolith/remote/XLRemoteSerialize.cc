@@ -579,6 +579,42 @@ static void cursorToValue(Value &v, const sprt::window::TextCursor &c) {
 
 } // namespace
 
+Value serializeTextInputHints(uint64_t window, uint64_t serial, const core::TextInputHints &hints) {
+	Value v;
+	v.setInteger(int64_t(window), "w");
+	v.setInteger(1, "v");
+	v.setInteger(int64_t(serial), "serial");
+	v.setInteger(ei(hints.layout), "layout");
+	v.setInteger(ei(hints.flags), "flags");
+	v.setInteger(ei(hints.returnAction), "return");
+	return v;
+}
+
+bool deserializeTextInputHints(const Value &v, uint64_t &window, uint64_t &serial,
+		core::TextInputHints &hints) {
+	if (!v.isDictionary() || v.size() != 6) {
+		return false;
+	}
+	for (auto key : {"w", "v", "serial", "layout", "flags", "return"}) {
+		if (!v.getValue(key).isInteger()) {
+			return false;
+		}
+	}
+	if (v.getInteger("v") != 1 || v.getInteger("w") == 0 || v.getInteger("serial") == 0
+			|| v.getInteger("layout") < 0 || v.getInteger("layout") > 8 || v.getInteger("flags") < 0
+			|| v.getInteger("flags") > 15 || v.getInteger("return") < 0
+			|| v.getInteger("return") > 3) {
+		return false;
+	}
+	// Addresses retain the uint64 bit pattern used by the existing window/request codecs.
+	window = uint64_t(v.getInteger("w"));
+	serial = uint64_t(v.getInteger("serial"));
+	hints = core::TextInputHints{core::TextInputLayout(v.getInteger("layout")),
+		core::TextInputHintFlags(v.getInteger("flags")),
+		core::TextInputReturn(v.getInteger("return"))};
+	return true;
+}
+
 Value serializeTextInputRequest(const core::TextInputRequest &r) {
 	// [text, cursorStart, cursorLength, markedStart, markedLength, serial, type]
 	Value v(Value::Type::ARRAY);

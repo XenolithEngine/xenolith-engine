@@ -1103,6 +1103,14 @@ void AppWindow::acquireTextInput(TextInputRequest &&req) {
 	}, this);
 }
 
+void AppWindow::setTextInputHints(uint64_t serial, const core::TextInputHints &hints) {
+	_context->performOnThread([this, serial, hints] {
+		if (_window) {
+			_window->setTextInputHints(serial, hints);
+		}
+	}, this);
+}
+
 void AppWindow::releaseTextInput() {
 	_context->performOnThread([this]() {
 		if (_window) {

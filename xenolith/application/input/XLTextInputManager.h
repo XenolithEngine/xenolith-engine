@@ -40,6 +40,8 @@ struct SP_PUBLIC TextInputHandler {
 
 	bool run(TextInputManager *, TextInputRequest &&);
 	void cancel();
+	void setInputHints(const TextInputHints &);
+	TextInputHints hints;
 
 	// only if this handler is active
 	bool update(TextInputRequest &&);
@@ -59,6 +61,7 @@ public:
 
 	bool run(TextInputHandler *, TextInputRequest &&);
 	bool update(TextInputHandler *, TextInputRequest &&);
+	void updateHints(TextInputHandler *);
 
 	WideStringView getStringByRange(TextCursor);
 	WideStringView getString() const;

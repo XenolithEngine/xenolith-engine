@@ -55,6 +55,13 @@ static void writeSeeds(const char *dir) {
 	upload.setValue(sp::move(images), "images");
 	seeds.emplace_back("upload", framed(Domain::Window, toInt(WindowCode::CompileResource), upload));
 
+	seeds.emplace_back("text-hints",
+			framed(Domain::Window, toInt(WindowCode::TextInputHints),
+					serializeTextInputHints(1, 7,
+							core::TextInputHints{core::TextInputLayout::Hex,
+								core::TextInputHintFlags::HexPrefix,
+								core::TextInputReturn::Done})));
+
 	Vector<core::InputEventData> events;
 	core::InputEventData ev;
 	ev.event = core::InputEventName::KeyPressed;
@@ -132,6 +139,15 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 			deserializeFullscreenInfo(
 					remote::readMessagePayload<mem_std::Interface>(payload).getValue("fs"));
 			break;
+		case WindowCode::TextInputHints: {
+			if (payload.size() <= kTextInputHintsMaxBytes) {
+				const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
+				uint64_t window = 0, serial = 0;
+				core::TextInputHints hints;
+				deserializeTextInputHints(v, window, serial, hints);
+			}
+			break;
+		}
 		case WindowCode::TextInputControl: {
 			const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
 			deserializeTextInputRequest(v.getValue("req"));
@@ -178,6 +194,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 	raw.msgtype = toInt(MessageType::Client);
 	raw.domain = toInt(Domain::Window);
 	raw.code = toInt(WindowCode::FrameInput);
+	decodeMessage(raw, BytesView(data, size));
+	raw.code = toInt(WindowCode::TextInputHints);
 	decodeMessage(raw, BytesView(data, size));
 	raw.code = toInt(WindowCode::UpdateLayers);
 	decodeMessage(raw, BytesView(data, size));

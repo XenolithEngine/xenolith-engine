@@ -383,13 +383,34 @@ The application only requests a state; the IME owns it. The local TextInputManag
 by the echo in handleTextInput, never optimistically. */
 
 void RemoteWindow::acquireTextInput(core::TextInputRequest &&req) {
+	_textHintsSerial = 0;
+	_textHints = {};
 	Value args;
 	args.setInteger(int64_t(toInt(remote::TextInputOp::Acquire)), "op");
 	args.setValue(remote::serializeTextInputRequest(req), "req");
 	sendTextInputControl(sp::move(args));
 }
 
+void RemoteWindow::setTextInputHints(uint64_t serial, const core::TextInputHints &hints) {
+	_textHintsSerial = serial;
+	_textHints = hints;
+	flushTextInputHints();
+}
+
+void RemoteWindow::flushTextInputHints() {
+	auto info = _thread ? _thread->getServerInfo() : nullptr;
+	auto conn = _thread ? _thread->getConnection() : nullptr;
+	if (_textHintsSerial && conn && info && info->supportsTextInputHints()
+			&& (remote::kSupportedWindowCodes
+					& remote::codeBit(remote::WindowCode::TextInputHints))) {
+		conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::TextInputHints),
+				remote::serializeTextInputHints(_id, _textHintsSerial, _textHints));
+	}
+}
+
 void RemoteWindow::releaseTextInput() {
+	_textHintsSerial = 0;
+	_textHints = {};
 	Value args;
 	args.setInteger(int64_t(toInt(remote::TextInputOp::Release)), "op");
 	sendTextInputControl(sp::move(args));

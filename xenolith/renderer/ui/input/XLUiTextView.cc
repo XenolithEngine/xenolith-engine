@@ -21,6 +21,7 @@
  **/
 
 #include "XLUiTextView.h"
+#include <math.h>
 
 #include "SPString.h"
 #include "XLAppThread.h"
@@ -542,7 +543,7 @@ uint32_t TextViewContainer::getCharForVisualLine(uint32_t row, float goalX) cons
 	// No label: the monospace fallback. Exact for ASCII, close enough for one frame of a gesture
 	// on a block that has not been laid out yet.
 	const auto col = _cellWidth > 0.0f
-			? uint32_t(math::clamp(std::round(goalX / _cellWidth), 0.0f, float(span.length)))
+			? uint32_t(math::clamp(::roundf(goalX / _cellWidth), 0.0f, float(span.length)))
 			: 0;
 	return span.start + col;
 }
@@ -911,7 +912,7 @@ uint32_t TextView::computePlainChunk() const {
 	// units (px * density). *4 is the widest cell (a tab); 30000 leaves slack for kerning and
 	// letter-spacing.
 	const auto worst = double(cell) * double(density) * 4.0;
-	return uint32_t(math::clamp(std::floor(30000.0 / worst), 512.0, 2000.0));
+	return uint32_t(math::clamp(::floor(30000.0 / worst), 512.0, 2000.0));
 }
 
 void TextView::applyChunkSize() {
@@ -1633,7 +1634,8 @@ bool TextView::handleTextHotkey(HotkeyId id, const InputEvent &ev) {
 
 	// The processor always declines TAB, so Tab arrives as the focusNext hotkey and becomes an
 	// indent. Shift+Tab is a separate id and keeps navigating.
-	if (_tabInsertsIndent && id == hk.focusNext) {
+	if (_tabInsertsIndent && id == hk.focusNext
+			&& getInputHints().returnAction != TextInputReturn::Next) {
 		insertGlobal(WideStringView(u"\t"), _gCursor);
 		return true;
 	}
@@ -1642,6 +1644,9 @@ bool TextView::handleTextHotkey(HotkeyId id, const InputEvent &ev) {
 	// where ENTER has none the processor cannot insert it even with MultiLineBit set and the key
 	// falls through to this binding instead. Not reachable on Linux, which carries a keychar.
 	if (id == hk.textAccept || id == hk.textAcceptKeypad) {
+		if (getInputHints().returnAction == TextInputReturn::Done) {
+			return TextInput::handleTextHotkey(id, ev);
+		}
 		insertGlobal(WideStringView(u"\n"), _gCursor);
 		return true;
 	}

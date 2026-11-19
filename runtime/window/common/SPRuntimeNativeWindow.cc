@@ -180,13 +180,27 @@ void NativeWindow::updateLayerState() {
 void NativeWindow::acquireTextInput(const TextInputRequest &req) {
 	if (!_textInputRetired) {
 		++_textInputGeneration;
+		_textInputHints = {};
 		_textInput->run(req);
 	}
 }
 
 void NativeWindow::releaseTextInput() {
+	_textInputHints = {};
 	++_textInputGeneration;
 	_textInput->cancel();
+}
+
+bool NativeWindow::setTextInputHints(uint64_t serial, const TextInputHints &hints) {
+	auto session = getTextInputSession();
+	if (!session.enabled || session.serial != serial) {
+		return false;
+	}
+	if (_textInputHints != hints) {
+		_textInputHints = hints;
+		notifyTextInputObserver();
+	}
+	return true;
 }
 
 TextInputSession NativeWindow::getTextInputSession() const {
@@ -239,7 +253,11 @@ bool NativeWindow::performTextInputKey(const TextInputSession &session, InputKey
 	press.key.keycode = key;
 	press.key.compose = InputKeyComposeState::Nothing;
 	press.key.keysym = 0;
-	press.key.keychar = key == InputKeyCode::ENTER ? U'\n' : 0;
+	// A Done action reaches the widget's accept binding without inserting a multiline character.
+	press.key.keychar =
+			key == InputKeyCode::ENTER && _textInputHints.returnAction != TextInputReturn::Done
+			? U'\n'
+			: 0;
 	auto release = press;
 	release.event = InputEventName::KeyReleased;
 	handleInputEvents(Vector<InputEventData>{press, release});

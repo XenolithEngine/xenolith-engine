@@ -33,15 +33,15 @@
 #include "XLFontController.h"
 #include "XLScene.h"
 
-#include <cmath>
+#include <math.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
 static sprt::window::WindowPlacement makeTipPlacement(Vec2 anchorSceneYUp, float sceneHeight) {
 	sprt::window::WindowPlacement placement;
 	// Scene nodes are Y-up, WindowPlacement is Y-down from the parent content top-left.
-	const int32_t yDown = int32_t(std::lround(double(sceneHeight) - double(anchorSceneYUp.y)));
-	placement.anchorRect = IRect(int32_t(std::lround(anchorSceneYUp.x)), yDown, 0, 0);
+	const int32_t yDown = int32_t(::lround(double(sceneHeight) - double(anchorSceneYUp.y)));
+	placement.anchorRect = IRect(int32_t(::lround(anchorSceneYUp.x)), yDown, 0, 0);
 	placement.anchor = sprt::window::WindowAnchor::TopLeft;
 	placement.gravity = sprt::window::WindowAnchor::BottomLeft;
 	placement.adjustment = sprt::window::WindowPlacementAdjustment::FlipY

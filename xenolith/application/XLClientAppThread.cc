@@ -908,6 +908,7 @@ void ClientAppThread::handleServerInfo(const remote::MessageHeader &h, BytesView
 
 	// The earliest point at which a client knows what this server can do -- and therefore the
 	// earliest at which it may ask for a window of its own.
+	for (auto &it : _windows) { it.second->flushTextInputHints(); }
 	_clientContext->handleServerInfo(this, _serverInfo);
 }
 

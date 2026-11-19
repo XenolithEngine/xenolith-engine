@@ -131,6 +131,12 @@ SP_PUBLIC core::DrawStat deserializeDrawStat(const Value &);
  *
  * TextCursor::InvalidCursor ({Max<uint32_t>, 0}) is a value, the default for a command's
  * replacement/marked ranges, and travels as those numbers. */
+constexpr size_t kTextInputHintsMaxBytes = 256;
+SP_PUBLIC Value serializeTextInputHints(uint64_t window, uint64_t serial,
+		const core::TextInputHints &);
+SP_PUBLIC bool deserializeTextInputHints(const Value &, uint64_t &window, uint64_t &serial,
+		core::TextInputHints &);
+
 SP_PUBLIC Value serializeTextInputRequest(const core::TextInputRequest &);
 SP_PUBLIC core::TextInputRequest deserializeTextInputRequest(const Value &);
 

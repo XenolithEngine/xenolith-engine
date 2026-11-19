@@ -201,6 +201,7 @@ public:
 
 	virtual void acquireTextInput(TextInputRequest &&) override;
 	virtual void releaseTextInput() override;
+	virtual void setTextInputHints(uint64_t, const core::TextInputHints &) override;
 	virtual void performTextInput(TextInputCommand &&) override;
 
 	virtual void updateLayers(sprt::window::Vector<WindowLayer> &&) override; // from app thread

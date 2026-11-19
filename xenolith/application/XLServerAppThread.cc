@@ -1253,6 +1253,21 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			}
 			return true;
 		};
+		case remote::WindowCode::TextInputHints: {
+			if (!session->getPeerInfo().supportsTextInputHints()
+					|| payload.size() > remote::kTextInputHintsMaxBytes) {
+				return true;
+			}
+			auto val = remote::readMessagePayload<Interface>(payload);
+			uint64_t windowId = 0, serial = 0;
+			core::TextInputHints hints;
+			if (remote::deserializeTextInputHints(val, windowId, serial, hints)) {
+				if (auto window = resolveOwnedWindow(windowId)) {
+					window->setTextInputHints(serial, hints);
+				}
+			}
+			return true;
+		}
 		case remote::WindowCode::TextInputControl: {
 			// Fire-and-forget: the answer travels back as a TextInputState echo, not as a reply.
 			if (!_sharedObjects) {

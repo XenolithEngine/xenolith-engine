@@ -642,6 +642,14 @@ void ClientScene::registerInputCommand() {
 				state.string = sprt::window::TextInputString::create(u"stale");
 				manager->handleInputUpdate(state);
 			} else if (req.getString("op") == "set") {
+				if (req.hasValue("type")) {
+					input->setInputType(TextInputType(req.getInteger("type")));
+				}
+				if (req.hasValue("layout")) {
+					input->setInputHints(TextInputHints{TextInputLayout(req.getInteger("layout")),
+						TextInputHintFlags(req.getInteger("flags")),
+						TextInputReturn(req.getInteger("return"))});
+				}
 				if (req.hasValue("limit")) {
 					input->setMaxChars(size_t(req.getInteger("limit")));
 				}
@@ -660,6 +668,15 @@ void ClientScene::registerInputCommand() {
 						view->setContentSize(Size2(320, 96));
 						view->setPosition(Vec2(48, 160));
 						view->setCaretBlink(false);
+						const size_t index = req.getInteger("field") == 2 ? 1 : 0;
+						view->setEnterCallback([this, index] { ++_accepts[index]; });
+						view->setNavigateCallback([this, index](bool) {
+							if (auto next = index == 0 ? _secondInput : _input) {
+								next->focus();
+								return true;
+							}
+							return false;
+						});
 						input = getContent()->addChild(view, ZOrder(1));
 						if (req.getInteger("field") == 2) {
 							_secondInput = input;

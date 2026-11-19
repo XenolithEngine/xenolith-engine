@@ -553,3 +553,14 @@ With `XL_CLIENT_SECOND_FIELD=1`, `client-field op=set` prepares synthetic test t
 limit and Return type. `multiline=true` replaces the selected fixture with a `TextView`.
 `client-text` reports accept counts as well as the field state. These are inspector fixtures,
 not a compositor's application-message protocol.
+
+`TextInput::setInputHints` (also inherited by TextView) supplies optional layout, sign/prefix/IPv6
+flags and Return action without changing request/state/command arrays. The manager forwards the
+hint with each new wire request tag. Remote peers negotiate `WindowCode::TextInputHints` (19)
+explicitly through both PeerInfo masks; zero/absent masks keep the legacy type fallback. The
+schema-1 CBOR map (`w`, `v`, `serial`, `layout`, `flags`, `return`) is bounded to 256 bytes,
+validated before use and applied only to the owning window's active request. Native observers
+read the current hint through `getTextInputHints`; acquire/release clear it. Checked soft Done
+uses a non-character Enter so TextView can confirm without inserting a newline; Next navigates
+rather than indenting when selected by the hint. `client-field` supports `layout`, `flags` and
+`return` on `op=set` for these fixtures.
