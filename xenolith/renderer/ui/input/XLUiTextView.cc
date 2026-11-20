@@ -722,18 +722,17 @@ TextCursor TextViewContainer::getWordForPosition(const Vec2 &loc) const {
 	return TextCursor::InvalidCursor;
 }
 
-void TextViewContainer::updateCaretPosition() {
+Vec2 TextViewContainer::getCursorPosition(uint32_t idx) const {
 	if (!_doc || _lineHeight <= 0.0f) {
-		return;
+		return Vec2::INVALID;
 	}
 
-	const auto idx = _cursorActive == maxOf<uint32_t>() ? _cursor.start : _cursorActive;
+	idx = min(idx, uint32_t(_doc->size()));
 	const auto block = _doc->getBlockForIndex(idx);
 	const auto span = _doc->getBlock(block);
 	const auto base = blockPosition(block);
 
-	// The caret is positioned even when its block is outside the window, where the scissor clips
-	// it; hiding it would fight the blink action.
+	// Off-screen endpoints keep their document positions; callers clip or hide their markers.
 	Vec2 cpos(base.x + float(idx - span.start) * _cellWidth,
 			base.y + float(_doc->getBlockRows(block) - 1) * _lineHeight);
 	for (auto &slot : _slots) {
@@ -741,6 +740,15 @@ void TextViewContainer::updateCaretPosition() {
 			cpos = base + slot.label->getCursorPosition(idx - span.start);
 			break;
 		}
+	}
+	return cpos;
+}
+
+void TextViewContainer::updateCaretPosition() {
+	const auto idx = _cursorActive == maxOf<uint32_t>() ? _cursor.start : _cursorActive;
+	const auto cpos = getCursorPosition(idx);
+	if (!cpos.isValid()) {
+		return;
 	}
 
 	_caret->setContentSize(Size2(kCaretWidth, _lineHeight));
@@ -1341,6 +1349,11 @@ WideStringView TextView::getTextForCursor(TextCursor cursor) const {
 }
 
 void TextView::setCursor(TextCursor cursor) { setGlobalCursorInternal(cursor); }
+
+void TextView::setTouchHandleCursor(TextCursor cursor, uint32_t anchor) {
+	_gSelAnchor = anchor;
+	setGlobalCursorInternal(cursor);
+}
 
 void TextView::handleTextInput(const TextInputState &data) {
 	const bool wasFocused = _focused;

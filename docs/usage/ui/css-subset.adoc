@@ -277,6 +277,11 @@ from the colour the label is PAINTED with (the inherited `color`), not from the
 node's tint, which is what a widget happens to have been built with: deriving
 from the tint gave every field on a dark theme a black caret it could not show.
 
+Focused editable fields show a draggable caret handle, or two handles at the selection
+endpoints. The handles follow the caret colour, retain the opposite endpoint during a drag,
+and disappear on blur or when editing is disabled. They sit outside the text viewport so its
+scissor does not cut them off; an enclosing scroll viewport still clips them.
+
 A single-line field **centres its line vertically** in what `height` and
 `padding` leave, so vertical padding is symmetry, not placement: `height: 64px`
 with no padding puts the text in the middle of the box, not on its floor. That
