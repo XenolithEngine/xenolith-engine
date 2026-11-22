@@ -55,7 +55,7 @@ constexpr inline size_t itoa(int64_t number, CharType *buffer, size_t bufSize) {
 	}
 
 	if (number < 0) {
-		auto ret = _itoa::unsigned_to_decimal(buffer, uint64_t(-number), bufSize);
+		auto ret = _itoa::unsigned_to_decimal(buffer, _itoa::magnitude(number), bufSize);
 		buffer[bufSize - ret - 1] = '-';
 		return ret + 1;
 	} else {

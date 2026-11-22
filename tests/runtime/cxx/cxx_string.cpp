@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include <sprt/cxx/string>
 #include <sprt/cxx/cstring>
 #include <sprt/cxx/cctype>
+#include <sprt/runtime/string.h>
 
 namespace sprt {
 
@@ -48,6 +49,29 @@ void performStringTests() {
 
 	size_t count = 0;
 	size_t passed = 0;
+
+	static_assert(_itoa::_itoa_len(int64_t(-9'223'372'036'854'775'807LL - 1)) == 20);
+	static_assert(_itoa::_itoa_len(int32_t(-2'147'483'647 - 1)) == 11);
+	static_assert(_itoa::_itoa_hex_len(int64_t(-9'223'372'036'854'775'807LL - 1)) == 17);
+	runTest(stream, "itoa minimum signed value in every character width", count, passed, [&] {
+		auto test = []<typename Char>() {
+			Char buffer[INT_MAX_DIGITS];
+			volatile int64_t minimum = -9'223'372'036'854'775'807LL - 1;
+			auto size = itoa(minimum, buffer, INT_MAX_DIGITS);
+			constexpr const char *expected = "-9223372036854775808";
+			if (size != 20 || itoa<Char>(minimum, nullptr, 0) != size) {
+				return false;
+			}
+			for (size_t i = 0; i < size; ++i) {
+				if (buffer[INT_MAX_DIGITS - size + i] != Char(expected[i])) {
+					return false;
+				}
+			}
+			return true;
+		};
+		return test.template operator()<char>() && test.template operator()<char16_t>()
+				&& test.template operator()<char32_t>();
+	});
 
 	runTest(stream, "Default ctor test", count, passed, [&] {
 		String s("Встроенный экран");

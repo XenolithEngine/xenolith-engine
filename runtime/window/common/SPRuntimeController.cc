@@ -544,6 +544,7 @@ void ContextController::performWindowTeardown(NotNull<NativeWindow> w) {
 	// Every pending callback is answered with ErrorCancelled rather than dropped.
 	cancelWindowDialogs(hold, Status::ErrorCancelled);
 
+	hold->retireTextInput();
 	hold->unmapWindow();
 	if (_context) {
 		_context->handleNativeWindowDestroyed(hold);

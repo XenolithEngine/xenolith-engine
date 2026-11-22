@@ -33,7 +33,7 @@
 #include "XLScene.h"
 #include "XLSceneContent.h"
 
-#include <cmath>
+#include <math.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
@@ -142,8 +142,8 @@ static Rc<SubWindow> MenuPopup_open(NotNull<core::RenderServerChannel> window,
 		return nullptr;
 	}
 
-	const Extent2 size(uint32_t(std::lround(metrics.size.width)),
-			uint32_t(std::lround(metrics.size.height)));
+	const Extent2 size(uint32_t(::lround(metrics.size.width)),
+			uint32_t(::lround(metrics.size.height)));
 
 	PopupSurfaceConfig surfaceConfig;
 	surfaceConfig.stylesheet = config.stylesheet;

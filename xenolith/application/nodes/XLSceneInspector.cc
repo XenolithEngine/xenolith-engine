@@ -36,6 +36,7 @@
 #include "XLCoreRenderSession.h"
 #include "XLAppWindow.h" // the virtual-window operations of `window`
 #include "XLTextInputManager.h"
+#include <sprt/runtime/window/controller.h>
 
 #if MODULE_XENOLITH_FONT
 // Downstream module: reached only through the font::FontController application extension, for the
@@ -1424,6 +1425,80 @@ void SceneInspector::handleWindow(NotNull<Session> session, int64_t serial, Valu
 		}, state);
 		result.setString(names.str(), "state");
 		sendResponse(session, serial, sp::move(result));
+	} else if (op == "text-session") {
+		auto w = dynamic_cast<AppWindow *>(server);
+		auto director = _owner ? _owner->getDirector() : nullptr;
+		auto app = director ? director->getApplication() : nullptr;
+		if (!w || !app) {
+			sendError(session, serial, "text-session requires a local server window");
+			return;
+		}
+		struct Probe : Ref {
+			uint64_t updates = 0;
+		};
+		if (!_textInputProbe) {
+			_textInputProbe = Rc<Probe>::alloc();
+		}
+		auto probe = Rc<Probe>(static_cast<Probe *>(_textInputProbe.get()));
+		w->getContext()->performOnThread([this, w = Rc<AppWindow>(w), app = Rc<AppThread>(app),
+				session = Rc<Session>(session), serial, request = sp::move(request), probe]() mutable {
+			Value result;
+			sprt::window::NativeWindow *native = nullptr;
+			for (auto candidate : w->getContext()->getController()->getAllWindows()) {
+				if (candidate->getAppWindow() == w.get()) {
+					native = candidate;
+					break;
+				}
+			}
+			if (native) {
+				const Value &req = request;
+				if (req.getString("action") == "observe") {
+					native->setTextInputObserver([probe](const auto &, const auto &) { ++probe->updates; });
+				} else if (req.getString("action") == "insert"
+						|| req.getString("action") == "cancel"
+						|| req.getString("action") == "select"
+						|| req.getString("action") == "backspace"
+						|| req.getString("action") == "delete"
+						|| req.getString("action") == "key") {
+					sprt::window::TextInputSession target{
+						uint64_t(req.getInteger("identity")), uint64_t(req.getInteger("generation")),
+						uint64_t(req.getInteger("request")), true, true};
+					sprt::window::TextInputCommand command;
+					command.op = req.getString("action") == "cancel"
+							? core::TextInputCommandOp::Cancel : core::TextInputCommandOp::Insert;
+					auto text = req.getString("text");
+					command.text.resize(sprt::unicode::getUtf16Length(text));
+					size_t size = command.text.size();
+					sprt::unicode::toUtf16(command.text.data(), size, text, &size);
+					if (req.getString("action") == "select") {
+						command.replacement = core::TextCursor(uint32_t(req.getInteger("cursor")),
+								uint32_t(req.getInteger("length")));
+					} else if (req.getString("action") == "backspace") {
+						command.op = core::TextInputCommandOp::DeleteBackward;
+					} else if (req.getString("action") == "delete") {
+						command.op = core::TextInputCommandOp::DeleteForward;
+					}
+					if (req.getString("action") == "key") {
+						result.setBool(native->performTextInputKey(target,
+											   parseKeyCodeName(req.getString("key")),
+											   req.getBool("select")),
+								"accepted");
+					} else {
+						result.setBool(native->performTextInput(target, command), "accepted");
+					}
+				}
+				auto target = native->getTextInputSession();
+				result.setInteger(int64_t(target.window), "identity");
+				result.setInteger(int64_t(target.generation), "generation");
+				result.setInteger(int64_t(target.serial), "request");
+				result.setBool(target.enabled, "enabled");
+				result.setBool(target.focused, "focused");
+				result.setInteger(int64_t(probe->updates), "updates");
+			}
+			app->performOnAppThread([this, session, serial, result = sp::move(result)]() mutable {
+				sendResponse(session, serial, sp::move(result));
+			}, this);
+		}, this);
 	} else if (op == "resize") {
 		auto width = uint32_t(req.getInteger("width", 0));
 		auto height = uint32_t(req.getInteger("height", 0));

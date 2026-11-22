@@ -57,6 +57,47 @@ static constexpr size_t AnnounceWindowInfo = 7;
 
 void performSerializeTests() {
 	sprt::cout << "--- remote serialize ---\n";
+	{
+		core::TextInputHints hints{core::TextInputLayout::IPv6, core::TextInputHintFlags::IPv6Zone,
+			core::TextInputReturn::Next};
+		auto value = serializeTextInputHints(7, 42, hints);
+		uint64_t window = 0, serial = 0;
+		core::TextInputHints decoded;
+		check(deserializeTextInputHints(value, window, serial, decoded) && window == 7
+						&& serial == 42 && decoded == hints,
+				"serialize: hints round-trip without changing request/state/command");
+		check(data::write<Interface>(value, data::EncodeFormat::Cbor).size()
+						<= kTextInputHintsMaxBytes,
+				"serialize: hints fit the bounded payload");
+		for (auto key : {"w", "v", "serial", "layout", "flags", "return"}) {
+			auto bad = value;
+			bad.setString("1", key);
+			check(!deserializeTextInputHints(bad, window, serial, decoded),
+					"serialize: hints require integer fields");
+			bad.setInteger(-1, key);
+			const bool address = StringView(key) == "w" || StringView(key) == "serial";
+			check(deserializeTextInputHints(bad, window, serial, decoded) == address,
+					"serialize: addresses retain uint64 bits; schema fields reject negative "
+					"values");
+		}
+		for (auto pair : {Pair<const char *, int64_t>{"v", 2}, {"w", 0}, {"serial", 0},
+				 {"layout", 9}, {"flags", 16}, {"return", 4}}) {
+			auto bad = value;
+			bad.setInteger(pair.second, pair.first);
+			check(!deserializeTextInputHints(bad, window, serial, decoded),
+					"serialize: hints reject unknown schema, enums and flags");
+		}
+		auto large = serializeTextInputHints(UINT64_MAX, uint64_t(1) << 63, hints);
+		check(deserializeTextInputHints(large, window, serial, decoded) && window == UINT64_MAX
+						&& serial == (uint64_t(1) << 63),
+				"serialize: hints preserve the full window and request address like frozen codecs");
+		auto extra = value;
+		extra.setInteger(1, "unknown");
+		check(!deserializeTextInputHints(extra, window, serial, decoded)
+						&& !deserializeTextInputHints(Value(), window, serial, decoded),
+				"serialize: hints reject unknown keys and missing maps");
+	}
+
 
 	{
 		core::FrameConstraints c;

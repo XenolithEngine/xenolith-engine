@@ -328,6 +328,13 @@ void AppWindow::handleNativeInputEvents(Vector<InputEventData> &&events) {
 	}, this);
 }
 
+void AppWindow::setTextInputOcclusion(uint64_t serial, const core::TextInputOcclusion &coverage) {
+	if (_client) {
+		_client->handleTextInputOcclusion(getSharedWindowId(), serial, coverage);
+	}
+	setReadyForNextFrame();
+}
+
 void AppWindow::handleTextInput(const TextInputState &state) {
 	if (!_presentationEngine) {
 		return;
@@ -1099,6 +1106,14 @@ void AppWindow::acquireTextInput(TextInputRequest &&req) {
 	_context->performOnThread([this, data = move(req)]() {
 		if (_window) {
 			_window->acquireTextInput(data);
+		}
+	}, this);
+}
+
+void AppWindow::setTextInputHints(uint64_t serial, const core::TextInputHints &hints) {
+	_context->performOnThread([this, serial, hints] {
+		if (_window) {
+			_window->setTextInputHints(serial, hints);
 		}
 	}, this);
 }

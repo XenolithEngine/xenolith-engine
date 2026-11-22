@@ -136,9 +136,15 @@ constexpr inline size_t unsigned_to_hex_len(IntType value) {
 }
 
 template <signed_integer IntType>
+constexpr inline make_unsigned_t<IntType> magnitude(IntType number) {
+	using Unsigned = make_unsigned_t<IntType>;
+	return number < 0 ? Unsigned(0) - Unsigned(number) : Unsigned(number);
+}
+
+template <signed_integer IntType>
 constexpr inline size_t _itoa_len(IntType number) {
 	if (number < 0) {
-		return unsigned_to_decimal_len(sprt::make_unsigned_t<IntType>(-number)) + 1;
+		return unsigned_to_decimal_len(magnitude(number)) + 1;
 	} else {
 		return unsigned_to_decimal_len(sprt::make_unsigned_t<IntType>(number));
 	}
@@ -152,7 +158,7 @@ constexpr inline size_t _itoa_len(IntType number) {
 template <signed_integer IntType>
 constexpr inline size_t _itoa_hex_len(IntType number) {
 	if (number < 0) {
-		return unsigned_to_hex_len(sprt::make_unsigned_t<IntType>(-number)) + 1;
+		return unsigned_to_hex_len(magnitude(number)) + 1;
 	} else {
 		return unsigned_to_hex_len(sprt::make_unsigned_t<IntType>(number));
 	}

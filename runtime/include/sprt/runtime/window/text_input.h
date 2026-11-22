@@ -88,6 +88,41 @@ enum class TextInputType : uint32_t {
 
 SPRT_DEFINE_ENUM_AS_MASK(TextInputType);
 
+enum class TextInputLayout : uint8_t {
+	Auto = 0,
+	Text = 1,
+	Integer = 2,
+	Decimal = 3,
+	Hex = 4,
+	Phone = 5,
+	IPv4 = 6,
+	IPv6 = 7,
+	HostUrl = 8,
+};
+
+enum class TextInputHintFlags : uint8_t {
+	None = 0,
+	Signed = 1,
+	HexPrefix = 2,
+	IPv6Brackets = 4,
+	IPv6Zone = 8,
+};
+SPRT_DEFINE_ENUM_AS_MASK(TextInputHintFlags)
+
+enum class TextInputReturn : uint8_t {
+	Inherit = 0,
+	Done = 1,
+	Next = 2,
+	Enter = 3
+};
+
+struct TextInputHints {
+	TextInputLayout layout = TextInputLayout::Auto;
+	TextInputHintFlags flags = TextInputHintFlags::None;
+	TextInputReturn returnAction = TextInputReturn::Inherit;
+	bool operator==(const TextInputHints &) const = default;
+};
+
 using TextCursorPosition = ValueWrapper<uint32_t, class TextCursorPositionFlag>;
 using TextCursorLength = ValueWrapper<uint32_t, class TextCursorStartFlag>;
 

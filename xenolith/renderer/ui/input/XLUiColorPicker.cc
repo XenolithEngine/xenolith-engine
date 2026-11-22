@@ -21,6 +21,7 @@
  **/
 
 #include "XLUiColorPicker.h"
+#include <math.h>
 #include "XLUiLayoutSystem.h"
 #include "XLUiControlLock.h" // applyControlInvalid
 #include "XLInputListener.h"
@@ -392,7 +393,7 @@ Extent2 ColorPickerContent::measure(const ColorPickerParams &params) {
 		height += s_pickerGap + float(rows) * s_pickerSwatch + float(rows - 1) * s_pickerSwatchGap;
 	}
 
-	return Extent2(uint32_t(std::lround(width)), uint32_t(std::lround(height)));
+	return Extent2(uint32_t(::lround(width)), uint32_t(::lround(height)));
 }
 
 ColorPickerContent::~ColorPickerContent() = default;

@@ -30,7 +30,17 @@
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::core {
 
+struct SP_PUBLIC TextInputOcclusion {
+	Rect rect;
+	Padding insets;
+	bool operator==(const TextInputOcclusion &) const = default;
+};
+
 using sprt::window::TextInputType;
+using sprt::window::TextInputHints;
+using sprt::window::TextInputLayout;
+using sprt::window::TextInputHintFlags;
+using sprt::window::TextInputReturn;
 using sprt::window::TextCursorPosition;
 using sprt::window::TextCursorLength;
 using sprt::window::TextCursor;

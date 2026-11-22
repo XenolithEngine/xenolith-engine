@@ -290,6 +290,16 @@ bool TauWindow::init(NotNull<TauContextController> c, Rc<WindowInfo> &&info) {
 	return true;
 }
 
+void TauWindow::mapWindow() {
+	_mapped = true;
+	updateState(0, _info->state | WindowState::Enabled | WindowState::Focused);
+}
+
+void TauWindow::unmapWindow() {
+	_mapped = false;
+	updateState(0, _info->state & ~(WindowState::Enabled | WindowState::Focused));
+}
+
 bool TauWindow::close() {
 	if (_closed) {
 		return true;

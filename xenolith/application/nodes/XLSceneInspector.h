@@ -175,6 +175,8 @@ protected:
 	// The synthetic OS drag of the `drop` command, from its enter to the next one
 	Rc<core::MemoryDropOffer> _dropOffer;
 	bool _dropOfferEnded = false;
+	Rc<Ref> _textInputProbe;
+
 };
 
 namespace inspector {

@@ -180,8 +180,17 @@ bool TextInputContainer::visitDraw(FrameInfo &frame, NodeVisitFlags parentFlags)
 		updateCaretPosition();
 		_caretDirty = false;
 	}
+	if (_cursorGeometryCallback) {
+		_cursorGeometryCallback();
+	}
 
 	return Node::visitDraw(frame, parentFlags);
+}
+
+Vec2 TextInputContainer::getCursorPosition(uint32_t index) const {
+	const auto point =
+			_label->empty() ? _label->getCursorOrigin() : _label->getCursorPosition(index);
+	return _label->getNodeToParentTransform().transformPoint(point);
 }
 
 void TextInputContainer::setEnabled(bool value) {
@@ -552,6 +561,11 @@ bool TextInput::init() {
 	}, InputTapInfo{makeButtonMask({InputMouseButton::Touch, InputMouseButton::MouseLeft}), 1});
 	_focusListener->setTouchFilter(
 			[this](const InputEvent &event, const InputListener::DefaultEventFilter &) {
+		for (auto handle : _touchHandles) {
+			if (handle && handle->isVisible() && handle->isTouchedAsDrawn(event.currentLocation)) {
+				return false;
+			}
+		}
 		return !isTouched(event.currentLocation, 8.0f);
 	});
 	_focusListener->setEnabled(false);
@@ -560,9 +574,125 @@ bool TextInput::init() {
 
 	// Always built, disabled by default; TextView enables it.
 	_history.init(this);
-
+	for (uint32_t i = 0; i < 2; ++i) {
+		auto image = Rc<VectorImage>::create(Size2(32.0f, 36.0f));
+		image->addPath()->setFillColor(Color::White).openForWriting([i](PathWriter &writer) {
+			const auto x = i ? 24.0f : 8.0f;
+			const auto tip = i ? 12.0f : 20.0f;
+			writer.moveTo(tip - 1.0f, 36.0f)
+					.lineTo(tip + 1.0f, 36.0f)
+					.lineTo(x + 2.0f, 10.0f)
+					.lineTo(x - 2.0f, 10.0f)
+					.closePath();
+			writer.addCircle(x, 10.0f, 8.0f);
+		});
+		auto handle = addChild(Rc<basic2d::VectorSprite>::create(sp::move(image)), ZOrder(2));
+		_touchHandles[i] = handle;
+		handle->setName(i == 0 ? "touch-handle-start" : "touch-handle-end");
+		handle->setAnchorPoint(Vec2((i ? 12.0f : 20.0f) / 32.0f, 1.0f));
+		handle->setContentSize(Size2(32.0f, 36.0f));
+		handle->setVisible(false);
+		auto listener = handle->addSystem(Rc<InputListener>::create());
+		listener->setPriority(2);
+		listener->setCursor(WindowCursor::Pointer);
+		listener->setTouchFilter([handle, i](const InputEvent &event,
+										 const InputListener::DefaultEventFilter &filter) {
+			const auto delta = handle->convertToNodeSpace(event.currentLocation)
+					- Vec2(i ? 24.0f : 8.0f, 10.0f);
+			return filter(event) && delta.lengthSquared() <= 14.0f * 14.0f;
+		});
+		listener->addTouchRecognizer([this, i, listener](const GestureData &data) {
+			const bool accepted = handleTouchHandle(i, data);
+			if (accepted && data.event == GestureEvent::Began) {
+				listener->setExclusiveForTouch(data.input->data.id);
+			}
+			return accepted;
+		}, InputTouchInfo{makeButtonMask({InputMouseButton::Touch, InputMouseButton::MouseLeft})});
+	}
+	_container->setCursorGeometryCallback([this] { updateTouchHandles(); });
+	updateStyleColors();
 
 	return true;
+}
+
+void TextInput::updateTouchHandles() {
+	const auto cursor = selectionCursor();
+	const auto size = _container->getContentSize();
+	const bool enabled =
+			_focused && isEnabled() && !isReadOnly() && cursor != TextCursor::InvalidCursor;
+	for (uint32_t i = 0; i < 2; ++i) {
+		auto handle = _touchHandles[i];
+		auto index = cursor.start + (i ? cursor.length : 0);
+		const bool selecting = _touchHandleId != maxOf<uint32_t>() && _touchHandleSelecting;
+		if (selecting) {
+			index = i == _touchHandleIndex
+					? (cursor.start == _touchHandleAnchor ? cursor.start + cursor.length
+														  : cursor.start)
+					: _touchHandleAnchor;
+		}
+		const auto point = _container->getCursorPosition(index);
+		const bool visible = enabled && (i == 0 || cursor.length > 0 || selecting)
+				&& point.isValid() && point.x >= -2.0f && point.x <= size.width + 2.0f
+				&& point.y >= 0.0f && point.y <= size.height;
+		handle->setVisible(visible);
+		if (visible) {
+			handle->setPosition(convertToNodeSpace(_container->convertToWorldSpace(point)));
+			handle->setColor(_container->getCaret()->getColor());
+		}
+	}
+	if (!enabled) {
+		_touchHandleId = maxOf<uint32_t>();
+		_container->setAutoScrollTarget(Vec2::INVALID);
+	}
+}
+
+bool TextInput::handleTouchHandle(uint32_t which, const GestureData &data) {
+	if (!_focused || !isEnabled() || isReadOnly()) {
+		return false;
+	}
+	const auto id = data.input->data.id;
+	const auto location = data.input->currentLocation;
+	if (data.event == GestureEvent::Began) {
+		if (_touchHandleId != maxOf<uint32_t>()) {
+			return false;
+		}
+		const auto cursor = selectionCursor();
+		_touchHandleId = id;
+		_touchHandleIndex = which;
+		_touchHandleSelecting = cursor.length > 0;
+		_touchHandleAnchor = which == 0 ? cursor.start + cursor.length : cursor.start;
+		const auto point =
+				_container->getCursorPosition(cursor.start + (which ? cursor.length : 0));
+		_touchHandleOffset = _container->convertToWorldSpace(point) - location;
+		return true;
+	}
+	if (id != _touchHandleId) {
+		return false;
+	}
+	if (data.event == GestureEvent::Activated) {
+		const auto point = location + _touchHandleOffset;
+		const auto cursor = _container->getCursorForPosition(point);
+		if (cursor != TextCursor::InvalidCursor) {
+			if (_touchHandleSelecting) {
+				const auto start = min(cursor.start, _touchHandleAnchor);
+				setTouchHandleCursor(
+						TextCursor(start, max(cursor.start, _touchHandleAnchor) - start),
+						_touchHandleAnchor);
+			} else {
+				setTouchHandleCursor(TextCursor(cursor.start), maxOf<uint32_t>());
+			}
+		}
+		_container->setAutoScrollTarget(_container->isTouched(point) ? Vec2::INVALID : point);
+	} else if (data.event == GestureEvent::Ended || data.event == GestureEvent::Cancelled) {
+		_touchHandleId = maxOf<uint32_t>();
+		_container->setAutoScrollTarget(Vec2::INVALID);
+	}
+	return true;
+}
+
+void TextInput::setTouchHandleCursor(TextCursor cursor, uint32_t anchor) {
+	_selectionAnchor = anchor;
+	setCursor(cursor);
 }
 
 void TextInput::handleEnter(Scene *scene) {
@@ -571,6 +701,8 @@ void TextInput::handleEnter(Scene *scene) {
 }
 
 void TextInput::handleExit() {
+	_touchHandleId = maxOf<uint32_t>();
+	_container->setAutoScrollTarget(Vec2::INVALID);
 	// Also done by the handler's destructor, but a node can leave the scene and come back.
 	if (_handler.isActive()) {
 		_handler.cancel();
@@ -1347,7 +1479,13 @@ bool TextInput::validateInput(TextInputState &state) {
 	}
 
 	if (_maxChars > 0 && state.size() > _maxChars) {
-		state.string = TextInputString::create(WideStringView(state.getStringView(), 0, _maxChars));
+		auto text = state.getStringView();
+		auto end = _maxChars;
+		if (end > 0 && sprt::unicode::isUtf16HighSurrogate(text[end - 1])
+				&& sprt::unicode::isUtf16LowSurrogate(text[end])) {
+			--end;
+		}
+		state.string = TextInputString::create(text.sub(0, end));
 		changed = true;
 	}
 
@@ -1424,7 +1562,13 @@ uint32_t TextInput::offsetCursor(int32_t delta) const {
 		from = activeCursorPosition(cursor);
 	}
 
-	return uint32_t(math::clamp(from + delta, int64_t(0), size));
+	auto target = uint32_t(math::clamp(from + delta, int64_t(0), size));
+	auto text = _inputState.getStringView();
+	if (target > 0 && target < text.size() && sprt::unicode::isUtf16HighSurrogate(text[target - 1])
+			&& sprt::unicode::isUtf16LowSurrogate(text[target])) {
+		target = delta > 0 ? target + 1 : target - 1;
+	}
+	return target;
 }
 
 void TextInput::moveCursor(uint32_t target, bool select) {

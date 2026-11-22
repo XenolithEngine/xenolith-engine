@@ -70,6 +70,7 @@ bool RemoteRenderClient::init(NotNull<ServerAppThread> host, NotNull<RemoteSessi
 bool RemoteRenderClient::isClosed() { return !_session || _session->isClosed(); }
 
 void RemoteRenderClient::detach() {
+	_textOcclusion.clear();
 	_session = nullptr;
 	_pendingFrames.clear();
 	_drawStats.clear();
@@ -634,7 +635,8 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 		if (!ok || images.empty()) {
 			continue;
 		}
-		if (auto mat = Rc<core::Material>::create(id, pipeline, sp::move(images), Rc<Ref>(owners))) {
+		if (auto mat = Rc<core::Material>::create(id, pipeline, sp::move(images),
+					Rc<Ref>(owners))) {
 			input->materialsToAddOrUpdate.emplace_back(sp::move(mat));
 		}
 	}
@@ -720,6 +722,39 @@ void RemoteRenderClient::handleTextInput(uint64_t windowId, const core::TextInpu
 	getConnection()->sendCborMessage(remote::Domain::Window,
 			toInt(remote::WindowCode::TextInputState), msg);
 }
+void RemoteRenderClient::handleTextInputOcclusion(uint64_t windowId, uint64_t serial,
+		const core::TextInputOcclusion &coverage) {
+	if (isClosed() || !windowId || !serial
+			|| (_occlusionPeerKnown && !_session->getPeerInfo().supportsTextInputOcclusion())) {
+		return;
+	}
+	_textOcclusion.insert_or_assign(windowId, pair(serial, coverage));
+	flushTextInputOcclusion();
+}
+
+void RemoteRenderClient::flushTextInputOcclusion(bool peerKnown) {
+	if (isClosed()) {
+		_textOcclusion.clear();
+		return;
+	}
+	_occlusionPeerKnown |= peerKnown;
+	if (_occlusionPeerKnown && !_session->getPeerInfo().supportsTextInputOcclusion()) {
+		_textOcclusion.clear();
+		return;
+	}
+	if (isClosed() || !_session->getPeerInfo().supportsTextInputOcclusion()
+			|| !(remote::kSupportedWindowCodes
+					& remote::codeBit(remote::WindowCode::TextInputOcclusion))) {
+		return;
+	}
+	for (auto &[window, value] : _textOcclusion) {
+		getConnection()->sendCborMessage(remote::Domain::Window,
+				toInt(remote::WindowCode::TextInputOcclusion),
+				remote::serializeTextInputOcclusion(window, value.first, value.second));
+	}
+	_textOcclusion.clear();
+}
+
 void RemoteRenderClient::handleFramePresented(uint64_t) {
 	// Not forwarded: nothing on the receiving side uses it. A presented-frame signal, when needed,
 	// is available as FrameTimingInfo::lastFrameOrder in the AcquireFrame piggyback.

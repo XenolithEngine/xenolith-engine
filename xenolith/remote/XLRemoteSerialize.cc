@@ -306,7 +306,8 @@ static Rc<core::Resource> decodeResourceValue(const DataValue &root, ObjectFacto
 	return res;
 }
 
-Rc<core::Resource> QueueCodec::decodeResourceUpload(const Value &value, uint64_t budget, uint64_t &used) {
+Rc<core::Resource> QueueCodec::decodeResourceUpload(const Value &value, uint64_t budget,
+		uint64_t &used) {
 	used = 0;
 	auto &images = value.getValue("images");
 	auto name = value.getString("name");
@@ -346,7 +347,9 @@ Rc<core::Resource> QueueCodec::decodeResourceUpload(const Value &value, uint64_t
 		}
 	}
 	auto resource = Rc<core::Resource>::create(sp::move(builder));
-	if (resource) { used = total; }
+	if (resource) {
+		used = total;
+	}
 	return resource;
 }
 
@@ -578,6 +581,112 @@ static void cursorToValue(Value &v, const sprt::window::TextCursor &c) {
 }
 
 } // namespace
+
+Value serializeTextInputOcclusion(uint64_t window, uint64_t serial,
+		const core::TextInputOcclusion &coverage) {
+	Value v;
+	v.setInteger(int64_t(window), "w");
+	v.setInteger(1, "v");
+	v.setInteger(int64_t(serial), "serial");
+	auto &rect = v.emplace("rect");
+	for (auto n : {coverage.rect.origin.x, coverage.rect.origin.y, coverage.rect.size.width,
+			 coverage.rect.size.height}) {
+		rect.addDouble(n);
+	}
+	auto &insets = v.emplace("insets");
+	for (auto n : {coverage.insets.top, coverage.insets.right, coverage.insets.bottom,
+			 coverage.insets.left}) {
+		insets.addDouble(n);
+	}
+	return v;
+}
+
+bool deserializeTextInputOcclusion(const Value &v, uint64_t &window, uint64_t &serial,
+		core::TextInputOcclusion &coverage) {
+	if (!v.isDictionary() || v.size() != 5) {
+		return false;
+	}
+	for (auto key : {"w", "v", "serial"}) {
+		if (!v.getValue(key).isInteger()) {
+			return false;
+		}
+	}
+	if (v.getInteger("v") != 1 || !v.getInteger("w") || !v.getInteger("serial")) {
+		return false;
+	}
+	float n[8];
+	size_t i = 0;
+	for (auto key : {"rect", "insets"}) {
+		auto &a = v.getValue(key);
+		if (!a.isArray() || a.size() != 4) {
+			return false;
+		}
+		for (auto &value : a.asArray()) {
+			if (!value.isInteger() && !value.isDouble()) {
+				return false;
+			}
+			auto d = value.getDouble();
+			if (!(d >= 0 && d <= 1'000'000)) {
+				return false;
+			}
+			n[i++] = float(d);
+		}
+	}
+	window = uint64_t(v.getInteger("w"));
+	serial = uint64_t(v.getInteger("serial"));
+	coverage = {Rect(n[0], n[1], n[2], n[3]), Padding(n[4], n[5], n[6], n[7])};
+	return true;
+}
+
+bool validateTextInputOcclusion(const core::TextInputOcclusion &v, Size2 content) {
+	for (auto n :
+			{v.rect.origin.x, v.rect.origin.y, v.rect.size.width, v.rect.size.height, v.insets.top,
+				v.insets.right, v.insets.bottom, v.insets.left, content.width, content.height}) {
+		if (!(n >= 0 && n <= 1'000'000)) {
+			return false;
+		}
+	}
+	return v.rect.origin.x + v.rect.size.width <= content.width
+			&& v.rect.origin.y + v.rect.size.height <= content.height
+			&& v.insets.top + v.insets.bottom <= content.height
+			&& v.insets.left + v.insets.right <= content.width;
+}
+
+Value serializeTextInputHints(uint64_t window, uint64_t serial, const core::TextInputHints &hints) {
+	Value v;
+	v.setInteger(int64_t(window), "w");
+	v.setInteger(1, "v");
+	v.setInteger(int64_t(serial), "serial");
+	v.setInteger(ei(hints.layout), "layout");
+	v.setInteger(ei(hints.flags), "flags");
+	v.setInteger(ei(hints.returnAction), "return");
+	return v;
+}
+
+bool deserializeTextInputHints(const Value &v, uint64_t &window, uint64_t &serial,
+		core::TextInputHints &hints) {
+	if (!v.isDictionary() || v.size() != 6) {
+		return false;
+	}
+	for (auto key : {"w", "v", "serial", "layout", "flags", "return"}) {
+		if (!v.getValue(key).isInteger()) {
+			return false;
+		}
+	}
+	if (v.getInteger("v") != 1 || v.getInteger("w") == 0 || v.getInteger("serial") == 0
+			|| v.getInteger("layout") < 0 || v.getInteger("layout") > 8 || v.getInteger("flags") < 0
+			|| v.getInteger("flags") > 15 || v.getInteger("return") < 0
+			|| v.getInteger("return") > 3) {
+		return false;
+	}
+	// Addresses retain the uint64 bit pattern used by the existing window/request codecs.
+	window = uint64_t(v.getInteger("w"));
+	serial = uint64_t(v.getInteger("serial"));
+	hints = core::TextInputHints{core::TextInputLayout(v.getInteger("layout")),
+		core::TextInputHintFlags(v.getInteger("flags")),
+		core::TextInputReturn(v.getInteger("return"))};
+	return true;
+}
 
 Value serializeTextInputRequest(const core::TextInputRequest &r) {
 	// [text, cursorStart, cursorLength, markedStart, markedLength, serial, type]
@@ -2105,7 +2214,8 @@ static sprt::window::InputEventDataType variantOf(sprt::window::InputEventName e
 	return sprt::window::InputEventInfo[idx].dataType;
 }
 
-static void writeBatchHeader(WireWriter &w, uint64_t windowId, uint16_t recordSize, uint32_t count) {
+static void writeBatchHeader(WireWriter &w, uint64_t windowId, uint16_t recordSize,
+		uint32_t count) {
 	w.writeU64(windowId);
 	w.writeU16(recordSize);
 	w.writeU16(0); // reserved: keeps the count 4-byte aligned and leaves room for a flag
