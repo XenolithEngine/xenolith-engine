@@ -1241,17 +1241,7 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 						" bytes)");
 				return true;
 			}
-			for (size_t i = 0; i < layers.size(); ++i) {
-				auto &layer = layers[i];
-				log::source().debug("AppThread", "UpdateLayers: layer[", i, "] rect{",
-						layer.rect.origin.x, ",", layer.rect.origin.y, " ", layer.rect.size.width,
-						"x", layer.rect.size.height, "} cursor=", uint32_t(toInt(layer.cursor)),
-						" flags=", uint32_t(toInt(layer.flags)));
-			}
-
 			if (auto w = resolveOwnedWindow(windowId)) {
-				log::source().info("AppThread", "UpdateLayers: applying ", layers.size(),
-						" layer(s) to window ", windowId);
 				w->updateLayers(sp::move(layers));
 			} else {
 				log::source().warn("AppThread", "UpdateLayers for unknown shared window ",

@@ -136,6 +136,9 @@ public:
 	void setContentClock(uint64_t val) { _contentClock = val; }
 	uint64_t getContentClock() const { return _contentClock; }
 
+	void setRemote(bool value) { _remote = value; }
+	bool isRemote() const { return _remote; }
+
 	// What differs from the frame of the previous serial, in the frame's pixels. Full unless the
 	// backend knows: an empty list that is not full is the same picture.
 	void setDamage(SpanView<URect> rects, bool full);
@@ -164,6 +167,7 @@ protected:
 	uint64_t _contentClock = 0;
 	Vector<URect> _damage;
 	bool _damageFull = true;
+	bool _remote = false;
 	uint32_t _slot = 0;
 	Rc<ImageObject> _image;
 	Rc<PlaneSlotTable> _slots;

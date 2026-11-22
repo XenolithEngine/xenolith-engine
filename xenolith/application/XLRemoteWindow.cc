@@ -626,7 +626,6 @@ void RemoteWindow::updateLayers(sprt::window::Vector<sprt::window::WindowLayer> 
 	}
 	_lastLayersBlob = blob;
 
-	slog().info("RemoteWindow", "updateLayers: forwarding ", layers.size(), " layer(s)");
 	conn->sendMessage(remote::Domain::Window, toInt(remote::WindowCode::UpdateLayers),
 			BytesView(blob.data(), blob.size()));
 }
