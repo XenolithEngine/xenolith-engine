@@ -390,6 +390,7 @@ public:
 					sprt::forward<Args>(args)...);
 		}
 
+		chain->next = 0;
 		chain->active = 1;
 		chain->hash = hashValue;
 		if (prev) {

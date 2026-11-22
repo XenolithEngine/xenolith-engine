@@ -1,0 +1,9 @@
+@font-face { font-family: FixtureSans; src: url(RobotoFlex.ttf); font-weight: 100 900; }
+html, body, [data-xl-root], [data-xl-root] * { box-sizing: border-box; }
+button, input, textarea, select { appearance: none; border: 0; border-radius: 0; font: inherit; }
+a { text-decoration: none; }
+[data-xl-annotation] { display: none; }
+
+[data-xl-root], [data-xl-root] * { isolation: isolate; }
+#first { z-index: 10; }
+#second { z-index: -10; }

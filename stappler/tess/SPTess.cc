@@ -1008,7 +1008,7 @@ bool Tesselator::write(TessResult &res) {
 
 				norm = -Vec2(r.z, r.w);
 
-				const float offsetMod = copysign(r.y * fringe, r.x);
+				const float offsetMod = sprt::copysign(r.y * fringe, r.x);
 				out = Vec2(cur.x + r.z * offsetMod, cur.y + r.w * offsetMod);
 			};
 
@@ -3173,13 +3173,13 @@ void Tesselator::Data::displaceBoundary(FaceEdge *edge) {
 			result.y = 3.0f;
 		}
 
-		const float offsetMod = copysign(result.y * offsetValue, result.x);
+		const float offsetMod = sprt::copysign(result.y * offsetValue, result.x);
 
 		edge->_next->_displaced = Vec2(v1.x + result.z * offsetMod, v1.y + result.w * offsetMod);
 	}
 
 	if (shouldRelocate) {
-		const float insetMod = copysign(result.y * insetValue, result.x);
+		const float insetMod = sprt::copysign(result.y * insetValue, result.x);
 		if (edge->_next->_vertex) {
 			edge->_next->_vertex->relocate(
 					Vec2(v1.x - result.z * insetMod, v1.y - result.w * insetMod));

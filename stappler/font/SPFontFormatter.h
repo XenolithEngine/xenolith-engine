@@ -65,6 +65,7 @@ public:
 	void setShapingEnabled(bool); // shape glyphs with HarfBuzz during layout
 	void setLineHeightAbsolute(uint16_t);
 	void setLineHeightRelative(float);
+	void setRangeLineHeight(float value) { _rangeLineHeightOverride = value; }
 
 	void setMaxWidth(uint16_t);
 	void setMaxLines(size_t);
@@ -204,6 +205,7 @@ protected:
 
 	float lineHeightMod = 1.0f;
 	bool lineHeightIsAbsolute = false;
+	float _rangeLineHeightOverride = 0.0f;
 
 	uint16_t firstInLine = 0;
 	uint16_t wordWrapPos = 0;

@@ -502,11 +502,11 @@ void DataScrollView::updateSliceItems(ItemMap &&val, Time time, Request type) {
 				auto end = _items.rbegin()->second->getPosition();
 
 				if (isVertical()) {
-					setScrollRelativePosition(
-							fabs((it->second->getPosition().y - start.y) / (end.y - start.y)));
+					setScrollRelativePosition(sprt::fabs(
+							(it->second->getPosition().y - start.y) / (end.y - start.y)));
 				} else {
-					setScrollRelativePosition(
-							fabs((it->second->getPosition().x - start.x) / (end.x - start.x)));
+					setScrollRelativePosition(sprt::fabs(
+							(it->second->getPosition().x - start.x) / (end.x - start.x)));
 				}
 			}
 		}

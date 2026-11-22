@@ -536,9 +536,9 @@ void ScrollViewBase::onOverscrollPerformed(float velocity, float pos, float boun
 			return;
 		}
 		if ((pos < boundary && velocity < 0) || (pos > boundary && velocity > 0)) {
-			velocity = -fabs(velocity);
+			velocity = -sprt::fabs(velocity);
 		} else {
-			velocity = fabs(velocity);
+			velocity = sprt::fabs(velocity);
 		}
 	}
 
@@ -627,10 +627,10 @@ bool ScrollViewBase::onSwipe(float delta, float velocity, bool ended) {
 
 		float acceleration = (velocity > 0) ? -5000.0f : 5000.0f;
 		if (!sprt::isnan(_maxVelocity)) {
-			if (velocity > fabs(_maxVelocity)) {
-				velocity = fabs(_maxVelocity);
-			} else if (velocity < -fabs(_maxVelocity)) {
-				velocity = -fabs(_maxVelocity);
+			if (velocity > sprt::fabs(_maxVelocity)) {
+				velocity = sprt::fabs(_maxVelocity);
+			} else if (velocity < -sprt::fabs(_maxVelocity)) {
+				velocity = -sprt::fabs(_maxVelocity);
 			}
 		}
 
@@ -683,10 +683,10 @@ Rc<ActionInterval> ScrollViewBase::onSwipeFinalizeAction(float velocity) {
 	Rc<ActionInterval> a;
 
 	if (!sprt::isnan(_maxVelocity)) {
-		if (velocity > fabs(_maxVelocity)) {
-			velocity = fabs(_maxVelocity);
-		} else if (velocity < -fabs(_maxVelocity)) {
-			velocity = -fabs(_maxVelocity);
+		if (velocity > sprt::fabs(_maxVelocity)) {
+			velocity = sprt::fabs(_maxVelocity);
+		} else if (velocity < -sprt::fabs(_maxVelocity)) {
+			velocity = -sprt::fabs(_maxVelocity);
 		}
 	}
 
@@ -718,7 +718,7 @@ Rc<ActionInterval> ScrollViewBase::onSwipeFinalizeAction(float velocity) {
 
 	if (!_movementAction) {
 		_movementAction = ActionAcceleratedMove::createDecceleration(normal,
-				_root->getPosition().xy(), fabs(velocity), fabsf(acceleration));
+				_root->getPosition().xy(), sprt::fabs(velocity), fabsf(acceleration));
 	}
 
 	if (!a) {

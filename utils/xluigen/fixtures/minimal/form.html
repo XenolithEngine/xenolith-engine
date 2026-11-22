@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>UI generation contract · Form</title>
+  <link rel="stylesheet" href="product.css">
+  <link rel="stylesheet" href="review.css" data-xl-review>
+</head>
+<body>
+<main id="form-root" class="screen" data-xl-root>
+  <section id="workspace" class="workspace">
+    <p id="eyebrow" class="eyebrow">Xenolith / Form</p>
+    <h1 id="title">Keep the control real</h1>
+    <p id="description" class="dim">Values belong to the field. Navigation retains the page instance and draft.</p>
+    <form id="settings-form" class="card">
+      <label id="name-label" for="device-name">Device name</label>
+      <input id="device-name" class="field" type="text" value="Demo &amp; Test"
+        placeholder="Device name" maxlength="32" data-xl-bind="deviceName"
+        data-xl-layout="text" data-xl-return="done" data-xl-on-submit="form.apply">
+      <p id="footer" class="dim">Done and Apply dispatch the same named action without logging this value.</p>
+      <div id="actions" class="actions">
+        <button id="apply" class="button primary" type="button" data-xl-action="form.apply">Apply</button>
+        <a id="form-confirm" class="button" href="confirm.html" data-xl-nav="open-overlay">Open overlay</a>
+        <a id="form-back" class="button" href="home.html" data-xl-nav="back">Back</a>
+      </div>
+    </form>
+  </section>
+  <nav id="system-rail" class="rail" aria-label="System">
+    <span id="brand" class="brand">XL</span>
+    <div class="grow"></div>
+    <a id="rail-home" class="rail-button" href="home.html" data-xl-nav="home">Home</a>
+  </nav>
+</main>
+<aside id="review-note" class="review-note" data-xl-annotation>
+  <img src="review.svg" alt="Author note">
+  <span>REVIEW_ONLY_SENTINEL · Edit the field in a browser; the compiler is not implemented in stage 0.</span>
+</aside>
+</body>
+</html>

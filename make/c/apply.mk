@@ -69,7 +69,7 @@ $(call print_verbose,(c/apply.mk) Build include lists)
 TOOLKIT_INCLUDES := $(call sp_toolkit_include_list, $(TOOLKIT_INCLUDES_DIRS), $(TOOLKIT_INCLUDES_OBJS))
 
 # Cписок директорий для включения от приложения
-BUILD_INCLUDES := $(call sp_local_include_list,$(LOCAL_INCLUDES_DIRS),$(LOCAL_INCLUDES_OBJS))
+BUILD_INCLUDES := $(call sp_local_include_list,$(LOCAL_INCLUDES_DIRS),$(LOCAL_INCLUDES_OBJS)) $(BUILD_UIGEN_INCLUDE)
 
 $(call print_verbose,(c/apply.mk) Build compiler flags)
 
@@ -252,7 +252,7 @@ TOOLKIT_SRCS := $(call sp_toolkit_source_list, $(TOOLKIT_SRCS_DIRS), $(TOOLKIT_S
 
 # Список полных путей к компилируемым файлам приложения
 BUILD_SRCS := $(call sp_local_source_list,$(LOCAL_SRCS_DIRS),$(LOCAL_SRCS_OBJS)) \
-	$(BUILD_EMBED_LOCAL_SRCS)
+	$(BUILD_EMBED_LOCAL_SRCS) $(BUILD_UIGEN_SRCS)
 
 BUILD_MAIN_SRC := $(if $(LOCAL_MAIN),$(realpath $(addprefix $(LOCAL_ROOT)/,$(LOCAL_MAIN))))
 

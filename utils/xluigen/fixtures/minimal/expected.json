@@ -1,0 +1,224 @@
+{
+  "format": "xenolith.ui.fixture/1",
+  "productCss": [
+    "product.css"
+  ],
+  "productResources": [
+    "RobotoFlex.ttf"
+  ],
+  "excluded": [
+    "review-note",
+    "review.css",
+    "review.svg",
+    "REVIEW_ONLY_SENTINEL"
+  ],
+  "field": {
+    "page": "form",
+    "id": "device-name",
+    "kind": "text-input",
+    "value": "Demo & Test",
+    "binding": "deviceName",
+    "layout": "text",
+    "return": "done"
+  },
+  "cases": [
+    {
+      "name": "push-back",
+      "start": "home",
+      "steps": [
+        {
+          "activate": "open-form",
+          "pages": [
+            "home",
+            "form"
+          ],
+          "overlays": []
+        },
+        {
+          "activate": "form-back",
+          "pages": [
+            "home"
+          ],
+          "overlays": []
+        }
+      ]
+    },
+    {
+      "name": "replace-back",
+      "start": "home",
+      "steps": [
+        {
+          "activate": "replace-form",
+          "pages": [
+            "form"
+          ],
+          "overlays": []
+        },
+        {
+          "activate": "form-back",
+          "pages": [
+            "form"
+          ],
+          "overlays": []
+        },
+        {
+          "activate": "rail-home",
+          "pages": [
+            "home"
+          ],
+          "overlays": []
+        }
+      ]
+    },
+    {
+      "name": "home-clears-overlay",
+      "start": "form",
+      "steps": [
+        {
+          "activate": "form-confirm",
+          "pages": [
+            "form"
+          ],
+          "overlays": [
+            "confirm"
+          ]
+        },
+        {
+          "activate": "rail-home",
+          "sourcePage": "form",
+          "pages": [
+            "home"
+          ],
+          "overlays": []
+        }
+      ]
+    },
+    {
+      "name": "overlay-close",
+      "start": "form",
+      "steps": [
+        {
+          "edit": "device-name",
+          "value": "Retained draft",
+          "pages": [
+            "form"
+          ],
+          "overlays": []
+        },
+        {
+          "activate": "form-confirm",
+          "pages": [
+            "form"
+          ],
+          "overlays": [
+            "confirm"
+          ]
+        },
+        {
+          "activate": "dialog-close",
+          "pages": [
+            "form"
+          ],
+          "overlays": [],
+          "draft": "Retained draft",
+          "focus": "form-confirm"
+        }
+      ]
+    },
+    {
+      "name": "overlay-back",
+      "start": "home",
+      "steps": [
+        {
+          "activate": "open-confirm",
+          "pages": [
+            "home"
+          ],
+          "overlays": [
+            "confirm"
+          ]
+        },
+        {
+          "activate": "dialog-back",
+          "pages": [
+            "home"
+          ],
+          "overlays": []
+        },
+        {
+          "operation": "back",
+          "pages": [
+            "home"
+          ],
+          "overlays": []
+        }
+      ]
+    },
+    {
+      "name": "action-and-submit",
+      "start": "form",
+      "steps": [
+        {
+          "activate": "apply",
+          "action": "form.apply",
+          "event": "activate",
+          "pages": [
+            "form"
+          ],
+          "overlays": []
+        },
+        {
+          "submit": "device-name",
+          "action": "form.apply",
+          "event": "submit",
+          "pages": [
+            "form"
+          ],
+          "overlays": []
+        }
+      ]
+    },
+    {
+      "name": "tap-coalescing",
+      "start": "home",
+      "steps": [
+        {
+          "activateTwiceInDispatch": "open-form",
+          "pages": [
+            "home",
+            "form"
+          ],
+          "overlays": []
+        }
+      ]
+    },
+    {
+      "name": "disposed-source",
+      "start": "form",
+      "steps": [
+        {
+          "retainEventSource": "apply",
+          "pages": [
+            "form"
+          ],
+          "overlays": []
+        },
+        {
+          "activate": "rail-home",
+          "pages": [
+            "home"
+          ],
+          "overlays": []
+        },
+        {
+          "deliverRetainedEvent": true,
+          "status": "refused",
+          "pages": [
+            "home"
+          ],
+          "overlays": []
+        }
+      ]
+    }
+  ]
+}

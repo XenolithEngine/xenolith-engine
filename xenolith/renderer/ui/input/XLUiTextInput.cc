@@ -966,6 +966,7 @@ void TextInput::setText(StringView str) {
 }
 
 void TextInput::setText(WideStringView str) {
+	str = limitText(str);
 	auto string = TextInputString::create(str);
 	auto cursor = TextCursor(uint32_t(str.size()));
 
@@ -1243,14 +1244,42 @@ void TextInput::setPasswordMode(TextInputPasswordMode mode) {
 	}
 }
 
+WideStringView TextInput::limitText(WideStringView text, size_t retained) const {
+	if (!_strictMaxCharsLimit) {
+		return text;
+	}
+	auto available = retained >= _maxChars ? size_t(0) : _maxChars - retained;
+	if (text.size() <= available) {
+		return text;
+	}
+	if (available && sprt::unicode::isUtf16HighSurrogate(text[available - 1])
+			&& sprt::unicode::isUtf16LowSurrogate(text[available])) {
+		--available;
+	}
+	return text.sub(0, available);
+}
+
+void TextInput::setMaxCharsLimit(size_t value) {
+	_maxChars = value;
+	_hasMaxCharsLimit = true;
+	_strictMaxCharsLimit = true;
+	auto current = string::toUtf16<Interface>(getText());
+	auto limited = limitText(current);
+	if (limited.size() != current.size()) {
+		setText(limited);
+	}
+}
+
 void TextInput::setMaxChars(size_t value) {
-	if (value == _maxChars) {
+	if (value == _maxChars && _hasMaxCharsLimit == (value > 0)) {
 		return;
 	}
 	_maxChars = value;
+	_hasMaxCharsLimit = value > 0;
+	_strictMaxCharsLimit = false;
 
 	// Enforced through the echo correction path, the single place that truncates.
-	if (_maxChars > 0 && _inputState.size() > _maxChars) {
+	if (_hasMaxCharsLimit && _inputState.size() > _maxChars) {
 		auto state = _inputState;
 		if (validateInput(state)) {
 			handleTextInput(state);
@@ -1478,7 +1507,7 @@ bool TextInput::validateInput(TextInputState &state) {
 		state.string = TextInputString::create(WideStringView(filtered));
 	}
 
-	if (_maxChars > 0 && state.size() > _maxChars) {
+	if (_hasMaxCharsLimit && state.size() > _maxChars) {
 		auto text = state.getStringView();
 		auto end = _maxChars;
 		if (end > 0 && sprt::unicode::isUtf16HighSurrogate(text[end - 1])

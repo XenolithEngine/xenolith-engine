@@ -28,6 +28,10 @@
 
 #ifndef SP_GLSL
 namespace STAPPLER_VERSIONIZED stappler::glsl {
+
+using sprt::abs;
+using sprt::glsl::abs;
+using sprt::sqrt;
 #endif
 
 struct Sdf2DObjectData {

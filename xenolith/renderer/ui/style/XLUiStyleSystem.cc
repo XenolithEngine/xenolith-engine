@@ -21,6 +21,7 @@
  **/
 
 #include "XLUiStyleSystem.h"
+#include "XLUiSourceStyle.h"
 #include "XLDirector.h"
 #include "XLEventListener.h"
 #include "XLFontLocale.h" // the `rtl` media flag follows the locale
@@ -229,6 +230,18 @@ void StyleSystem::cancelWatches() {
 }
 
 void StyleSystem::setStyleSheet(Rc<StyleSheet> &&sheet) {
+	if (sheet && _owner && _owner->getComponent<SourceElement>()) {
+		sheet->setSourceScope(true);
+		auto prepare = [&](auto &self, Node *node) -> void {
+			if (auto source = node->getComponent<SourceElement>()) {
+				if (!source->inlineStyle.empty()) {
+					sheet->getInlineStyle(source->inlineStyle);
+				}
+				for (auto child : source->children) { self(self, child); }
+			}
+		};
+		prepare(prepare, _owner);
+	}
 	_sheet = move(sheet);
 	_resolvedForVersion = maxOf<uint32_t>();
 	invalidateStyles();

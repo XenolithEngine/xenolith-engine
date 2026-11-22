@@ -21,7 +21,7 @@
 # Emits one codegen rule per embedded bundle. See make/embed/compiler.mk for the variables.
 
 # Project-level bundles are relative to the project, module-level ones to the engine root
-BUILD_EMBED_LOCAL_PLAIN := $(call sp_embed_resolve,$(LOCAL_EMBED_DIRS),$(LOCAL_ROOT))
+BUILD_EMBED_LOCAL_PLAIN := $(call sp_embed_resolve,$(LOCAL_EMBED_DIRS),$(LOCAL_ROOT)) $(BUILD_UIGEN_ASSETS)
 BUILD_EMBED_LOCAL_PACKED := $(call sp_embed_resolve,$(LOCAL_EMBED_COMPRESSED_DIRS),$(LOCAL_ROOT))
 
 BUILD_EMBED_TOOLKIT_PLAIN := $(call sp_embed_resolve,$(TOOLKIT_EMBED_DIRS),$(GLOBAL_ROOT))
@@ -56,3 +56,7 @@ $(foreach DIR,$(BUILD_EMBED_LOCAL_PLAIN) $(BUILD_EMBED_TOOLKIT_PLAIN),\
 
 $(foreach DIR,$(BUILD_EMBED_PACKED_DIRS),\
 	$(call BUILD_EMBED_single_rule,$(DIR),1))
+
+ifdef LOCAL_UI_PROJECT
+$(call sp_embed_source,$(BUILD_UIGEN_ASSETS)): $(XLUIGEN_DEPS)
+endif

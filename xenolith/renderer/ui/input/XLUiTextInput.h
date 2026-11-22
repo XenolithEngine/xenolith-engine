@@ -201,8 +201,8 @@ protected:
 // TextHistoryTarget is implemented here and by TextView: the field asks the platform, the view
 // edits its own document.
 class SP_PUBLIC TextInput : public basic2d::VectorSprite,
-						   public TextHistoryTarget,
-						   public EditLockTarget {
+							public TextHistoryTarget,
+							public EditLockTarget {
 public:
 	using ChangeCallback = Function<void(StringView)>;
 	using EnterCallback = Function<void()>;
@@ -274,6 +274,8 @@ public:
 	// 0 = unlimited. Enforced in validateInput(), i.e. by correcting the echo, not by refusing it
 	virtual void setMaxChars(size_t);
 	virtual size_t getMaxChars() const { return _maxChars; }
+	void setMaxCharsLimit(size_t value);
+	bool hasMaxCharsLimit() const { return _hasMaxCharsLimit; }
 
 	virtual void setCursor(TextCursor);
 	virtual TextCursor getCursor() const { return _inputState.cursor; }
@@ -317,6 +319,8 @@ public:
 			const document::StyleValue &);
 
 protected:
+	WideStringView limitText(WideStringView, size_t retained = 0) const;
+
 	/* Registers the per-attribute appliers (background, outline, radius, padding, CmdReset) for CSS
 	type `type`, routing them into TextInput::setStyleValue. Every field built on this widget calls
 	it from init() with its own type; repeated calls for the same type are ignored. */
@@ -490,6 +494,8 @@ protected:
 	TextInputType _inputType = TextInputType::Text_Text;
 	TextInputPasswordMode _passwordMode = TextInputPasswordMode::NotPassword;
 	size_t _maxChars = 0;
+	bool _hasMaxCharsLimit = false;
+	bool _strictMaxCharsLimit = false;
 
 	// anchor of a Shift-selection or a drag-selection; InvalidCursor when none is running
 	uint32_t _selectionAnchor = maxOf<uint32_t>();

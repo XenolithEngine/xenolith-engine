@@ -98,13 +98,17 @@ static MenuSystem_Columns MenuSystem_collectColumns(font::FontController *contro
 				StringStream text;
 				button->encodeShortcut([&](StringView str) { text << str; });
 				ret.shortcut = sprt::max(ret.shortcut,
-						basic2d::Label::getStringWidth(controller, shortcutStyle, text.str(), true));
+						basic2d::Label::getStringWidth(controller, shortcutStyle, text.str(),
+								true));
 			}
 
 			/* Measured localized, as the Label resolves locale tags; this sets the popup width. */
 			if (auto title = button->getTitle(); !title.empty()) {
 				ret.naturalText = sprt::max(ret.naturalText,
-						basic2d::Label::getStringWidth(controller, titleStyle, title, true));
+						basic2d::Label::getStringWidth(controller,
+								(controller ? titleStyle.merge(controller, button->getTitleStyle())
+											: titleStyle),
+								title, true));
 			}
 			if (auto subtitle = button->getSubtitle(); !subtitle.empty()) {
 				ret.naturalText = sprt::max(ret.naturalText,
@@ -152,8 +156,10 @@ static void MenuSystem_resolveRows(font::FontController *controller, NotNull<Men
 
 			// localized, so the line count is that of the translation
 			if (auto title = button->getTitle(); !title.empty()) {
-				row.titleHeight = basic2d::Label::getLabelSize(controller, titleStyle, title,
-						style.wrapTitle ? metrics.textColumn : 0.0f, true)
+				row.titleHeight = basic2d::Label::getLabelSize(controller,
+						(controller ? titleStyle.merge(controller, button->getTitleStyle())
+									: titleStyle),
+						title, style.wrapTitle ? metrics.textColumn : 0.0f, true)
 										  .height;
 			}
 			if (auto subtitle = button->getSubtitle(); !subtitle.empty()) {

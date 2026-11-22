@@ -1,0 +1,567 @@
+# HTML/CSS UI generation: profile 1
+
+Status: profile version 1. Stage 1 implements the compiler frontend and `validate`;
+C++ emission and navigation/preview runtime remain specified implementation work.
+The integration plan is Tau's `TAU-P-DemoUiGen`. This language is engine-wide.
+
+## Deliverables and ownership
+
+`utils/xluigen` contains a thin host CLI. Its reusable compiler library lives in
+`xenolith/tools/uigen`, module `xenolith_ui_codegen`; it depends on the runtime,
+filesystem, data, document and vector readers, without a window or GPU dependency.
+It reads HTML, validates engine CSS and emits C++ constructors. Runtime support
+lives under `renderer/ui/generated`, namespace `ui::generated`, and uses
+`StyleSystem`, `StyleResolver`, typed widgets and `SceneContent2d`.
+
+The generated application does not parse HTML. Product CSS remains text, embedded
+once per distinct ordered stylesheet set and parsed by `StyleSystem`. Media,
+percentages, classes, pseudo-classes and layout remain live. No browser geometry
+or viewport-specific resolved styles are compiled into the output.
+
+A conforming project must produce the same source tree, navigation operations and
+semantic widget bindings in the compiler and the browser preview. Rasterization
+is compared separately. The minimal source corpus is
+[utils/xluigen/fixtures/minimal](../../../utils/xluigen/fixtures/minimal/README.md).
+It builds through the stage-2 factories; navigation execution and canonical browser preview remain stage 3.
+
+## Implemented frontend
+
+The [public host API](../../../xenolith/tools/uigen/XLUiCodegen.h) lives in
+`stappler::xenolith::ui::codegen`. `validate(SourceProvider &, manifest)` returns
+`ValidationResult`: a `Project` or ordered diagnostics, with an I/O-failure flag.
+The result owns its strings and containers and survives compiler-local pools.
+It contains page/element/inline trees, typed kinds, attributes and spans, product
+stylesheets, resolved navigation targets, used assets, dependencies and unreachable
+page ids. It never exposes partially validated product IR on failure.
+`writeDiagnostics` returns a data::Value array; the CLI is a `runTool` wrapper.
+
+`SourceProvider::read` supplies bytes and a canonical project-relative file identity.
+The provider must enforce containment after following symlinks. `FileSourceProvider`
+implements that boundary; editors/tests may supply buffers without a filesystem.
+The host tool uses the SDK's hosted configuration and no renderer/window/GPU module.
+This does not claim a no-STL build of the whole document dependency chain or Tau
+execution of the compiler; generated code's Tau build belongs to stage 2.
+
+The frontend has bounded input: 256 manifest pages, 1024 files, 16 MiB per file,
+64 MiB total, 100000 opening HTML tags/declarations, HTML/JSON depth 128, CSS rule
+depth 32, variable expansion depth 16 with at most 64 alternatives and 64 KiB per
+expanded value. Raster metadata is bounded to 16 megapixels. Diagnostics stop at
+256 errors. Limits produce errors rather than truncated successful projects.
+
+CSS validation considers all source-defined variable alternatives and fallbacks,
+including media/state branches. It conservatively requires those alternatives to
+be valid at every use: reuse different variable names when separate scopes give
+them incompatible value types. A variable use needs a source default or fallback;
+subsequent application changes remain the application's responsibility. Selector
+context checks use the cleaned logical tree and consider potential interactive
+states. The native parser's general `inherit`/`initial`/`unset` resets are outside
+the profile; ordinary inherited text still works. Native `flex: initial` is valid.
+
+## Project manifest
+
+The UTF-8 JSON manifest has the shape below. The machine-readable vocabulary is
+[schema/project.schema.json](../../../utils/xluigen/schema/project.schema.json).
+Unknown fields are errors. Duplicate JSON keys are errors before schema validation.
+A JSON Schema pass is followed by the semantic checks in this document.
+
+```json
+{
+  "format": "xenolith.ui",
+  "version": 1,
+  "unit": "minimal",
+  "namespace": "examples",
+  "entry": "home",
+  "home": "home",
+  "pages": [
+    {"id": "home", "source": "home.html", "kind": "page"},
+    {"id": "form", "source": "form.html", "kind": "page"},
+    {"id": "confirm", "source": "confirm.html", "kind": "overlay",
+     "mount": "workspace", "capture": "modal"}
+  ],
+  "actions": ["form.apply"],
+  "widgets": {},
+  "resources": {},
+  "fonts": []
+}
+```
+
+* `format`, `version`, `unit`, `entry`, `home` and `pages` are required. `namespace`
+  defaults to `app`; `actions`, `widgets`, `resources` and `fonts` default to empty.
+* `unit` is a non-keyword C++ identifier. `namespace` is one or more non-keyword
+  C++ identifiers separated by `::`, relative to the versionized
+  `stappler::xenolith::ui::generated` namespace. Neither admits C++ expressions.
+* Page/action/custom-widget ids match `[A-Za-z][A-Za-z0-9_.-]*`, case-sensitive.
+  Page ids are unique. Source files are unique: aliases for the same file are
+  rejected. Entry and home name ordinary pages, never overlays.
+* Paths use `/`, are relative to the manifest for manifest fields and relative
+  to the containing HTML/CSS for source references. Absolute paths, URI schemes,
+  query strings, escapes outside the project root (including through symlinks),
+  network fetches and HTML `base` are rejected. Normalize `.` and `..` before
+  checking containment; a contained `../assets/a.svg` is allowed in HTML/CSS.
+* An overlay requires `mount` and `capture`. Ordinary pages cannot declare them.
+  Mount is a source element id in the underlying ordinary page. `modal` captures
+  its entire mount rectangle; `surface` captures the overlay root rectangle.
+  Both clip painting/input to the mount. Neither captures outside it.
+* `resources` maps stable resource ids to SVG/PNG/JPEG paths. Referenced local
+  images are also discovered automatically. Reusing a file by id does not embed
+  it twice. Shared stylesheets are discovered from HTML links in source order.
+* A font names `family`, `source`, `weight` (100–900, default 400) and `style`
+  (`normal`/`italic`, default `normal`). Source is TTF/OTF. Duplicate family,
+  weight and style tuples are errors. Browser preview injects review-only
+  `@font-face`; the engine registers the same asset. Product `@font-face` is
+  outside profile 1. An empty font list uses platform/engine defaults and cannot
+  claim reproducible text-image parity.
+* `widgets` maps extension ids to `{ "previewTag": "div" }` (or another supported
+  tag). Its C++ factory is supplied by the embedding application through
+  `FactoryRegistry`; the manifest contains no factory symbol, include or code.
+  A missing runtime factory refuses creation with the widget and source ids.
+
+## HTML boundary and metadata
+
+A source is a complete HTML document with one `html`, one `head`, one `body`,
+and exactly one product element bearing `data-xl-root` and a nonempty `id`.
+Its boolean root attribute must have no value or an empty value. Root siblings
+in body must be annotations. Nested product roots are errors.
+
+The generated document layout retains logical `html` and `body` ancestors and
+creates corresponding container nodes before the product root. The stylesheet
+owner is that document's `html` node. Thus `:root`, inherited variables, `body`
+rules and absolute positioning have the same document boundary in browser and
+engine. Each mounted overlay is an independent document/style scope.
+The logical tree keeps a non-rendering `head` metadata slot so body remains the
+second html child for structural selectors. It is not a selector target and has
+no widget; preview keeps it hidden. Title/meta/link contents are not product source
+elements. Selectors that explicitly address head/title/meta are outside the profile.
+The html root's structural sibling index is 1 of 1, matching a browser document. `title` supplies the debug page name.
+Charset, viewport and color-scheme metadata have no generated widget behavior.
+
+`link rel="stylesheet"` adds product CSS in document order. Inline `style` elements
+and element style attributes are accepted, preserving cascade precedence and
+positions. No `@import`, executable product scripts, HTML event handler attributes,
+`iframe`, external navigation, arbitrary custom elements or runtime HTML loading.
+Tags/attributes use lowercase spelling; an optional doctype is `<!doctype html>`.
+The profile does not perform browser HTML5 error recovery: omitted closing tags
+(except HTML void tags), duplicate attributes and invalid nesting are errors.
+
+Only `data-xl-*` has compiler semantics. Other `data-*` and `aria-*` metadata is
+preserved in the source map but does not create actions. `aria-label` provides a
+semantic/debug label. It does not pretend to implement platform accessibility.
+Unknown `data-xl-*` attributes are errors, including misspellings.
+
+## Widget and attribute vocabulary
+
+[cols="2,2,4"]
+|===
+| Source | Default kind | Rules
+| `div`, `main`, `section`, `article`, `header`, `footer`, `nav`, `aside`, `form`
+| `panel`
+| `ui::Panel`, explicit flex/grid/absolute layout; no implicit block layout. `form` has no implicit submission.
+| `span`, `p`, `h1`–`h6`, `label`, `strong`, `em`, `small`, `code`, `pre`
+| `text`
+| One Label with styled inline ranges; font and geometry come from CSS, not browser heading defaults.
+| `a`, `button`
+| `button`
+| Interactive `ui::Button`; arbitrary supported product children are permitted. A text child is not duplicated into a second visible internal label.
+| `img`
+| `image`
+| SVG vector/image node or raster sprite, required local `src`, explicit size or measurable intrinsic size. `alt` is metadata, not a painted fallback.
+| `input type="text|password|url|tel"`, or missing type
+| `text-input`
+| `ui::TextInput`. Password policy belongs to this widget. URL/tel map to the existing input type plus optional hints.
+| `textarea`
+| `text-view`
+| `ui::TextView`, plain multiline content; children are text, not nested HTML.
+| `input type="checkbox"`
+| `checkbox`
+| `ui::Checkbox`, `checked` and enabled state; label by `label for` or explicit text outside the control.
+| `select`
+| `select`
+| `ui::Select`, `option value` plus text; one selected item; no multiple/optgroup.
+|===
+
+Explicit `data-xl-widget` overrides the default with `panel`, `text`, `button`,
+`image`, `text-input`, `text-view`, `number-field`, `checkbox`, `select`, `scroll`
+or a manifest-declared extension id. A generic structural tag can be a panel or
+scroll; a supported text tag can be `text`. Text-input/number-field use an `input`
+with textual type; text-view uses `textarea`. Other incompatible pairs are errors.
+An interactive container can use `button` even when its source tag is `a` or `div`.
+A scroll kind is a panel with the existing scroll/layout system, not a new parser.
+
+`input type="number"` is rejected: its browser value sanitization cannot represent
+an intermediate `-` or `.`. Use `type="text"` with numeric hints for textual numeric
+input, or explicit `data-xl-widget="number-field"` for the typed field's commit
+contract. The generator does not parse every editing draft into a number.
+A number-field uses type text (or omits type) and Auto/integer/decimal hints;
+hex/phone/address drafts use TextInput.
+`input` submit/reset/hidden/range/date/file/radio and native form submission are
+outside profile 1. Buttons must specify `type="button"` in browser source.
+
+The profile uses outer-box dimensions: width, height, basis and min/max include
+padding. The browser normalization stylesheet sets `box-sizing: border-box` on
+product elements and the document html/body containers. This is a preview implementation detail, not a product CSS
+property or a claim that the engine parses box-sizing. Padding and margins remain
+separate; outlines do not contribute to box dimensions. All percentage dimension
+bases must agree with the normalized browser content box; the generated opt-in
+style adapter accounts for padding where native node metrics use a different
+base. Percentage padding is outside profile 1 (the native resolver uses the
+node's own width there). No global change to manually constructed native UI.
+The compiler must reject a metric/context combination that its adapter has not
+implemented; parser acceptance alone is insufficient.
+
+The product stylesheet supplies explicit font, margin and padding rules using the
+supported property vocabulary. Typed widget chrome uses supported outlines and
+radii; ordinary widget borders are not a supported product declaration. Browser
+normalization removes UA control borders and appearance through review CSS. The
+compiler injects no arbitrary browser UA stylesheet; equivalent product chrome
+must be specified for the typed widget and verified in clean preview.
+
+[cols="2,5"]
+|===
+| Attribute | Meaning
+| `id`
+| Optional stable public element id; required on root, navigation mounts, `label for` targets and action sources. Unique within a page, matching `[A-Za-z][A-Za-z0-9_-]*`; ids may recur in different pages. No invented source ids are exported.
+| `class`, `style`
+| Source CSS identity and inline style. Canonical widget classes remain distinct from authored classes for source matching.
+| `disabled`, `readonly`, `required`, `checked`
+| Boolean control state. Invalid combinations are errors. `readonly` applies only to editable text/number controls; `checked` only to checkbox. An option uses `selected`.
+| `value`, `placeholder`, `maxlength`
+| Typed control properties. `maxlength` is a nonnegative UTF-16 code-unit bound, applied without splitting surrogate pairs. Textarea initial text and `value` cannot both be specified.
+| `min`, `max`, `step`
+| Only explicit number-field: finite decimal scalars, `min <= max`, positive step. Textual hinted fields delegate bounds to the consumer.
+| `data-xl-layout`
+| `auto`, `text`, `integer`, `decimal`, `hex`, `phone`, `ipv4`, `ipv6`, `host-url`; maps to existing TextInputLayout.
+| `data-xl-input-flags`
+| Space-separated unique `signed`, `hex-prefix`, `ipv6-brackets`, `ipv6-zone`. Signed requires integer/decimal; hex-prefix requires hex; IPv6 flags require ipv6.
+| `data-xl-return`
+| `inherit`, `done`, `next`, `enter`; maps to existing TextInputReturn. Enter requires a multiline field. Next traverses eligible controls in source order inside the same page; it does not push a page.
+| `data-xl-bind`
+| Optional application binding id, unique within a page. Selects no external variable; exposes a typed handle to the host.
+|===
+
+A `label for` references an eligible field in its own page and focuses it after
+input dispatch when activated. Select option values are unique; at most one is
+selected, otherwise the first enabled option is initial. Options are logical
+source items bound to Select items, with text-only styling, not extra layout
+children of the closed control. `value` on select and option `selected` cannot
+both define an initial selection.
+
+Unspecified hints are Auto/None/Inherit. The generated field calls the actual
+`setInputHints` API; it does not serialize a parallel text protocol. Negotiation,
+fallback, request serials, echo and validation remain with the existing engine.
+A password control's initial value must be empty: no test secret is compiled in.
+No diagnostic, trace, source-map value field or fixture callback logs password
+text. A view with bound fields owns a single occlusion subscription through its
+application adapter; individual generated controls do not replace that callback.
+
+## Text, source selectors and painting
+
+The compiler normalizes CRLF/CR to LF and decodes HTML named/numeric entities once
+into Unicode. Invalid scalar values, invalid UTF-8 and invalid entity spellings
+are errors. Text under `pre`/`textarea` preserves whitespace (both exclude their
+first source LF as HTML does). Ordinary text collapses HTML ASCII whitespace runs
+to one space. Formatting-only whitespace between structural elements is removed.
+Text and phrasing children form one inline run, preserving boundary spaces and
+`br` line breaks; they must not become independently wrapping flex items.
+
+A text element can contain text, phrasing tags (`span`, `strong`, `em`, `small`,
+`code`) and `br`; it cannot contain block or interactive elements. Each inline
+range retains a logical source element for selectors. Inline ranges support text
+properties only (font, color, opacity, decoration, case and line height); boxes,
+backgrounds, padding and positioned inline fragments require an explicit panel
+outside the run and are rejected inside it. Mixed significant text and panel
+children in a structural container must be wrapped in an explicit text element.
+Buttons can have a single plain text run or explicit product children.
+
+Source CSS matching is an opt-in mode of the generated document stylesheet.
+Custom properties are computed at each declaring element before inheritance;
+child overrides do not re-evaluate an inherited parent's color or variable.
+Opacity is composed by nodes and inline groups, without CSS inheritance.
+
+The adapter follows these rules:
+
+* Store immutable logical source parent/element siblings, source tag/id/classes,
+  normalized text presence and source order, separately from widget type and
+  physical child nodes. Associate each source element with a node or inline range.
+* Match tag, id, class, combinators, `:root`, `:empty` and structural selectors on
+  that source graph. Text is not an element sibling, but nonempty normalized text
+  prevents `:empty`. Inline ranges participate as source elements.
+* Read interactive pseudo-state from the associated control; inline text inherits
+  its owning control's relevant interaction state. Marker states use the existing
+  marker components. Feed resolved text style to the appropriate range.
+* Canonical `NodeIdentity::type` continues selecting registered typed appliers.
+  Changing a node's type to `a` is not the adapter. Source matching indexes,
+  ancestor filtering and invalidation must all use the same logical identity.
+* Unmapped internal labels/icons, scroll internals and the navigation host are
+  absent from the source graph. They inherit required text/layout properties but
+  do not acquire the source stylesheet's universal rules as extra HTML elements.
+* Existing non-generated StyleSheets and manually built scenes keep their current
+  identity/matching behavior. Nested generated documents stop source traversal at
+  their own synthetic html root.
+
+Each physical product sibling receives distinct deterministic drawing order in
+source order, unless an explicit supported `-xl-z-order` requests otherwise.
+`order` remains layout order. Source structural selectors remain in source order,
+independent of paint reordering; this opt-in difference from native Node traversal
+must be tested. Conflicting explicit sibling drawing orders are an error in profile
+1 rather than an unstable tie. Source metadata and additional internal layers do
+not alter the visible stacking.
+
+Product CSS is accepted only when both its parser and the target adapter apply it.
+Unknown declarations/selectors and applied-in-the-wrong-context properties are
+errors with source positions. Variables, media queries and state-dependent rules
+are retained, not evaluated for one viewport at generation time. Layout verification
+covers all reachable style branches in the fixture matrix; arbitrary runtime custom
+property values remain the embedding application's responsibility.
+No block flow, mixed-unit calc, fixed/sticky/relative offsets, shadows, transforms,
+CSS animation, pseudo-elements, external URLs or browser-only declarations.
+Profile 1 also rejects contexts without an equivalent native applier:
+
+* A Label or image cannot paint a colored background or nonzero padding; use a
+  panel wrapper. Labels remain one text run, without flex/grid container display
+  or clipping overflow; use a scroll/panel wrapper for those boxes.
+* Text `color` is opaque. Native translucent `color` also changes node opacity,
+  so use explicit `opacity` for whole-element or inline-range compositing.
+* Percentage grid-item width/height/min/max and margins are excluded. Absolute
+  elements use explicit offsets, without nonzero/auto margins.
+* Explicit sibling `-xl-z-order` values must be unique, including potentially
+  active state/media/variable alternatives. Supported values are -32767..32767;
+  a physical sibling set is limited to 32766 elements for dense native ordering.
+
+Repeated selector occurrences retain separate rules so custom properties,
+`var()` and earlier properties keep their cascade order. `!important` is outside
+profile 1. Within one declaration block, mixing variable-dependent and literal
+values in the same property family (including shorthand/longhand combinations)
+requires separate rules; native deferred expansion does not interleave them.
+
+Source-mode percentage width/height uses the parent's content box for in-flow
+items and padding box for absolute elements. Percentage gaps use the container's
+content box. Percentage padding is excluded. Fixed Label boxes, grid item sizes, absolute flex intrinsic sizes
+and min/max constraints are applied by the source adapter; native widget parts
+remain outside that source graph.
+
+The authoritative capability tests accompany the existing
+[CSS subset](css-subset.adoc); extend those tests and update that document when
+closing an existing gap rather than silently approximating it in the compiler.
+
+## Review material and canonical browser tree
+
+`data-xl-annotation` is a boolean subtree exclusion. Remove it before source ids,
+text, selectors, links, resources and action validation. It cannot wrap product
+content and there is no unwrap-and-keep-children mode. Annotation-local references
+need not name a product resource/page. Their bytes never appear in product CSS,
+C++ strings, dependencies, maps or resource bundles.
+
+`link`/`style`/`script` bearing boolean `data-xl-review` is review-only. Product
+scripts are errors. The only browser executable path managed by xluigen is its
+shared preview runtime plus explicitly review-only demo action handlers; neither
+is interpreted by the compiler. Review CSS is allowed to style browser-native
+control parts and annotation chrome. The shipped normalization owns only the
+specified border-box model and removal of UA borders, native appearance and UA
+font/margin/padding defaults. Authored review rules must not resize, recolor or
+reposition product nodes to conceal an engine/browser difference; such a difference is an
+acceptance failure, not a new product stylesheet.
+
+Canonical preview removes annotations and applies the same text normalization,
+then loads product CSS and browser control normalization. It hosts pages and
+overlays in separate document frames, sized to their runtime mount, retaining
+`html/body/:root` and isolated stylesheet scopes. A frame for a retained history
+page keeps its control draft. Only the current page and overlay chain receive
+input. Review notes are an outer, independent layer and can be toggled without
+altering the product DOM. Direct opening of the original HTML is a useful static
+fallback; canonical clean preview is the comparison oracle.
+
+## Events and navigation
+
+The following attributes are mutually constrained:
+
+[cols="2,5"]
+|===
+| Attribute | Meaning
+| `href`
+| Local HTML page path. Resolve its normalized path to exactly one manifest page id. Only navigation nodes may use product href; no fragments, query strings, schemes, downloads or new-window targets in version 1.
+| `data-xl-nav`
+| `push`, `replace`, `back`, `home`, `open-overlay`, `close-overlay`. An anchor href without it defaults to push. Push/replace/open-overlay require href; Back/Home/close-overlay may carry a browser fallback href, which must resolve to a page but does not override the operation.
+| `data-xl-action`
+| Alias for `data-xl-on-activate`, referencing a declared action. Both aliases together are errors.
+| `data-xl-on-activate`, `data-xl-on-change`, `data-xl-on-submit`
+| Declared action id for the control's corresponding semantic event. Change follows an accepted control update/echo; submit follows its accept/Done/Enter contract, not a raw HID press. No arbitrary input expressions or scripts.
+|===
+
+A node with navigation cannot also declare an action event. A button/control may
+declare different named action events; each event maps to one action. A navigation
+source has a button-capable kind, an explicit id and is enabled when activated.
+Change applies to fields, select and checkbox; submit to text/number fields.
+An href target must agree with the operation's page/overlay kind. Opening an
+overlay is validated against each possible underlying page's mount; do not guess
+an ancestor with a similarly named class. Detached/unreachable entries are allowed
+for direct preview, but a navigation graph report lists them.
+
+The generated runtime exposes `Project`, `PageId`, `ElementRef`, `View`,
+`ActionEvent`, `BuildContext` and `NavigationHost` in `ui::generated`:
+
+* `Project` owns immutable page/factory/CSS/resource descriptors. Public ids are
+  stable strings; generated enum/table indices are an implementation detail.
+* `View` exposes its product root, `find(id)` and `findBinding(id)`, plus checked
+  typed widget lookup. No generated setter rewrites application source files.
+* `ElementRef` carries the page instance generation and source id. `ActionEvent`
+  carries that ref, action id and event kind, without an automatic text payload.
+  Values are read from a still-live bound control by the application.
+* `BuildContext` supplies the resource/font provider, extension FactoryRegistry
+  and action handler. Unknown factory or unresolved required resource refuses
+  construction; an unhandled action reports its name/source without a fake success.
+* `NavigationHost` owns one authoritative `SceneContent2d` stack and mounted
+  overlays. It offers the same six operations programmatically; generated event
+  callbacks submit those operations after input dispatch. An embedding application
+  can route lifecycle work through named actions before requesting navigation.
+
+State transitions are identical in C++ and the browser adapter:
+
+[cols="2,5"]
+|===
+| Operation | Contract
+| push | Retain current instance/draft, push a fresh page; pushing the same top page in one dispatch turn is coalesced.
+| replace | Close overlays, replace the top page with a fresh instance without adding history.
+| back | Close the top overlay first; otherwise pop a page; on any sole ordinary page it is a no-op. Does not leave the project by accident.
+| home | Close overlays, release the page stack, create the declared home as its only page; if it is already the sole current home, no-op.
+| open-overlay | Mount a fresh overlay over the current ordinary page's declared mount. Retain that page/draft. Reopening the same top overlay in one dispatch turn is coalesced.
+| close-overlay | Close the top overlay; with none, no-op. Closing a non-top overlay by id is not an operation in version 1.
+|===
+
+Navigation while overlays are open uses the underlying ordinary page for mounts;
+push also closes overlays before pushing. A failed construction retains the
+previous page/overlay and returns a diagnostic. Default limits are 64 ordinary
+pages and 16 overlays, overridable in the C++ host/preview test configuration;
+exceeding them refuses the operation without removing the current view.
+Browser Back maps to back, and browser history is reconciled after Home/replace
+so Forward cannot resurrect disposed instance generations. Browser reload creates
+a fresh entry/direct page; it does not promise persistent drafts across reloads.
+
+A modal overlay captures the entire mount, including transparent gaps; a surface
+overlay captures only its own root rectangle, including its transparent gaps.
+Painting outside capture is clipped. An optional visible scrim belongs to the
+source tree; it can itself declare close-overlay. Areas outside the mount remain
+available (for example system chrome). Route mount-local focus into the top modal
+overlay's control scope, and restore the recorded opener if still enabled/live on close. A back
+on a sole replaced or directly opened page is also a no-op, regardless of its id.
+Pointer contacts already captured by an overlay are cancelled before its removal;
+no release is delivered into a newly exposed lower control.
+
+A removed/replaced page invalidates ElementRefs and queued events, unsubscribes
+observers and releases its live text input. A retained hidden page blurs/releases
+input and reacquires it on return with a fresh text session; the draft/cursor
+remain in its control. The previous wire serial must not be restored from history.
+The navigation host's ordinary overlays may take form focus. A system keyboard
+presentation is an application extension outside that stack: it remains
+non-focusable and uses its existing guarded controller/capture path.
+
+The browser adapter dispatches named actions to a demo registry. It does not
+implement Tau services, module lifecycle, trusted time or system keyboard IME.
+An unregistered action is visible as unhandled. Async results apply only through
+a still-live ElementRef; a late result cannot affect the next page instance.
+Trace records include operation, source ref, target id, resulting page/overlay ids
+and handled/refused status, without control values or host addresses.
+
+## CLI, outputs and diagnostics
+
+```
+xluigen validate PROJECT [--diagnostics text|json]
+xluigen generate PROJECT --out DIR [--depfile FILE] [--diagnostics text|json]
+xluigen check PROJECT --out DIR [--depfile FILE] [--diagnostics text|json]
+xluigen preview PROJECT --out DIR [--diagnostics text|json]
+```
+
+Default diagnostics are text on stderr. JSON mode emits a single JSON array there,
+ordered by normalized source path, offset and code. Successful commands produce a
+one-line summary on stdout. Validate writes no artifacts. Check writes nothing,
+including no regenerated depfile, and compares every owned output plus the list
+of owned files; missing or obsolete outputs are stale. Preview prepares a static
+self-contained directory; serve it over localhost for frame/resource navigation.
+Direct source files remain viewable without a server.
+
+Exit status: 0 success/up-to-date, 1 invalid project, 2 stale check output, 64 command
+usage, 74 input/output failure. Schema/semantic errors take precedence over a stale
+output; an I/O failure preventing validation is reported as I/O.
+
+Generation owns `<unit>.gen.h`, `<unit>.gen.cpp`, `<unit>.resources.json`,
+`<unit>.sources.json` and `<unit>.outputs.json`, plus a resource directory named
+`<unit>.assets`. A requested depfile is also owned and compared: a plain filename
+ending in `.d`, inside `--out`. Shared output directories require distinct depfile
+names; overlapping ownership is refused. A source map
+records normalized project-relative paths and UTF-8 byte spans, never control
+values or absolute checkout paths. Dependencies contain the manifest, product
+HTML/CSS, used product image/font files and codegen format version; review-only
+files are excluded. Unused declared resources are not embedded.
+
+Output uses stable source/manifest order, normalized newlines, escaped C++ strings,
+versionized namespaces and path-derived include guards. Generated factory code
+uses the normal engine Rc/init and no-STL-compatible types. It must compile for
+host and Tau; codegen is not a runtime dependency of generated application code.
+
+A semantic FNV-1a64 hash covers emitted product code/resources and compiler/profile version,
+excluding source positions, timestamps, output path, host addresses and review content.
+It is an incremental comparison key, not an integrity signature. A staging
+directory is validated before an owned output set is replaced; an interrupted
+replacement is detected by a per-unit journal and cannot be mistaken for a fresh
+set. Writers hold persistent directory/unit lock files, stage the complete set and
+publish the output list last. The next generation restores an incomplete set;
+check reports it stale. Power-loss durability is outside this contract. Preserve unrelated files in the output directory. Failed validation never
+removes a previous valid output set. A compiler API returns diagnostics and
+artifacts in memory so editors need not scrape CLI output.
+
+A diagnostic has `code`, `severity` (`error`/`warning`), `message`, `file`, `line`,
+`column`, `offset`, `length`, optional `page`/`element` and optional related spans.
+Offsets/lengths are UTF-8 byte counts; line/column are 1-based Unicode scalar
+positions after newline normalization. EOF has zero length. Required code families:
+`UIGEN_FORMAT`, `UIGEN_HTML`, `UIGEN_ATTRIBUTE`, `UIGEN_WIDGET`, `UIGEN_CSS`,
+`UIGEN_RESOURCE`, `UIGEN_ID`, `UIGEN_NAVIGATION`, `UIGEN_ACTION`, `UIGEN_FACTORY`,
+`UIGEN_IO`, `UIGEN_STALE`. Error codes are stable; messages can gain detail.
+No fallback turns unsupported input into a successful approximate result.
+
+## Acceptance boundaries
+
+Stage 0 establishes the contract, source examples and keyboard integration baseline.
+Stage 1 validates source projects through the reusable frontend and CLI. The
+[console corpus](../../../tests/uigen/main.cpp) and
+[black-box CLI checks](../../../tests/uigen/cli-check.py) cover malformed input,
+Unicode, annotation exclusion, graph resolution, source boundaries, deterministic
+IR and fixed-seed mutations. Expected runtime traces are not executed in this stage.
+Stage 2 implements `generate`/`check`, in-memory artifacts, direct typed widget
+factories, resource embedding, fonts, source CSS matching and incremental build.
+The [generated runtime API](../../../xenolith/renderer/ui/generated/XLUiGenerated.h)
+provides Project/PageId/View/ElementRef/BuildContext/FactoryRegistry. Native fields
+retain values, input hints and strict UTF-16 limits; source option styles reach
+Select's label and menu rows. Event descriptors are data at this stage, without
+navigation/action dispatch. A View owns source nodes and removes its styling
+systems/pointers on disposal, even when physical widgets are retained.
+
+[Build integration and commands](../../../utils/xluigen/README.md) describe the
+`LOCAL_UI_PROJECT`/`LOCAL_UI_UNIT` helper. The
+[control corpus](../../../utils/xluigen/fixtures/controls/README.md) adds typed,
+inline, image, percentage and paint-order coverage. Native/Chromium comparisons
+use the same embedded face and two extents. `tests/uigen/tau` compiles the complete
+renderer/ui and generated controls for x86_64/AArch64 Tau without STL; it is an
+archive compile check, without a linked or running Tau app. Navigation execution,
+canonical preview and Tau demo components remain stages 3–5.
+
+Implementation acceptance compares compiler/preview normalized source trees and
+traces, and exercises typed appliers, internal children, root/inline selectors,
+Unicode, disposal, focus and occlusion. Use the same font assets, extent and density
+in browser/headless engine. Non-text boxes differ by at most one logical unit;
+text has no clipping or control displacement. Save image pairs/diffs, allowing
+explicitly calibrated font/AA differences. Run 1024×600 and 1280×720 including
+all normalized Tau source pages and keyboard states; do not prune difficult cases.
+
+## Sources
+
+* [html::Parser](../../../stappler/core/utils/SPHtmlParser.h): source callbacks reused by the compiler frontend.
+* [StyleSheet](../../../xenolith/renderer/ui/style/XLUiStyleSheet.cc) and [StyleResolver](../../../xenolith/renderer/ui/style/XLUiStyleResolver.cc): matching, identity indexes, typed application and invalidation.
+* [Button](../../../xenolith/renderer/ui/input/XLUiButton.cc) and [Panel](../../../xenolith/renderer/ui/atoms/XLUiPanel.h): internal widget children and typed chrome.
+* [LabelBase](../../../xenolith/font/XLFontLabelBase.h): styled ranges rather than independent flex words.
+* [SceneContent2d](../../../xenolith/renderer/basic2d/XL2dSceneContent.h): the authoritative layout/overlay lifecycle and stack.
+* [Embedded files](../codestyle/core/embedded-files.adoc): resource packaging through BundleFS.
+* Tau `TAU-P-DemoUiGen` and its stage-0 keyboard snapshot: agreed workflow and existing field/session/hints/occlusion integration. Tau names and protocol values are not a new engine language.
+
+* [Frontend](../../../xenolith/tools/uigen/XLUiCodegen.h) and [checks](../../../tests/uigen/main.cpp): implemented source boundary, IR, diagnostics and limits.
+
+* [Artifact checks](../../../tests/uigen/generate-check.py): determinism, ownership, writer locks and interrupted transaction recovery.
+* [Roboto Flex licence](https://raw.githubusercontent.com/googlefonts/roboto-flex/main/OFL.txt): shared comparison face, with the licence in each fixture.

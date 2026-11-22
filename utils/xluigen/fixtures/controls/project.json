@@ -1,0 +1,30 @@
+{
+  "format": "xenolith.ui",
+  "version": 1,
+  "unit": "controls",
+  "namespace": "examples",
+  "entry": "controls",
+  "home": "controls",
+  "pages": [
+    {
+      "id": "controls",
+      "source": "controls.html",
+      "kind": "page"
+    }
+  ],
+  "actions": [
+    "apply"
+  ],
+  "widgets": {
+    "extension": {
+      "previewTag": "div"
+    }
+  },
+  "fonts": [
+    {
+      "family": "FixtureSans",
+      "source": "RobotoFlex.ttf",
+      "weight": 400
+    }
+  ]
+}

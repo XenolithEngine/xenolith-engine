@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>UI generation contract · Confirmation</title>
+  <link rel="stylesheet" href="product.css">
+  <link rel="stylesheet" href="review.css" data-xl-review>
+</head>
+<body>
+<section id="confirmation-root" class="overlay" data-xl-root>
+  <a id="scrim-close" class="scrim" href="form.html" data-xl-nav="close-overlay" aria-label="Close confirmation"></a>
+  <div id="dialog" class="dialog">
+    <p id="eyebrow" class="eyebrow">Mounted overlay</p>
+    <h1 id="title">Ready to continue?</h1>
+    <p id="description" class="dim">The underlying page and its draft remain alive. System controls stay outside the mount.</p>
+    <div id="actions" class="actions">
+      <a id="dialog-close" class="button primary" href="form.html" data-xl-nav="close-overlay">Close overlay</a>
+      <a id="dialog-back" class="button" href="form.html" data-xl-nav="back">Back</a>
+    </div>
+  </div>
+</section>
+<aside id="review-note" class="review-note" data-xl-annotation>
+  <img src="review.svg" alt="Author note">
+  <span>REVIEW_ONLY_SENTINEL · Standalone overlay fallback. Runtime mount excludes the host's system rail.</span>
+</aside>
+</body>
+</html>

@@ -40,6 +40,8 @@ include $(BUILD_ROOT)/shaders/compiler.mk
 $(call print_verbose,(general/compile.mk) include c/compiler.mk)
 include $(BUILD_ROOT)/c/compiler.mk
 
+include $(BUILD_ROOT)/uigen/compiler.mk
+
 # Вычисляем цели для сборки (библиотеки и приложение)
 $(call print_verbose,(general/compile.mk) include embed/compiler.mk)
 include $(BUILD_ROOT)/embed/compiler.mk
@@ -60,6 +62,10 @@ include $(BUILD_ROOT)/embed/apply.mk
 
 $(call print_verbose,(general/compile.mk) include c/apply.mk)
 include $(BUILD_ROOT)/c/apply.mk
+
+ifdef LOCAL_UI_PROJECT
+$(BUILD_EXEC_OBJS) $(BUILD_LIB_OBJS): | $(XLUIGEN_DEPS)
+endif
 
 $(info Configured!)
 endif

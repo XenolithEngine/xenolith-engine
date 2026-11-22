@@ -70,6 +70,12 @@ public:
 	// child-list changes.
 	bool hasStructuralSelectors() const;
 
+	void setSourceScope(bool value) {
+		_sourceScope = value;
+		++_version;
+	}
+	bool isSourceScope() const { return _sourceScope; }
+
 	// does any rule declare or reference (var()) a custom property?
 	bool hasCustomProperties() const;
 
@@ -93,6 +99,7 @@ protected:
 	document::DocumentData *_data = nullptr;
 	Container *_container = nullptr;
 	uint32_t _version = 0;
+	bool _sourceScope = false;
 };
 
 } // namespace stappler::xenolith::ui

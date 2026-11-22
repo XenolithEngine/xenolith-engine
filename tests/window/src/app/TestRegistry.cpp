@@ -76,6 +76,7 @@
 #include "css/PlatformLayout.h"
 #include "template/PugCascadeLayout.h"
 #include "template/PugLayout.h"
+#include "template/GeneratedLayout.h"
 #include "render/RenderLevelLayout.h"
 #include "render/Scale9Layout.h"
 #include "widgets/CanvasViewLayout.h"
@@ -582,6 +583,9 @@ static const TestInfo s_textTests[] = {
 
 // src/template - pug templates and the template-system cascade
 static const TestInfo s_templateTests[] = {
+ TestInfo{StringView("uigen"), StringView("XL_UIGEN_TEST"), StringView("Generated HTML/CSS"),
+  StringView("Static typed widgets with source CSS and embedded resources."),
+  TestRegistry_make<GeneratedLayout>},
 	TestInfo{StringView("pug"), StringView("XL_PUG_TEST"), StringView("Pug template + CSS"),
 		StringView("Node tree built from a pug template and styled by selectors. The buttons flip "
 				   "a class, swap the whole stylesheet, and re-run the template."),

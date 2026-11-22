@@ -21,6 +21,7 @@
  **/
 
 #include "XLUiStyleResolver.h"
+#include "XLUiSourceStyle.h"
 #include "XLFocusWithin.h"
 #include "XLSelection.h"
 #include "XLUiStyleSystem.h"
@@ -160,13 +161,11 @@ uint64_t ResolvedStyle::getCustomPropertiesHash() const {
 	return h ? h : 1; // 0 is reserved for "no custom properties"
 }
 
-// Expand the deferred `var()` declarations of one matched rule into `dst` at the rule's cascade
-// position. A failed expansion (undefined variable without fallback, or a cycle) is dropped. For an
-// ancestor's rule (`inherit`) only the inheritable parameters are kept, as `StyleList::merge` keeps
-// the literal ones; the variables are the node's, which are the ancestor's unless a nearer level
-// redefines one.
+// Source declarations use the variables computed at their declaring element.
+
 void ResolvedStyle::expandPendingRule(document::StyleList &dst,
-		const document::StyleContainer::MatchedRule &rule, bool inherit) {
+		const document::StyleContainer::MatchedRule &rule, bool inherit,
+		const VariableTable *variables, bool sourceMode) {
 	for (auto &p : rule.style->pending) {
 		if (p.mediaQuery != document::MediaQueryIdNone && !rule.media.at(p.mediaQuery.get())) {
 			continue;
@@ -175,6 +174,10 @@ void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 		auto name = rule.strings.at(p.nameText);
 		mem_pool::String expanded;
 		if (!document::expandCssVariables(rule.strings.at(p.rawValue), [&](StringView var) {
+			if (variables) {
+				auto it = variables->vars.find(var);
+				return it == variables->vars.end() ? StringView() : it->second;
+			}
 			return getCustomProperty(var);
 		}, [&](StringView chunk) { expanded.append(chunk.data(), chunk.size()); })) {
 			log::source().verbose("ui::StyleResolver", "Unresolved var() in '", name,
@@ -184,7 +187,9 @@ void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 
 		document::StyleContainer::readCssParameter(name, expanded,
 				[&](document::StyleParameter &&param) {
-			if (inherit && !document::StyleList::isInheritable(param.name)) {
+			if (inherit
+					&& (!document::StyleList::isInheritable(param.name)
+							|| (sourceMode && param.name == document::ParameterName::CssOpacity))) {
 				return true;
 			}
 			param.rule = p.rule;
@@ -243,7 +248,7 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 
 	// ancestor chain, node first
 	Vector<Node *> chain;
-	for (Node *p = node.get(); p != nullptr; p = p->getParent()) { chain.emplace_back(p); }
+	for (Node *p = node.get(); p != nullptr; p = sourceStyleParent(p)) { chain.emplace_back(p); }
 
 	// ancestor Bloom prefix: ancestorBitsFrom[i] = OR of identity tokens over chain[i..root].
 	// A rule targeting chain[L] tests its ancestors chain[L+1..], i.e. ancestorBitsFrom[L+1].
@@ -255,7 +260,7 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 	stampFrom.resize(chain.size() + 1, 0);
 	for (size_t i = chain.size(); i-- > 0;) {
 		ancestorBitsFrom[i] =
-				ancestorBitsFrom[i + 1] | foldIdentityBits(chain[i]->getComponent<NodeIdentity>());
+				ancestorBitsFrom[i + 1] | foldIdentityBits(sourceStyleIdentity(chain[i]));
 		stampFrom[i] = foldStyleMatchStamp(stampFrom[i + 1], chain[i]);
 	}
 
@@ -276,6 +281,7 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 	}
 
 	auto &nearest = scopes.front();
+	const bool sourceMode = nearest.system->getStyleSheet()->isSourceScope();
 
 	bool anyCustom = false;
 	for (auto &scope : scopes) {
@@ -288,7 +294,8 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 	// the same levels pass 1 visits
 	if (!anyCustom) {
 		for (size_t i = 0; i <= scopes.back().chainIndex; ++i) {
-			if (chain[i]->getComponent<StyleVariables>()) {
+			if (chain[i]->getComponent<StyleVariables>()
+					|| chain[i]->getComponent<SourceElement>()) {
 				anyCustom = true;
 				break;
 			}
@@ -307,6 +314,13 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 						ancestorBitsFrom[chainIndex + 1], rank << 32, it->media, it->owner);
 				++rank;
 			}
+		}
+		if (auto source = levelNode->getComponent<SourceElement>();
+				source && !source->inlineStyle.empty()) {
+			auto sheet = nearest.system->getStyleSheet();
+			matches.emplace_back(document::StyleContainer::MatchedRule{
+				sheet->getInlineStyle(source->inlineStyle), nearest.media, sheet->getStrings(),
+				maxOf<uint32_t>(), maxOf<uint64_t>()});
 		}
 		document::StyleContainer::sortMatchedRules(matches);
 #if XL_FRAME_ACCOUNT
@@ -360,6 +374,10 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 		// Pass 1: custom properties, every level, outermost first. All of them must be known
 		// before any var() is substituted, since a more specific rule's variable is visible to a
 		// less specific rule's use.
+		Vector<ResolvedStyle::VariableTable *> levelVariables;
+		if (sourceMode) {
+			levelVariables.resize(outerLevel + 1, nullptr);
+		}
 		if (anyCustom) {
 			ret.initVariables(nearestStrings);
 			auto declare = [&](StringView key, StringView value) {
@@ -388,6 +406,26 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 				if (auto vars = levelNode->getComponent<StyleVariables>()) {
 					for (auto &it : vars->vars) { declare(it.first, it.second); }
 				}
+				if (sourceMode) {
+					auto computed = new (ret._pool) ResolvedStyle::VariableTable();
+					computed->vars = ret._variables->vars;
+					Vector<Pair<StringView, StringView>> values;
+					for (auto &entry : computed->vars) {
+						mem_pool::String expanded;
+						bool valid =
+								document::expandCssVariables(entry.second, [&](StringView name) {
+							auto it = computed->vars.find(name);
+							return it == computed->vars.end() ? StringView() : it->second;
+						}, [&](StringView chunk) { expanded.append(chunk.data(), chunk.size()); });
+						values.emplace_back(entry.first,
+								valid ? StringView(expanded).pdup(ret._pool) : StringView());
+					}
+					for (auto &entry : values) {
+						computed->vars.find(entry.first)->second = entry.second;
+					}
+					ret._variables->vars = computed->vars;
+					levelVariables[chainIndex] = computed;
+				}
 			};
 			for (size_t i = outerLevel + 1; i-- > 0;) { collect(i); }
 		}
@@ -401,11 +439,25 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 		// after its literal ones, keeping their cascade position.
 		auto resolveLevel = [&](document::StyleList &dst, size_t chainIndex, bool inherit) {
 			for (auto &m : *levelMatches[chainIndex]) {
-				dst.merge(*m.style, m.media, inherit);
+				if (sourceMode && inherit) {
+					for (auto &parameter : m.style->data) {
+						if (parameter.name != document::ParameterName::CssOpacity
+								&& document::StyleList::isInheritable(parameter.name)
+								&& (parameter.mediaQuery == document::MediaQueryIdNone
+										|| m.media.at(parameter.mediaQuery.get()))) {
+							dst.set(document::StyleParameter(parameter, document::MediaQueryIdNone,
+											parameter.rule),
+									true);
+						}
+					}
+				} else {
+					dst.merge(*m.style, m.media, inherit);
+				}
 				// an ancestor's `font-size: var(--s)` is inherited like a literal one; its
 				// `width: var(--w)` is not
 				if (!m.style->pending.empty()) {
-					ret.expandPendingRule(dst, m, inherit);
+					ret.expandPendingRule(dst, m, inherit,
+							sourceMode ? levelVariables[chainIndex] : nullptr, sourceMode);
 				}
 			}
 		};
@@ -504,7 +556,7 @@ String ResolvedStyle::getString(document::ParameterName name) const {
 	return String();
 }
 
-void ResolvedStyle::foreach (const Callback<void(ParameterName, const StyleValue &)> &cb) const {
+void ResolvedStyle::foreach(const Callback<void(ParameterName, const StyleValue &)> &cb) const {
 	for (auto &it : _style->data) {
 		if ((it.mediaQuery == document::MediaQueryIdNone
 					|| _iface.resolveMediaQuery(it.mediaQuery))) {
@@ -620,8 +672,9 @@ document::TextAlign ResolvedStyle::textAlign() const {
 
 document::TextDirection ResolvedStyle::direction() const {
 	document::StyleValue v;
-	return getValue(document::ParameterName::CssDirection, v) ? v.textDirection
-															  : document::TextDirection::LeftToRight;
+	return getValue(document::ParameterName::CssDirection, v)
+			? v.textDirection
+			: document::TextDirection::LeftToRight;
 }
 
 document::BidiMode ResolvedStyle::unicodeBidi() const {
@@ -768,32 +821,38 @@ document::Metric ResolvedStyle::paddingLeft() const {
 
 document::Metric ResolvedStyle::paddingInlineStart() const {
 	document::StyleValue v;
-	return getValue(document::ParameterName::CssPaddingInlineStart, v) ? v.sizeValue : document::Metric();
+	return getValue(document::ParameterName::CssPaddingInlineStart, v) ? v.sizeValue
+																	   : document::Metric();
 }
 
 document::Metric ResolvedStyle::paddingInlineEnd() const {
 	document::StyleValue v;
-	return getValue(document::ParameterName::CssPaddingInlineEnd, v) ? v.sizeValue : document::Metric();
+	return getValue(document::ParameterName::CssPaddingInlineEnd, v) ? v.sizeValue
+																	 : document::Metric();
 }
 
 document::Metric ResolvedStyle::marginInlineStart() const {
 	document::StyleValue v;
-	return getValue(document::ParameterName::CssMarginInlineStart, v) ? v.sizeValue : document::Metric();
+	return getValue(document::ParameterName::CssMarginInlineStart, v) ? v.sizeValue
+																	  : document::Metric();
 }
 
 document::Metric ResolvedStyle::marginInlineEnd() const {
 	document::StyleValue v;
-	return getValue(document::ParameterName::CssMarginInlineEnd, v) ? v.sizeValue : document::Metric();
+	return getValue(document::ParameterName::CssMarginInlineEnd, v) ? v.sizeValue
+																	: document::Metric();
 }
 
 document::Metric ResolvedStyle::insetInlineStart() const {
 	document::StyleValue v;
-	return getValue(document::ParameterName::CssInsetInlineStart, v) ? v.sizeValue : document::Metric();
+	return getValue(document::ParameterName::CssInsetInlineStart, v) ? v.sizeValue
+																	 : document::Metric();
 }
 
 document::Metric ResolvedStyle::insetInlineEnd() const {
 	document::StyleValue v;
-	return getValue(document::ParameterName::CssInsetInlineEnd, v) ? v.sizeValue : document::Metric();
+	return getValue(document::ParameterName::CssInsetInlineEnd, v) ? v.sizeValue
+																   : document::Metric();
 }
 
 // typed positioning / flex / grid accessors: read the raw value, else the CSS default
@@ -1106,13 +1165,18 @@ void StyleResolver::apply() {
 	uint64_t currentSourceId = 0;
 	uint32_t currentSourceVersion = 0;
 
-	if (!_owner->findParentWithComponent<StyleSystemState>(
-				[&](NotNull<Node>, NotNull<const StyleSystemState> state, uint32_t) {
+	auto ownSource = _owner->getComponent<SourceElement>();
+	auto ownState = _owner->getComponent<StyleSystemState>();
+	if (ownSource && ownState) {
+		currentSourceId = ownState->systemId;
+		currentSourceVersion = ownState->version;
+	} else if (!_owner->findParentWithComponent<StyleSystemState>(
+					   [&](NotNull<Node>, NotNull<const StyleSystemState> state, uint32_t) {
 		currentSourceId = state->systemId;
 		currentSourceVersion = state->version;
-		return false; // stop recursion
+		return false;
 	})) {
-		return; // no style system in chain
+		return;
 	}
 
 	if (auto ic = _owner->getComponent<InteractiveComponent>()) {
@@ -1130,8 +1194,8 @@ void StyleResolver::apply() {
 		currentInteractiveMask |= toInt(InteractiveState::Selected);
 	}
 
-	log::source().warn("StyleResolver", "apply ver=", currentSourceVersion, " was=",
-			_sourceSystemVersion, " id=", currentSourceId, " wasid=", _sourceSystemId);
+	log::source().warn("StyleResolver", "apply ver=", currentSourceVersion,
+			" was=", _sourceSystemVersion, " id=", currentSourceId, " wasid=", _sourceSystemId);
 	if (currentInteractiveMask == _interactiveMask && currentSourceId == _sourceSystemId
 			&& currentSourceVersion == _sourceSystemVersion) {
 		return; // no changes to run style resolver
@@ -1220,8 +1284,7 @@ static FlexJustify toFlexJustify(Align a, const AlignAxis &ax) {
 	case Align::FlexStart: return FlexJustify::FlexStart;
 	case Align::FlexEnd: return FlexJustify::FlexEnd;
 	case Align::Start:
-	case Align::SelfStart:
-		return ax.logicalStart() ? FlexJustify::FlexStart : FlexJustify::FlexEnd;
+	case Align::SelfStart: return ax.logicalStart() ? FlexJustify::FlexStart : FlexJustify::FlexEnd;
 	case Align::End:
 	case Align::SelfEnd: return ax.logicalStart() ? FlexJustify::FlexEnd : FlexJustify::FlexStart;
 	case Align::Left:
@@ -1491,10 +1554,9 @@ void StyleResolver::applyTypeAttributes(Node *node, const ResolvedStyle &s,
 void StyleResolver::applyDefault(Node *node, const ResolvedStyle &s) {
 	using document::ParameterName;
 
+	updateSourceMetrics(node, s);
 	Size2 parentSize;
-	if (auto p = node->getParent()) {
-		parentSize = p->getContentSize();
-	}
+	parentSize = sourceStyleParentSize(node, s);
 	// read only the individual properties this applier needs (no whole-block compilation);
 	// font-size is always needed as the em base for computeMetric
 	const float fontSize = float(s.fontSize().get());
@@ -1517,7 +1579,10 @@ void StyleResolver::applyDefault(Node *node, const ResolvedStyle &s) {
 
 	// -xl-z-order: set before applyLayout, so the reorder phase sorts children before the
 	// LayoutSystem runs; setLocalZOrder is equality-guarded
-	if (def(ParameterName::CssXlZOrder)) {
+	if (auto source = node->getComponent<SourceElement>()) {
+		applySourcePaint(node,
+				def(ParameterName::CssXlZOrder) ? s.xlZOrder() : source->defaultPaintOrder);
+	} else if (def(ParameterName::CssXlZOrder)) {
 		node->setLocalZOrder(ZOrder(int16_t(s.xlZOrder())));
 	}
 
@@ -1676,6 +1741,35 @@ void StyleResolver::applyDefault(Node *node, const ResolvedStyle &s) {
 		if (def(ParameterName::CssWidth) && !width.isAuto()
 				&& width.metric != document::Metric::Units::FitContent) {
 			label->setWidth(computeMetric(width, parentSize.width));
+			if (auto source = node->getComponent<SourceElement>()) {
+				auto size = label->getContentSize();
+				if (source->fixed.width >= 0) {
+					size.width = source->fixed.width;
+				}
+				if (source->fixed.height >= 0) {
+					size.height = source->fixed.height;
+				}
+				label->setContentSize(constrainSourceSize(node, size));
+			}
+		}
+		if (node->getComponent<SourceElement>()) {
+			auto parent = node->getParent();
+			if (parent && parent->getSystemByType<LayoutSystem>()
+					&& s.position() != document::Position::Absolute) {
+				const float w = def(ParameterName::CssWidth) && !width.isAuto()
+						? computeMetric(width, parentSize.width)
+						: -1.0f;
+				const float h = def(ParameterName::CssHeight) && !height.isAuto()
+						? computeMetric(height, parentSize.height)
+						: -1.0f;
+				node->setOrUpdateComponent<MeasureComponent>([&](NotNull<MeasureComponent> mc) {
+					if (mc->normal == Size2(w, h)) {
+						return false;
+					}
+					mc->normal = Size2(w, h);
+					return true;
+				});
+			}
 		}
 	} else {
 		if (def(ParameterName::CssBackgroundColor)) {
@@ -1726,7 +1820,7 @@ void StyleResolver::applyDefault(Node *node, const ResolvedStyle &s) {
 				sizeDirty = true;
 			}
 			if (sizeDirty) {
-				node->setContentSize(size);
+				node->setContentSize(constrainSourceSize(node, size));
 			}
 		}
 	}
@@ -1776,7 +1870,7 @@ void StyleResolver::applyDefault(Node *node, const ResolvedStyle &s) {
 			sizeDirty = true;
 		}
 		if (sizeDirty) {
-			node->setContentSize(nodeSize);
+			node->setContentSize(constrainSourceSize(node, nodeSize));
 		}
 
 		// pin the node by its top-left corner (anchor 0,1) so CSS offsets map directly;
@@ -1821,6 +1915,7 @@ void StyleResolver::applyDefault(Node *node, const ResolvedStyle &s) {
 			node->setPosition(Vec2(x, y));
 		}
 	}
+	applySourceText(node);
 }
 
 void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
@@ -1828,10 +1923,10 @@ void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
 	using document::Display;
 
 	Size2 parentSize;
-	if (auto p = node->getParent()) {
-		parentSize = p->getContentSize();
-	}
+	parentSize = sourceStyleParentSize(node, s);
 	const Size2 ownSize = node->getContentSize();
+	const Size2 gapBase =
+			node->getComponent<SourceElement>() ? sourceStyleContentSize(node, s) : ownSize;
 	// read only the individual properties this mapping needs (no whole-block compilation)
 	const auto display = s.display();
 	const auto width = s.width();
@@ -1916,8 +2011,8 @@ void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
 		side(ParameterName::CssMarginBottom, s.marginBottom(), mrg.bottom, FlexAutoMargin::Bottom);
 		side(ParameterName::CssMarginLeft, s.marginLeft(), mrg.left, FlexAutoMargin::Left);
 		// see fillPadding: the inline pair resolves last and wins over the physical one
-		side(ParameterName::CssMarginInlineStart, s.marginInlineStart(),
-				rtl ? mrg.right : mrg.left, rtl ? FlexAutoMargin::Right : FlexAutoMargin::Left);
+		side(ParameterName::CssMarginInlineStart, s.marginInlineStart(), rtl ? mrg.right : mrg.left,
+				rtl ? FlexAutoMargin::Right : FlexAutoMargin::Left);
 		side(ParameterName::CssMarginInlineEnd, s.marginInlineEnd(), rtl ? mrg.left : mrg.right,
 				rtl ? FlexAutoMargin::Left : FlexAutoMargin::Right);
 	};
@@ -2097,10 +2192,10 @@ void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
 					next.alignContent = toFlexAlignItems(s.alignContent(), crossAxis);
 				}
 				if (auto gap = s.columnGap(); s.has(ParameterName::CssColumnGap) && !gap.isAuto()) {
-					next.columnGap = computeMetric(gap, ownSize.width);
+					next.columnGap = computeMetric(gap, gapBase.width);
 				}
 				if (auto gap = s.rowGap(); s.has(ParameterName::CssRowGap) && !gap.isAuto()) {
-					next.rowGap = computeMetric(gap, ownSize.height);
+					next.rowGap = computeMetric(gap, gapBase.height);
 				}
 				fillPadding(next.padding);
 				if (next != *info) {
@@ -2149,10 +2244,10 @@ void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
 					next.alignItems = toGridAlign(s.alignItems(), rtl, false);
 				}
 				if (auto gap = s.columnGap(); s.has(ParameterName::CssColumnGap) && !gap.isAuto()) {
-					next.columnGap = computeMetric(gap, ownSize.width);
+					next.columnGap = computeMetric(gap, gapBase.width);
 				}
 				if (auto gap = s.rowGap(); s.has(ParameterName::CssRowGap) && !gap.isAuto()) {
-					next.rowGap = computeMetric(gap, ownSize.height);
+					next.rowGap = computeMetric(gap, gapBase.height);
 				}
 				fillPadding(next.padding);
 				if (next != *info) {
@@ -2286,6 +2381,17 @@ void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
 				|| flexInfo->direction == FlexDirection::RowReverse;
 		node->setOrUpdateComponent<FlexItemInfo>([&](NotNull<FlexItemInfo> info) {
 			FlexItemInfo next = *info;
+			if (node->getComponent<SourceElement>()) {
+				auto cross = parentIsRow ? height : width;
+				bool defined =
+						s.has(parentIsRow ? ParameterName::CssHeight : ParameterName::CssWidth);
+				next.crossSize = defined && !cross.isAuto()
+								&& cross.metric != document::Metric::Units::FitContent
+						? sprt::max(0.0f,
+								  computeMetric(cross,
+										  parentIsRow ? parentSize.height : parentSize.width))
+						: FlexItemInfo::Auto;
+			}
 			if (s.has(ParameterName::CssFlexGrow)) {
 				next.grow = s.flexGrow();
 			}
@@ -2301,7 +2407,12 @@ void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
 				} else {
 					// clamp: negative lengths are invalid and would collide
 					// with the Auto/FitContent sentinels
-					next.basis = sprt::max(computeMetric(basis, parentSize.width), 0.0f);
+					next.basis =
+							sprt::max(computeMetric(basis,
+											  node->getComponent<SourceElement>() && !parentIsRow
+													  ? parentSize.height
+													  : parentSize.width),
+									0.0f);
 				}
 			}
 			// width/height: fit-content projected onto the flow axes: the
@@ -2345,8 +2456,7 @@ void StyleResolver::applyLayout(Node *node, const ResolvedStyle &s) {
 					if (auto pinfo = parent->getComponent<FlexLayoutInfo>()) {
 						const bool parentRow = pinfo->direction == FlexDirection::Row
 								|| pinfo->direction == FlexDirection::RowReverse;
-						selfAxis = AlignAxis{pinfo->wrap == FlexWrap::WrapReverse, !parentRow,
-							rtl};
+						selfAxis = AlignAxis{pinfo->wrap == FlexWrap::WrapReverse, !parentRow, rtl};
 					}
 				}
 				next.alignSelf = toFlexAlignSelf(s.alignSelf(), selfAxis);

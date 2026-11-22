@@ -1271,6 +1271,7 @@ void TextView::insertGlobal(WideStringView text, TextCursor replace) {
 
 	bool filtered = false;
 	auto norm = normalizeInput(text, filtered);
+	norm.resize(limitText(norm, _doc.size() - replace.length).size());
 
 	applyDocEdit(replace.start, replace.length, norm);
 
@@ -1298,6 +1299,7 @@ void TextView::insertText(WideStringView text, TextCursor replaceGlobal) {
 void TextView::setText(WideStringView str) {
 	bool filtered = false;
 	auto norm = normalizeInput(str, filtered);
+	norm.resize(limitText(norm).size());
 
 	/* Replacing the whole document is not an edit: the history is cleared and the replacement is
 	not recorded. */
@@ -1420,6 +1422,11 @@ void TextView::handleTextInput(const TextInputState &data) {
 		const uint64_t selEnd = uint64_t(_gCursor.start) + _gCursor.length;
 		const bool selWider = _gCursor.length > 0
 				&& (_gCursor.start < anchor || selEnd > uint64_t(anchor) + push->base->size());
+		auto kept = _doc.size()
+				- sprt::min<size_t>(_doc.size(), selWider ? _gCursor.length : d.removed);
+		auto limited = limitText(ins, kept).size();
+		needRepush = needRepush || limited != ins.size();
+		ins.resize(limited);
 		if (selWider) {
 			applyDocEdit(_gCursor.start, _gCursor.length, ins);
 			_gCursor = TextCursor(_gCursor.start + uint32_t(ins.size()));
@@ -1452,6 +1459,15 @@ void TextView::handleTextInput(const TextInputState &data) {
 			? TextCursor::InvalidCursor
 			: TextCursor(anchor + data.marked.start, data.marked.length);
 
+	if (_strictMaxCharsLimit && needRepush) {
+		const auto size = uint32_t(_doc.size());
+		_gCursor.start = sprt::min(_gCursor.start, size);
+		_gCursor.length = sprt::min(_gCursor.length, size - _gCursor.start);
+		if (_gMarked != TextCursor::InvalidCursor) {
+			_gMarked.start = sprt::min(_gMarked.start, size);
+			_gMarked.length = sprt::min(_gMarked.length, size - _gMarked.start);
+		}
+	}
 	_container->setCursor(_gCursor, activeGlobal());
 	_container->setMarked(_gMarked);
 	_container->setPlaceholderVisible(_doc.empty() && !_focused);

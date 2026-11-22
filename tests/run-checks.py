@@ -95,6 +95,9 @@ BUILD = os.environ.get("XL_CHECK_BUILD", "debug")
 # `tesstest` is two goldens and neither alone is the check - geometry can move without the digest
 # moving and the other way round (docs/agents/test-projects.md) - so both are listed.
 CLI = [
+    ("tests/uigen/render", "uigen-render-check", [], True),
+    ("tests/uigen/controls", "uigen-controls-check", [], True),
+    ("tests/uigen", "uigen-parse-check", [os.path.join(ROOT, "utils/xluigen/fixtures/minimal")], True),
     ("tests/tau-wsi", "tauwsitest", [], False),
     ("tests/runtime", "runtimetest", [], True),
     ("tests/libc", "libctest", [], True),
@@ -126,6 +129,9 @@ GATE_ARGS = {
 
 # Which console harnesses a directory owes. First match wins, so the specific paths lead.
 OWES = [
+    ("xenolith/tools/uigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check"]),
+    ("utils/xluigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check"]),
+    ("tests/uigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check"]),
     ("runtime/toolchains/replacements/mesa/26.2.3-tau", ["tauwsitest"]),
     ("tests/tau-wsi", ["tauwsitest"]),
     ("stappler/tess", ["tesstest"]),
@@ -160,6 +166,8 @@ WINDOW_SMOKE = ["style-check.py", "geometry-check.py", "scale9-check.py", "canva
 # Measured at -j1 (2026-09-13). ORDER ONLY - longest first, so the tail of a parallel run is not one
 # 66-second script everybody else waits for. A name missing from it is scheduled as an average one.
 COST = {
+    "uigen-parse-check": 1, "uigen-render-check": 1, "uigen-controls-check": 1,
+    "uigen-cli-check": 1, "uigen-generate-check": 2, "window/uigen-render-check.py": 8,
     "window/slider-check.py": 66, "window/menu-check.py": 66, "window/inline-edit-check.py": 61,
     "window/chip-check.py": 58, "window/picker-check.py": 51, "window/scrollbar-check.py": 40,
     "window/context-menu-check.py": 36, "window/vector-check.py": 34, "window/color-check.py": 34,
@@ -240,6 +248,8 @@ def changed_paths(rev=None):
 # Files a name can not lead to: the wire of a remote client's frame is written in a 2d command list
 # and a frame request proxy, and read against a client's frame data cache. (stem, scripts)
 WINDOW_ALSO = [
+    ("UiGenerated", ["uigen-render-check.py"]),
+    ("UiSourceStyle", ["uigen-render-check.py", "style-check.py"]),
     ("XL2dCommandList", ["remote-cache-check.py", "remote-render-check.py"]),
     ("XLCoreFrameRequestProxy", ["remote-cache-check.py"]),
     ("XLClientAppThread", ["remote-cache-check.py", "remote-check.py"]),
@@ -297,6 +307,8 @@ class Job:
             self.checks = n or None
         self.fails = [l.rstrip() for l in text.splitlines()
                       if re.search(r"\bFAIL\b|\[ FAIL|Traceback|SystemExit|TIMEOUT", l)][:20]
+        if self.rc != 0 and "Traceback (most recent call last):" in text:
+            self.fails = [line.rstrip() for line in text.splitlines()[-30:]]
         if self.rc != 0 and not self.fails:
             # A job can fail without a line that says FAIL - a harness that exits on a signal, a
             # script that raises where nothing prints. The tail is then the only evidence there is.
@@ -319,6 +331,10 @@ def cli_jobs(names=None, console_only=False, gate=False):
             args = args + GATE_ARGS.get(name, [])
         label = name + (" " + " ".join(args) if args else "")
         jobs.append(Job(label, [binary(proj, name)] + args, cwd=os.path.join(ROOT, proj)))
+    if names is None or any(name in names for name in ("uigen-parse-check", "uigen-render-check", "uigen-controls-check")):
+        tool = binary("utils/xluigen", "xluigen")
+        jobs.append(Job("uigen-cli-check", [sys.executable, os.path.join(ROOT, "tests/uigen/cli-check.py"), tool], requires=tool))
+        jobs.append(Job("uigen-generate-check", [sys.executable, os.path.join(ROOT, "tests/uigen/generate-check.py"), tool], requires=tool))
     return jobs
 
 

@@ -322,7 +322,9 @@ void resolveTrackSizes(Vector<GridTrackSize> &tracks, SpanView<TrackContribution
 	for (auto &t : tracks) {
 		switch (t.def.type) {
 		case GridTrack::Fixed: t.base = sprt::max(t.def.value, 0.0f); break;
-		case GridTrack::Percent: t.base = sprt::max(t.def.value / 100.0f * axisContent, 0.0f); break;
+		case GridTrack::Percent:
+			t.base = sprt::max(t.def.value / 100.0f * axisContent, 0.0f);
+			break;
 		default: t.base = 0.0f; break;
 		}
 	}
@@ -653,11 +655,50 @@ void LayoutSystem::layoutGrid() {
 		float availH = sprt::max((cellBottom - cellY) - it.cfg.margin.vertical(), 0.0f);
 
 		float x = availX, w = availW, y = availY, h = availH;
-		selfAlign(it.cfg.justifySelf, info.justifyItems, availX, availW, it.natW, x, w);
-		selfAlign(it.cfg.alignSelf, info.alignItems, availY, availH, it.natH, y, h);
+		auto justifySelf = it.cfg.justifySelf;
+		auto alignSelf = it.cfg.alignSelf;
+		auto natural = Size2(it.natW, it.natH);
+		if (auto source = it.node->getComponent<SourceElement>()) {
+			if (source->preferred.width >= 0) {
+				natural.width = source->preferred.width;
+				if (justifySelf == GridAlign::Stretch
+						|| (justifySelf == GridAlign::Auto
+								&& info.justifyItems == GridAlign::Stretch)) {
+					justifySelf = GridAlign::Start;
+				}
+			}
+			if (source->preferred.height >= 0) {
+				natural.height = source->preferred.height;
+				if (alignSelf == GridAlign::Stretch
+						|| (alignSelf == GridAlign::Auto
+								&& info.alignItems == GridAlign::Stretch)) {
+					alignSelf = GridAlign::Start;
+				}
+			}
+		}
+		selfAlign(justifySelf, info.justifyItems, availX, availW, natural.width, x, w);
+		selfAlign(alignSelf, info.alignItems, availY, availH, natural.height, y, h);
 		w = sprt::max(w, 0.0f);
 		h = sprt::max(h, 0.0f);
 
+		auto constrained = constrainSourceSize(it.node, Size2(w, h));
+		if (it.node->getComponent<SourceElement>()) {
+			auto justify =
+					it.cfg.justifySelf == GridAlign::Auto ? info.justifyItems : it.cfg.justifySelf;
+			auto align = it.cfg.alignSelf == GridAlign::Auto ? info.alignItems : it.cfg.alignSelf;
+			if (justify == GridAlign::Center) {
+				x += (w - constrained.width) / 2;
+			} else if (justify == GridAlign::End) {
+				x += w - constrained.width;
+			}
+			if (align == GridAlign::Center) {
+				y += (h - constrained.height) / 2;
+			} else if (align == GridAlign::End) {
+				y += h - constrained.height;
+			}
+			w = constrained.width;
+			h = constrained.height;
+		}
 		it.boxX = x;
 		it.boxY = y;
 		it.boxW = w;

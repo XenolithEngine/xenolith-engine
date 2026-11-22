@@ -147,7 +147,7 @@ protected:
 	int32_t indexOf(StringView id) const;
 
 	// The list, rebuilt from the options each time it is opened.
-	Rc<MenuSource> makeSource();
+	virtual Rc<MenuSource> makeSource();
 
 	virtual void updateContent();
 	virtual void updateInteractiveState();

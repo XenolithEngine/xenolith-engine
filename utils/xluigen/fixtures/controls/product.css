@@ -1,0 +1,43 @@
+:root { --accent: #fcb400; }
+html, body, main, div, p, a, input, textarea, select, button, img { margin: 0px; padding: 0px; }
+html, body { width: 100%; height: 100%; }
+body { font-family: FixtureSans; font-size: 16px; line-height: 1.4; color: #ffffff; }
+#screen { position: absolute; top: 0px; left: 0px; right: 0px; bottom: 0px; background-color: #292929; }
+#percent { position: absolute; top: 20px; left: 20px; width: 400px; height: 140px; padding: 20px; display: flex; flex-direction: row; gap: 10px; background-color: #363636; }
+#half { width: 50%; height: 40px; flex-shrink: 0; background-color: var(--accent); }
+#rest { flex: 1 1 0px; height: 40px; background-color: #707070; }
+#rich { position: absolute; left: 20px; top: 180px; width: 400px; height: 80px; white-space: pre-wrap; }
+strong { font-weight: 700; }
+em { color: var(--accent); font-style: italic; line-height: 1.6; }
+.button { position: absolute; left: 460px; width: 180px; height: 44px; display: flex; align-items: center; justify-content: center; color: #292929; background-color: var(--accent); border-radius: 5px; }
+#go { top: 20px; }
+#action { top: 80px; }
+#field, #secret, #multiline, #zero, #number { position: absolute; width: 180px; height: 44px; padding: 8px; background-color: #363636; color: #ffffff; outline: 1px solid #b8b8b8; }
+#field { top: 280px; left: 20px; }
+#field:focus { outline-color: var(--accent); }
+#secret { top: 340px; left: 20px; }
+#multiline { top: 400px; left: 20px; height: 80px; }
+#zero { top: 500px; left: 20px; }
+#number { top: 280px; left: 240px; }
+#check { position: absolute; top: 350px; left: 240px; width: 30px; height: 30px; background-color: #707070; }
+#check:checked { background-color: var(--accent); }
+#choice { position: absolute; top: 400px; left: 240px; width: 180px; height: 44px; background-color: #363636; }
+#raster { position: absolute; top: 160px; left: 520px; width: 40px; height: 40px; }
+#image { position: absolute; top: 160px; left: 460px; width: 40px; height: 40px; }
+#scroller { position: absolute; top: 220px; left: 460px; width: 180px; height: 100px; overflow: auto; display: flex; flex-direction: column; }
+#scroll-text { width: 170px; height: 200px; flex-shrink: 0; }
+.paint { position: absolute; top: 380px; left: 500px; width: 40px; height: 40px; }
+#first { background-color: #ff0000; -xl-z-order: 10; }
+#second { left: 520px; top: 400px; background-color: #0000ff; -xl-z-order: -10; }
+#custom { position: absolute; top: 460px; left: 460px; width: 180px; height: 44px; background-color: #363636; }
+
+option { font-size: 18px; }
+#option-first { color: #ff0000; }
+#option-second:checked { color: #fcb400; }
+
+#grid { position: absolute; top: 20px; left: 700px; width: 240px; height: 140px; padding: 20px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr; gap: 10%; background-color: #363636; }
+#grid-fixed { width: 40px; height: 30px; background-color: var(--accent); }
+#grid-bounded { width: 120px; height: 90px; max-width: 60px; max-height: 40px; justify-self: end; align-self: end; background-color: #707070; }
+
+#opacity-group { position: absolute; top: 200px; left: 700px; width: 240px; height: 60px; display: flex; flex-direction: column; opacity: .5; }
+#opacity-text { width: 240px; height: 60px; font-size: 32px; line-height: 40px; opacity: .5; }

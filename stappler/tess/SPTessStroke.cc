@@ -33,7 +33,7 @@ using sprt::geom::Vec4;
 
 // Beyond this many dashes on one contour the pattern stops being a visual feature and starts
 // being a way to hang the tesselator; the rest of the contour is drawn solid instead.
-static constexpr uint32_t getMaxDashCount() { return 8192; }
+static constexpr uint32_t getMaxDashCount() { return 8'192; }
 
 void DashWriter::init(StrokeWriter *writer, SpanView<float> pattern, float offset) {
 	_writer = writer;
@@ -400,9 +400,9 @@ void StrokeWriter::end(bool closed) {
 	immediately - and streaming calls `beginContour`, which releases whatever was being held, in
 	order, before this contour reaches the mesh. */
 	if (!isBypassEligible(closed)
-			|| !_tess->pushStrokeCandidate(StrokeCandidate{SpanView<Vec2>(_points),
-					   _halfWidth, _miterLimit, _distanceError, _lineCup, closed, 0.0f,
-					   &StrokeWriter::replayCandidate})) {
+			|| !_tess->pushStrokeCandidate(
+					StrokeCandidate{SpanView<Vec2>(_points), _halfWidth, _miterLimit,
+						_distanceError, _lineCup, closed, 0.0f, &StrokeWriter::replayCandidate})) {
 		emitStreaming(closed);
 	}
 
@@ -423,7 +423,8 @@ void StrokeWriter::buildRibbon(const StrokeCandidate &cand, mem_std::Vector<Vec2
 
 	// The cap chord: perpendicular to the first segment, pushed out by the cap offset. Mirrors the
 	// start pair in `pushStroke` and the trailing pair in `emitStreaming`.
-	const auto capChord = [&](const Vec2 &at, const Vec2 &dir, float sign, Vec2 &top, Vec2 &bottom) {
+	const auto capChord = [&](const Vec2 &at, const Vec2 &dir, float sign, Vec2 &top,
+								  Vec2 &bottom) {
 		auto norm = dir;
 		norm.normalize();
 		auto perp = norm.getRPerp();
@@ -458,7 +459,7 @@ void StrokeWriter::buildRibbon(const StrokeCandidate &cand, mem_std::Vector<Vec2
 	for (size_t i = 1; i + 1 < n; ++i) {
 		Vec4 r;
 		getVertexNormal(&pts[i - 1].x, &pts[i].x, &pts[i + 1].x, &r.x);
-		const float mod = copysign(r.y * hw, r.x);
+		const float mod = sprt::copysign(r.y * hw, r.x);
 		const Vec2 off(r.z * mod, r.w * mod);
 		putTop(i, pts[i] + off);
 		putBottom(i, pts[i] - off);
@@ -498,7 +499,7 @@ form, from `dot` alone:
 
     y^2     = 2 / (1 + dt)        (y is getVertexNormal's miter ratio, 1/sin(psi/2))
     y^2 - 1 = (1 - dt) / (1 + dt)
-    q       = halfWidth * sqrt((1 - dt) / (1 + dt))
+    q       = halfWidth * sprt::sqrt((1 - dt) / (1 + dt))
 
 Everything here is computed from DIFFERENCES of points and never from a coordinate, so the answer
 cannot depend on where the path sits. That is a requirement, not a nicety: `checkWireMagnitude`
@@ -634,7 +635,7 @@ void StrokeWriter::pushStroke(const Vec2 &v0, const Vec2 &v1, const Vec2 &v2) {
 	Vec4 result;
 	getVertexNormal(&v0.x, &v1.x, &v2.x, &result.x);
 
-	float mod = copysign(result.y * _halfWidth, result.x);
+	float mod = sprt::copysign(result.y * _halfWidth, result.x);
 	if (!_cursor.edge) {
 		auto norm = v1 - v0;
 		norm.normalize();
@@ -661,7 +662,7 @@ void StrokeWriter::pushStroke(const Vec2 &v0, const Vec2 &v1, const Vec2 &v2) {
 		float offsetLengthSq = mod * mod;
 
 		if (offsetLengthSq > inverseMiterLimitSq) {
-			mod = copysign(sqrt(inverseMiterLimitSq), result.x);
+			mod = sprt::copysign(sprt::sqrt(inverseMiterLimitSq), result.x);
 		}
 
 		if (mod > 0.0f) {

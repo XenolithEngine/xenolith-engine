@@ -4,6 +4,7 @@
 stappler-build
 stappler-build-shared
 stappler-build-static
+/tests/window/stappler-build-minimal
 .DS_Store
 xcuserdata
 **/.idea

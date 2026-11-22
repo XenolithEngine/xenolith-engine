@@ -581,7 +581,7 @@ static int myersCalcEditDistanceNW(const Word *const Peq, const int W, const int
 	const int STRONG_REDUCE_NUM =
 			2'048; // TODO: Choose this number dinamically (based on query and target lengths?), so it does not affect speed of computation
 
-	if (k < abs(targetLength - queryLength)) {
+	if (k < sprt::abs(targetLength - queryLength)) {
 		*bestScore_ = *position_ = -1;
 		return EDLIB_STATUS_OK;
 	}

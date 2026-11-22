@@ -16,6 +16,12 @@ Every claim below is pinned by a test in `tests/window` — the environment
 variable in brackets selects it (`XL_FLEX_TEST=1 ./testapp`). If you change the
 engine and a claim here stops holding, that test is where you will hear about it.
 
+Generated HTML/CSS documents use an opt-in source adapter; their stricter
+[profile-1 context limits](html-codegen.adoc#text-source-selectors-and-painting)
+are checked by xluigen. Source identities and siblings stay separate from native
+widget parts; fixed boxes, percentage bases and inline text use that adapter.
+The native stylesheet behavior documented here remains the default.
+
 ## TL;DR
 
 * Y grows **up**. `top: 10px` means "10px below the parent's top edge", and the
@@ -165,8 +171,14 @@ matched correctly whenever the sibling is resolved, but a flip of that state
 restyles the node that flipped and not its neighbours. Style the node that holds
 the state, or give the pair a common ancestor and put the state on that.
 
-**Dropped** (the whole rule is skipped, silently): `:not()`, `:is()`, `:where()`,
-`:lang()`, pseudo-elements (`::before`, `::after`, `::marker`), attribute
+Functional `:not()`, `:is()` and `:where()` accept lists of flat compounds
+(tag/id/classes and supported interactive states). Their arguments cannot contain
+combinators or nested functions. `:not()`/`:is()` use argument specificity;
+`:where()` contributes zero. The strict `StyleContainer::parseSelector` entry
+returns rejection explicitly, including malformed combinators and universal selectors.
+See `tests/stappler/document/css.cpp` and `tests/uigen`.
+
+**Dropped** (the whole rule is skipped, silently): `:lang()`, pseudo-elements (`::before`, `::after`, `::marker`), attribute
 selectors (`[attr]`, `[attr=val]` — these parse but never match).
 
 ## Properties

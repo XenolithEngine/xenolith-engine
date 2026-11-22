@@ -69,6 +69,7 @@ void Formatter::reset() {
 
 	lineHeightMod = 1.0f;
 	lineHeightIsAbsolute = false;
+	_rangeLineHeightOverride = 0.0f;
 
 	firstInLine = 0;
 	wordWrapPos = 0;
@@ -591,6 +592,14 @@ void Formatter::parseWhiteSpace(WhiteSpace whiteSpacePolicy) {
 }
 
 void Formatter::parseFontLineHeight(uint16_t h) {
+	if (_rangeLineHeightOverride > 0.0f) {
+		currentLineHeight = sprt::max(currentLineHeight,
+				uint16_t(sprt::min(_rangeLineHeightOverride, float(maxOf<uint16_t>()))));
+		if (lineHeight == 0) {
+			lineHeight = currentLineHeight;
+		}
+		return;
+	}
 	if (!lineHeightIsAbsolute) {
 		if (lineHeight == 0) {
 			lineHeight = h;
@@ -947,7 +956,8 @@ bool Formatter::pushLine(uint16_t first, uint16_t len, bool forceAlign) {
 
 		for (auto &it : continuations) {
 			auto &cont = _pendingContinuations[it.first];
-			cont.data.pos = int16_t(cont.data.pos + (_output.chars.at(cont.insertAfter).pos - it.second));
+			cont.data.pos =
+					int16_t(cont.data.pos + (_output.chars.at(cont.insertAfter).pos - it.second));
 		}
 
 		if (advance > maxLineX) {

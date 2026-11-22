@@ -88,6 +88,14 @@ void MenuItem::updateFromSource() {
 	setName(_item->getName());
 
 	setString(_item->getTitle());
+	if (_sourceTitleStyled || !_item->getTitleStyle().params.empty()) {
+		getLabel()->clearStyles();
+		_sourceTitleStyled = !_item->getTitleStyle().params.empty();
+		if (_sourceTitleStyled) {
+			auto style = _item->getTitleStyle();
+			getLabel()->setTextRangeStyle(0, getLabel()->getString().size(), sp::move(style));
+		}
+	}
 	setEnabled(_item->isEnabled());
 
 	applyControlChecked(this, _item->isChecked());

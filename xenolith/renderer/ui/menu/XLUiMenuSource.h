@@ -24,6 +24,7 @@
 #define XENOLITH_RENDERER_UI_MENU_XLUIMENUSOURCE_H_
 
 #include "XLUiMenuTypes.h"
+#include "XLFontLabelBase.h"
 #include "XLHotkey.h"
 #include "XL2dIconSprite.h"
 
@@ -124,6 +125,11 @@ public:
 
 	virtual void setTitle(StringView);
 	StringView getTitle() const { return _title; }
+	void setTitleStyle(font::LabelBase::Style value) {
+		_titleStyle = sp::move(value);
+		setDirty();
+	}
+	const font::LabelBase::Style &getTitleStyle() const { return _titleStyle; }
 
 	// The second line, under the title. Wrapped like the title and measured into the same column.
 	virtual void setSubtitle(StringView);
@@ -172,6 +178,7 @@ public:
 
 protected:
 	String _title;
+	font::LabelBase::Style _titleStyle;
 	String _subtitle;
 	String _shortcutText;
 	IconName _leadingIcon = IconName::None;

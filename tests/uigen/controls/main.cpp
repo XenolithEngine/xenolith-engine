@@ -1,0 +1,189 @@
+/**
+Copyright (c) 2026 Xenolith Team <admin@xenolith.studio>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+**/
+
+#include "SPCommon.h"
+#include "controls.gen.h"
+#include "XLUiScrollSystem.h"
+#include "XLInteractiveComponent.h"
+
+using namespace stappler;
+using namespace stappler::xenolith;
+using namespace stappler::xenolith::ui;
+using namespace stappler::xenolith::ui::generated;
+
+int main(int argc, const char *argv[]) {
+	return perform_main(argc, argv, [&] {
+		int checks = 0, failures = 0;
+		auto check = [&](bool value, StringView name) {
+			++checks;
+			failures += !value;
+			sprt::cout << (value ? "[ OK ] " : "[FAIL] ") << name << '\n';
+		};
+		BuildContext context;
+		xenolith::font::FontController::Builder fonts("Fixture");
+		context.fonts = &fonts;
+		FactoryRegistry factories;
+		context.factories = &factories;
+		context.diagnostic = [](StringView) { };
+		const auto &project = examples::controls();
+		check(!project.build("controls", context), "missing extension refuses construction");
+		factories.emplace("extension", [] { return Rc<Panel>::create(); });
+		auto view = project.build("controls", context);
+		check(bool(view), "all supported controls compile and build");
+		if (!view) {
+			return 1;
+		}
+		view->apply(Size2(1'024, 600));
+		auto field = view->find<TextInput>("field");
+		check(field && field->getComponent<InteractiveComponent>()
+						&& hasFlag(field->getComponent<InteractiveComponent>()->state,
+								InteractiveState::Required),
+				"required uses native state");
+		check(field && field->getText() == "-", "numeric draft preserved");
+		check(field && field->getInputHints().flags == TextInputHintFlags::Signed,
+				"native input flags");
+		auto secret = view->find<TextInput>("secret");
+		check(secret && secret->getPasswordMode() == TextInputPasswordMode::ShowNone,
+				"password policy belongs to native input");
+		auto multiline = view->find<TextView>("multiline");
+		check(multiline && multiline->getText() == "Line 1\nLine 2", "real multiline control");
+		if (multiline) {
+			multiline->setMaxCharsLimit(12);
+			multiline->setText("1234567890123");
+		}
+		check(multiline && multiline->getText() == "123456789012", "multiline maxlength");
+		auto checkbox = view->find<Checkbox>("check");
+		check(checkbox && checkbox->isChecked(), "real checked checkbox");
+		auto choice = view->find<Select>("choice");
+		check(choice && choice->getValue() == "second", "real selected option");
+		auto number = view->find<NumberField>("number");
+		check(number && number->getValue() == 5.0 && number->getStep() == 0.5
+						&& !number->isLiveCommit(),
+				"typed numeric commit contract");
+		auto rich = view->find<basic2d::Label>("rich");
+		check(rich && rich->getString8() == "One bold em done\nline", "rich text is one run");
+		check(rich && rich->getStyles().size() >= 4, "styled inline ranges retained");
+		auto em = view->find("em");
+		auto style = em ? StyleResolver::resolveStyleForNode(em) : ResolvedStyle();
+		check(style && style.color().r == 252 && style.fontWeight().get() == 700,
+				"inline style and inheritance");
+		auto half = view->find("half");
+		check(half && half->getContentSize().width == 180.0f,
+				"percentage uses parent's content box");
+		auto first = view->find("first"), second = view->find("second");
+		check(first && second && first->getLocalZOrder() > second->getLocalZOrder(),
+				"explicit paint order");
+		check(first->getLocalZOrder() > view->find("custom")->getLocalZOrder(),
+				"positive paint order outranks default siblings");
+		auto source = first->getComponent<SourceElement>();
+		check(source && source->parent == view->getRoot(),
+				"paint reorder preserves logical ancestry");
+		auto scroll = view->find("scroller");
+		check(scroll && scroll->getSystemByType<ScrollSystem>(), "scroll uses native system");
+		check(view->find("scroll-text")->getContentSize().height == 200.0f,
+				"explicit label height survives flex measurement");
+		check(view->find("grid-fixed")->getContentSize() == Size2(40, 30),
+				"fixed source grid box overrides stretch");
+		check(view->find("grid-bounded")->getContentSize() == Size2(60, 40),
+				"source grid max box respects end alignment");
+		check(view->find<basic2d::VectorSprite>("image"), "SVG uses native image");
+		if (field) {
+			field->setMaxCharsLimit(2);
+			field->setText("A😀");
+			check(field->getText() == "A", "UTF-16 bound does not split surrogate pair");
+		}
+		auto styles = view->getDocument()->getSystemByType<StyleSystem>();
+		styles->addStyle("html:root > body:nth-child(2) > main > #first:nth-of-type(3) { opacity: .6; }"
+      "#first + #second { opacity: .7; } #rich:empty { color: red; }"
+      "#rich { opacity: .5; } #bold { opacity: .5; } #em { opacity: .5; }"
+				"#first:nth-of-type(3) {color:red;} #first:not(.never) {color:blue;}"
+				"#first:nth-of-type(3) {font-weight:500;}");
+		view->apply(Size2(1'024, 600));
+		view->getRoot()->sortAllChildren();
+		auto firstStyle = StyleResolver::resolveStyleForNode(first);
+		auto secondStyle = StyleResolver::resolveStyleForNode(second);
+		check(firstStyle.opacity() == uint8_t(0.6f * 255.0f),
+				"root, head slot and source of-type selectors");
+		check(firstStyle.color() == Color3B(0, 0, 255),
+				"repeated structured rules retain cascade order");
+		check(secondStyle.opacity() == uint8_t(0.7f * 255.0f),
+				"adjacent source sibling after paint sort");
+		auto richStyle = StyleResolver::resolveStyleForNode(rich);
+		check(richStyle.color() == Color3B::WHITE, "normalized text prevents empty match");
+		check(styles->getStyleSheet()->isSourceScope(), "stylesheet rebuild preserves source mode");
+		check(rich->getOpacity() < .51f && rich->getOpacity() > .49f,
+				"text owner opacity applied once");
+		const auto &ranges = rich->getStyles();
+		bool nestedOpacity = false;
+		for (auto &range : ranges) {
+			for (auto &parameter : range.style.params) {
+				if (parameter.name == basic2d::Label::Style::Name::Opacity
+						&& parameter.value.opacity == 31) {
+					nestedOpacity = true;
+				}
+			}
+		}
+		check(nestedOpacity, "nested inline and owner opacity reach the absolute text range");
+		auto plain = view->find("plain");
+		check(StyleResolver::resolveStyleForNode(plain).opacity() == 255,
+				"opacity is not inherited in source mode");
+		styles->addStyle(
+				"#rich {--tone:red;--derived:var(--tone);color:var(--derived)} #plain "
+				"{--tone:blue}");
+		view->apply(Size2(1'024, 600));
+		check(StyleResolver::resolveStyleForNode(plain).color() == Color3B(255, 0, 0),
+				"inherited color uses the declaring element variables");
+		styles->addStyle("#plain {color:var(--derived)}");
+		view->apply(Size2(1'024, 600));
+		check(StyleResolver::resolveStyleForNode(plain).color() == Color3B(255, 0, 0),
+				"inherited custom property keeps its computed value");
+		if (choice) {
+			choice->setValue("first", true);
+			view->apply(Size2(1'024, 600));
+			auto option = StyleResolver::resolveStyleForNode(view->find("option-first"));
+			check(option.color().r == 255 && choice->getLabel()->getStyles().size() == 1,
+					"selection change applies option style to real label");
+			auto option2 = StyleResolver::resolveStyleForNode(view->find("option-second"));
+			check(option2.color() == Color3B::WHITE, "option checked state follows native value");
+		}
+		check(view->find<basic2d::Sprite>("raster"), "raster uses native sprite");
+		bool composed = false;
+		for (auto &range : view->find<basic2d::Label>("opacity-text")->getStyles()) {
+			for (auto &parameter : range.style.params) {
+				if (parameter.name == basic2d::Label::Style::Name::Opacity
+						&& parameter.value.opacity == 63) {
+					composed = true;
+				}
+			}
+		}
+		check(composed, "physical ancestors and text opacity compose once");
+		auto retainedRoot = Rc<Node>(view->getDocument());
+		auto ref = view->ref("field");
+		view = nullptr;
+		check(!retainedRoot->getComponent<SourceElement>(),
+				"retained widget tree loses disposed source pointers");
+		auto next = project.build("controls", context);
+		check(next && !next->find(ref), "disposed instance reference rejected");
+		sprt::cout << checks << " checks, " << failures << " failures\n";
+		return failures ? 1 : 0;
+	});
+}
