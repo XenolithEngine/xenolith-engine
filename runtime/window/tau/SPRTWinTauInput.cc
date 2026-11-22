@@ -94,6 +94,50 @@ InputKeyCode hidKey(uint32_t usage) {
 	return InputKeyCode::Unknown;
 }
 
+char32_t hidChar(InputKeyCode code, InputModifier modifiers) {
+	if (hasFlag(modifiers, InputModifier::Ctrl) || hasFlag(modifiers, InputModifier::Alt)
+			|| hasFlag(modifiers, InputModifier::Mod4)) {
+		return 0;
+	}
+	const bool shift = hasFlag(modifiers, InputModifier::Shift);
+	if (code >= InputKeyCode::A && code <= InputKeyCode::Z) {
+		const bool upper = shift != hasFlag(modifiers, InputModifier::CapsLock);
+		return char32_t(code) + (upper ? 0 : U'a' - U'A');
+	}
+	if (code >= InputKeyCode::_0 && code <= InputKeyCode::_9) {
+		return shift ? U")!@#$%^&*("[uint32_t(code) - uint32_t(InputKeyCode::_0)] : char32_t(code);
+	}
+	if (code >= InputKeyCode::KP_0 && code <= InputKeyCode::KP_9) {
+		return hasFlag(modifiers, InputModifier::NumLock)
+				? U'0' + uint32_t(code) - uint32_t(InputKeyCode::KP_0)
+				: 0;
+	}
+	switch (code) {
+	case InputKeyCode::SPACE: return U' ';
+	case InputKeyCode::APOSTROPHE: return shift ? U'"' : U'\'';
+	case InputKeyCode::COMMA: return shift ? U'<' : U',';
+	case InputKeyCode::MINUS: return shift ? U'_' : U'-';
+	case InputKeyCode::PERIOD: return shift ? U'>' : U'.';
+	case InputKeyCode::SLASH: return shift ? U'?' : U'/';
+	case InputKeyCode::SEMICOLON: return shift ? U':' : U';';
+	case InputKeyCode::EQUAL: return shift ? U'+' : U'=';
+	case InputKeyCode::LEFT_BRACKET: return shift ? U'{' : U'[';
+	case InputKeyCode::BACKSLASH: return shift ? U'|' : U'\\';
+	case InputKeyCode::RIGHT_BRACKET: return shift ? U'}' : U']';
+	case InputKeyCode::GRAVE_ACCENT: return shift ? U'~' : U'`';
+	case InputKeyCode::KP_DECIMAL: return hasFlag(modifiers, InputModifier::NumLock) ? U'.' : 0;
+	case InputKeyCode::KP_DIVIDE: return U'/';
+	case InputKeyCode::KP_MULTIPLY: return U'*';
+	case InputKeyCode::KP_SUBTRACT: return U'-';
+	case InputKeyCode::KP_ADD: return U'+';
+	case InputKeyCode::KP_EQUAL: return U'=';
+	case InputKeyCode::ENTER:
+	case InputKeyCode::KP_ENTER: return U'\n';
+	case InputKeyCode::TAB: return U'\t';
+	default: return 0;
+	}
+}
+
 // Buttons 1, 2, 3 of HID: left, right, middle.
 constexpr InputMouseButton s_buttons[] = {InputMouseButton::MouseLeft, InputMouseButton::MouseRight,
 	InputMouseButton::MouseMiddle};
@@ -196,6 +240,9 @@ void TauWindow::usbEvent(const __sprt_tau_input_event &e, uint64_t now) {
 		InputEventName name = e.phase == __SPRT_TAU_INPUT_DOWN ? InputEventName::Begin
 				: e.phase == __SPRT_TAU_INPUT_UP			   ? InputEventName::End
 															   : InputEventName::Move;
+		if (name == InputEventName::End && (e.marks & __SPRT_TAU_INPUT_CANCEL)) {
+			name = InputEventName::Cancel;
+		}
 		size_t at = _contactCount;
 		for (size_t i = 0; i < _contactCount; ++i) {
 			at = _contacts[i] == e.contact ? i : at;
@@ -203,7 +250,8 @@ void TauWindow::usbEvent(const __sprt_tau_input_event &e, uint64_t now) {
 		if (name == InputEventName::Begin && at == _contactCount
 				&& _contactCount < sizeof(_contacts) / sizeof(_contacts[0])) {
 			_contacts[_contactCount++] = e.contact;
-		} else if (name == InputEventName::End && at < _contactCount) {
+		} else if ((name == InputEventName::End || name == InputEventName::Cancel)
+				&& at < _contactCount) {
 			_contacts[at] = _contacts[--_contactCount];
 		} else if (at == _contactCount) {
 			break; // a move or end of a contact that never began
@@ -213,13 +261,19 @@ void TauWindow::usbEvent(const __sprt_tau_input_event &e, uint64_t now) {
 		postEvent(ev);
 		if (name == InputEventName::Begin) {
 			markLatency(e.time, false);
+		} else if (_latency && name == InputEventName::End && e.time
+				&& !_latencyReleased.load(memory_order::relaxed)) {
+			_latencyReleasedAt.store(__sprt_tau_clock_ns(), memory_order::relaxed);
+			uint64_t none = 0;
+			_latencyReleased.compare_exchange_strong(none, e.time & ~uint64_t(1),
+					memory_order::release, memory_order::relaxed);
 		}
 		break;
 	}
 	case __SPRT_TAU_INPUT_EV_POINTER: usbPointer(e, false); break;
 	case __SPRT_TAU_INPUT_EV_ABSOLUTE: usbPointer(e, true); break;
 	case __SPRT_TAU_INPUT_EV_KEY:
-		usbKey(e.value, e.phase == __SPRT_TAU_INPUT_DOWN, now);
+		usbKey(e.value, e.phase == __SPRT_TAU_INPUT_DOWN, now, e.marks & __SPRT_TAU_INPUT_CANCEL);
 		if (e.phase == __SPRT_TAU_INPUT_DOWN) {
 			markLatency(e.time, true);
 		}
@@ -261,7 +315,8 @@ void TauWindow::usbPointer(const __sprt_tau_input_event &e, bool absolute) {
 	for (uint32_t b = 0; b < sizeof(s_buttons) / sizeof(s_buttons[0]); ++b) {
 		bool now = (e.value >> b) & 1u, was = (_buttons >> b) & 1u;
 		if (now != was) {
-			postEvent(usbPoint(now ? InputEventName::Begin : InputEventName::End, b + 1, s_buttons[b], x, y));
+			auto end = (e.marks & __SPRT_TAU_INPUT_CANCEL) ? InputEventName::Cancel : InputEventName::End;
+			postEvent(usbPoint(now ? InputEventName::Begin : end, b + 1, s_buttons[b], x, y));
 		}
 	}
 	_buttons = e.value & 7u;
@@ -273,17 +328,37 @@ void TauWindow::usbPointer(const __sprt_tau_input_event &e, bool absolute) {
 	}
 }
 
-void TauWindow::usbKey(uint32_t usage, bool down, uint64_t now) {
+void TauWindow::usbKey(uint32_t usage, bool down, uint64_t now, bool cancelled) {
 	InputKeyCode code = hidKey(usage);
 	if (code == InputKeyCode::Unknown) {
 		return;
 	}
 	if (usage >= 0xe0 && usage <= 0xe7) {
-		_modifiers = down ? (_modifiers | s_hidModifierBits[usage - 0xe0]) : (_modifiers & ~s_hidModifierBits[usage - 0xe0]);
+		_modifiers = down ? (_modifiers | s_hidModifierBits[usage - 0xe0])
+						  : (_modifiers & ~s_hidModifierBits[usage - 0xe0]);
+		for (auto pair : {InputModifier::Shift, InputModifier::Ctrl, InputModifier::Alt,
+				 InputModifier::Mod4}) {
+			InputModifier sides = pair == InputModifier::Shift
+					? InputModifier::ShiftL | InputModifier::ShiftR
+					: pair == InputModifier::Ctrl ? InputModifier::CtrlL | InputModifier::CtrlR
+					: pair == InputModifier::Alt  ? InputModifier::AltL | InputModifier::AltR
+												  : InputModifier::Mod4L | InputModifier::Mod4R;
+			_modifiers = (_modifiers & sides) != InputModifier::None ? _modifiers | pair
+																	 : _modifiers & ~pair;
+		}
 	}
 	size_t at = _usbKeyCount;
 	for (size_t i = 0; i < _usbKeyCount; ++i) {
 		at = _usbKeys[i].keycode == code ? i : at;
+	}
+	if (down && at == _usbKeyCount) {
+		if (code == InputKeyCode::CAPS_LOCK) {
+			_modifiers ^= InputModifier::CapsLock;
+		} else if (code == InputKeyCode::NUM_LOCK) {
+			_modifiers ^= InputModifier::NumLock;
+		} else if (code == InputKeyCode::SCROLL_LOCK) {
+			_modifiers ^= InputModifier::ScrollLock;
+		}
 	}
 	if (down && at == _usbKeyCount && _usbKeyCount < sizeof(_usbKeys) / sizeof(_usbKeys[0])) {
 		_usbKeys[_usbKeyCount++] = UsbKey{code, now + s_usbRepeatDelayUs};
@@ -291,11 +366,12 @@ void TauWindow::usbKey(uint32_t usage, bool down, uint64_t now) {
 		_usbKeys[at] = _usbKeys[--_usbKeyCount];
 	}
 	auto ev = InputEventData();
-	ev.event = down ? InputEventName::KeyPressed : InputEventName::KeyReleased;
+	ev.event = down ? InputEventName::KeyPressed
+			: cancelled ? InputEventName::KeyCanceled : InputEventName::KeyReleased;
 	ev.input.modifiers = _modifiers;
 	ev.key.keycode = code;
 	ev.key.keysym = usage;
-	ev.key.keychar = 0;
+	ev.key.keychar = hidChar(code, _modifiers);
 	postEvent(ev);
 }
 
@@ -303,7 +379,9 @@ void TauWindow::usbRepeat(uint64_t now) {
 	for (size_t i = 0; i < _usbKeyCount; ++i) {
 		UsbKey &k = _usbKeys[i];
 		bool modifier = k.keycode >= InputKeyCode::LEFT_SHIFT && k.keycode <= InputKeyCode::RIGHT_SUPER;
-		if (modifier || now < k.repeatUs) {
+		const bool lock =
+				k.keycode >= InputKeyCode::CAPS_LOCK && k.keycode <= InputKeyCode::NUM_LOCK;
+		if (modifier || lock || now < k.repeatUs) {
 			continue;
 		}
 		k.repeatUs = now + s_usbRepeatUs;
@@ -312,7 +390,7 @@ void TauWindow::usbRepeat(uint64_t now) {
 		ev.input.modifiers = _modifiers;
 		ev.key.keycode = k.keycode;
 		ev.key.keysym = 0;
-		ev.key.keychar = 0;
+		ev.key.keychar = hidChar(k.keycode, _modifiers);
 		postEvent(ev);
 	}
 }
@@ -341,21 +419,29 @@ void TauWindow::usbCancel() {
 	_modifiers = InputModifier::None;
 }
 
-// A press shows in the first frame whose content was asked for after the press reached the
-// application.
+// Correlates pending press and release reports with later primary-plane content requests.
 void TauWindow::showPlaneLatency(uint64_t contentNs) {
 	_planeLatency.store(true, memory_order::relaxed);
-	auto posted = _latencyPosted.load(memory_order::acquire);
-	if (!posted || contentNs <= _latencyPostedAt.load(memory_order::relaxed)
-			|| !_latencyPosted.compare_exchange_strong(posted, 0, memory_order::relaxed,
-					memory_order::relaxed)) {
-		return;
-	}
-	uint64_t now = __sprt_tau_clock_ns(), from = posted & ~uint64_t(1);
-	if (now > from) {
-		oslog::vpinfo(__SPRT_LOCATION, "TauWindow", "input latency ", (now - from) / 1'000, " us (",
-				(posted & 1) ? "key" : "touch", "), report to plane");
-	}
+	auto report = [contentNs](sprt::atomic<uint64_t> &pending,
+			const sprt::atomic<uint64_t> &readTime, const char *label) {
+		auto posted = pending.load(memory_order::acquire);
+		auto readAt = readTime.load(memory_order::relaxed);
+		if (!posted || contentNs <= readAt
+				|| !pending.compare_exchange_strong(posted, 0, memory_order::relaxed,
+						memory_order::relaxed)) {
+			return;
+		}
+		uint64_t now = __sprt_tau_clock_ns(), from = posted & ~uint64_t(1);
+		if (now > from) {
+			oslog::vpinfo(__SPRT_LOCATION, "TauWindow", label, " latency ", (now - from) / 1'000,
+					" us (", (posted & 1) ? "key" : "touch", "), report to plane; read=",
+					(readAt > from ? readAt - from : 0) / 1'000, " us, content=",
+					(contentNs - readAt) / 1'000, " us, display=",
+					(now > contentNs ? now - contentNs : 0) / 1'000, " us");
+		}
+	};
+	report(_latencyPosted, _latencyPostedAt, "input");
+	report(_latencyReleased, _latencyReleasedAt, "release");
 }
 
 TauWindow *s_latencyWindow = nullptr;

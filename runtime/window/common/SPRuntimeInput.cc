@@ -44,6 +44,36 @@ TextInputState TextInputRequest::getState() const {
 	return newData;
 }
 
+static TextCursor normalizeTextCursor(WideStringView text, TextCursor cursor) {
+	const auto size = uint32_t(sprt::min(text.size(), size_t(Max<uint32_t>)));
+	if (cursor == TextCursor::InvalidCursor) {
+		return TextCursor(size);
+	}
+	auto start = sprt::min(cursor.start, size);
+	auto end = start + sprt::min(cursor.length, size - start);
+	auto splitsPair = [&](uint32_t pos) {
+		return pos > 0 && pos < size && unicode::isUtf16HighSurrogate(text[pos - 1])
+				&& unicode::isUtf16LowSurrogate(text[pos]);
+	};
+	if (splitsPair(start)) {
+		--start;
+	}
+	if (cursor.length == 0) {
+		end = start;
+	} else if (splitsPair(end)) {
+		++end;
+	}
+	return TextCursor(start, end - start);
+}
+
+static void normalizeTextState(TextInputState &state) {
+	auto text = state.getStringView();
+	state.cursor = normalizeTextCursor(text, state.cursor);
+	if (state.marked != TextCursor::InvalidCursor) {
+		state.marked = normalizeTextCursor(text, state.marked);
+	}
+}
+
 TextInputProcessor::~TextInputProcessor() { }
 
 bool TextInputProcessor::init(TextInputInfo &&info) {
@@ -79,11 +109,17 @@ void TextInputProcessor::setMarkedText(WideStringView sInsert, TextCursor replac
 		newState.cursor = replacement;
 	}
 
+	normalizeTextState(newState);
 	auto start = newState.cursor.start;
 
 	if (doInsertText(newState, sInsert, InputKeyComposeState::Composed)
 			|| replacement.start != Max<uint32_t>) {
-		newState.marked = TextCursor(start + marked.start, marked.length);
+		if (marked == TextCursor::InvalidCursor) {
+			newState.marked = TextCursor::InvalidCursor;
+		} else {
+			auto range = normalizeTextCursor(sInsert, marked);
+			newState.marked = TextCursor(start + range.start, range.length);
+		}
 		handleTextChanged(move(newState));
 	}
 }
@@ -117,108 +153,51 @@ void TextInputProcessor::markedChanged(TextCursor marked) {
 	handleTextChanged(move(newState));
 }
 
-void TextInputProcessor::deleteBackward() {
-	if (_state.empty()) {
-		return;
-	}
-
-	if (_state.cursor.length > 0) {
-		// Composing will also have cursor.length > 0.
-		// TextCursor::length is a count, so the tail starts at start + length - no +1, which would
-		// swallow the character right after the selection.
-		TextInputState newState = _state;
-		auto oldStr = newState.getStringView();
-
-		newState.string = TextInputString::create(oldStr.sub(0, newState.cursor.start),
-				oldStr.sub(newState.cursor.start + newState.cursor.length));
-		newState.cursor.length = 0;
-		newState.compose = InputKeyComposeState::Nothing; // composing should be dropped on delete
-		handleTextChanged(move(newState));
-		return;
-	}
-
-	if (_state.cursor.start == 0) {
-		// nothing to delete before cursor
-		return;
-	}
-
-	TextInputState newState = _state;
-
-	size_t nDeleteLen = 1;
-	if (newState.cursor.start - 1 < newState.size()) {
-		auto c = newState.string->string.at(newState.cursor.start - 1);
-		if (sprt::unicode::isUtf16HighSurrogate(c)) {
-			nDeleteLen = 2;
-		} else if (sprt::unicode::isUtf16LowSurrogate(c) && newState.cursor.start > 0) {
-			nDeleteLen = 2;
-			newState.cursor.start -= 1;
+static bool deleteText(TextInputState &state, bool backward) {
+	normalizeTextState(state);
+	auto text = state.getStringView();
+	auto start = state.cursor.start;
+	auto end = start + state.cursor.length;
+	if (start == end) {
+		if (backward) {
+			if (start == 0) {
+				return false;
+			}
+			--start;
+			if (start > 0 && unicode::isUtf16LowSurrogate(text[start])
+					&& unicode::isUtf16HighSurrogate(text[start - 1])) {
+				--start;
+			}
+		} else {
+			if (end == text.size()) {
+				return false;
+			}
+			++end;
+			if (end < text.size() && unicode::isUtf16HighSurrogate(text[end - 1])
+					&& unicode::isUtf16LowSurrogate(text[end])) {
+				++end;
+			}
 		}
 	}
+	state.string = TextInputString::create(text.sub(0, start), text.sub(end));
+	state.cursor = TextCursor(start);
+	state.marked = TextCursor::InvalidCursor;
+	state.compose = InputKeyComposeState::Nothing;
+	return true;
+}
 
-	if (newState.size() <= nDeleteLen) {
-		newState.string = nullptr;
-		newState.cursor.start = 0;
-		newState.cursor.length = 0;
-		handleTextChanged(move(newState));
-		return;
+void TextInputProcessor::deleteBackward() {
+	TextInputState state = _state;
+	if (deleteText(state, true)) {
+		handleTextChanged(move(state));
 	}
-
-	auto oldStr = newState.getStringView();
-	newState.string = TextInputString::create(oldStr.sub(0, newState.cursor.start - 1),
-			oldStr.sub(newState.cursor.start - 1 + nDeleteLen));
-	newState.cursor.start -= nDeleteLen;
-	handleTextChanged(move(newState));
 }
 
 void TextInputProcessor::deleteForward() {
-	if (_state.empty()) {
-		return;
+	TextInputState state = _state;
+	if (deleteText(state, false)) {
+		handleTextChanged(move(state));
 	}
-
-	if (_state.cursor.length > 0) {
-		// Composing will also have cursor.length > 0
-		TextInputState newState = _state;
-		auto oldStr = newState.getStringView();
-
-		newState.string = TextInputString::create(oldStr.sub(0, newState.cursor.start),
-				oldStr.sub(newState.cursor.start + newState.cursor.length));
-		newState.cursor.length = 0;
-		newState.compose = InputKeyComposeState::Nothing; // composing should be dropped on delete
-		handleTextChanged(move(newState));
-		return;
-	}
-
-	if (_state.cursor.start == _state.size()) {
-		// nothing to delete after cursor
-		return;
-	}
-
-	TextInputState newState = _state;
-
-	size_t nDeleteLen = 1;
-	if (newState.cursor.start < newState.size()) {
-		auto c = newState.string->string.at(newState.cursor.start);
-		if (sprt::unicode::isUtf16HighSurrogate(c)) {
-			nDeleteLen = 2;
-		} else if (sprt::unicode::isUtf16LowSurrogate(c) && newState.cursor.start > 0) {
-			nDeleteLen = 2;
-			newState.cursor.start -= 1;
-		}
-	}
-
-	if (newState.size() <= nDeleteLen) {
-		newState.string = nullptr;
-		newState.cursor.start = 0;
-		newState.cursor.length = 0;
-		handleTextChanged(move(newState));
-		return;
-	}
-
-
-	auto oldStr = newState.getStringView();
-	newState.string = TextInputString::create(oldStr.sub(0, newState.cursor.start),
-			oldStr.sub(newState.cursor.start + nDeleteLen));
-	handleTextChanged(move(newState));
 }
 
 void TextInputProcessor::unmarkText() { markedChanged(TextCursor::InvalidCursor); }
@@ -245,12 +224,14 @@ void TextInputProcessor::handleInputEnabled(bool enabled) {
 }
 
 void TextInputProcessor::handleTextChanged(TextInputState &&state) {
+	normalizeTextState(state);
 	_state = move(state);
 	_info.propagate(_state);
 }
 
 void TextInputProcessor::run(const TextInputRequest &req) {
 	auto newState = req.getState();
+	normalizeTextState(newState);
 
 	if (_state.enabled) {
 		newState.enabled = _state.enabled;
@@ -261,7 +242,7 @@ void TextInputProcessor::run(const TextInputRequest &req) {
 
 	_state = newState;
 
-	if (!_info.update(req)) {
+	if (!_info.update(_state.getRequest())) {
 		_state = move(tmpState);
 	} else {
 		_info.propagate(_state);
@@ -385,6 +366,7 @@ bool TextInputProcessor::handleInputEvent(const InputEventData &data) {
 
 bool TextInputProcessor::doInsertText(TextInputState &data, WideStringView sInsert,
 		InputKeyComposeState compose) {
+	normalizeTextState(data);
 	if (sInsert.size() == 0) {
 		return false;
 	}
@@ -416,8 +398,7 @@ bool TextInputProcessor::doInsertText(TextInputState &data, WideStringView sInse
 		data.cursor.length = 0;
 	}
 
-	// Head, the new text, then the tail. `sub(pos)` runs to the end of the string and yields an
-	// empty view when the cursor is past it, so an insert at the very end needs no special case.
+	// A selection is replaced before composing the new head and tail.
 	auto oldStr = data.getStringView();
 	data.string = TextInputString::create(oldStr.sub(0, data.cursor.start), sInsert,
 			oldStr.sub(data.cursor.start));

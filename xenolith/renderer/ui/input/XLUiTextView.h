@@ -158,6 +158,7 @@ public:
 
 	virtual TextCursor getCursorForPosition(const Vec2 &,
 			font::CharSelectMode = font::CharSelectMode::Best) override;
+	virtual Vec2 getCursorPosition(uint32_t) const override;
 
 	// Word under the point, in document indices. Replaces TextInput::getWordForPosition, which
 	// is not virtual and reads the base's (empty) label; the widget above overrides the tap and
@@ -369,6 +370,7 @@ protected:
 
 	virtual void handleTextInput(const TextInputState &) override;
 	virtual void acquireInput(TextCursor) override;
+	virtual void setTouchHandleCursor(TextCursor, uint32_t anchor) override;
 	virtual void insertText(WideStringView text, TextCursor replaceGlobal) override;
 
 	/* The clipboard hooks; copy/cut/paste/handleTextDrop live in the base. Both cursor hooks answer

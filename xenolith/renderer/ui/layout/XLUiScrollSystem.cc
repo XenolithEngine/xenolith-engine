@@ -25,6 +25,7 @@
 #include "XLInheritedStyle.h" // isInlineRtl: which side the vertical bar sits on
 #include "XLUiPanel.h"
 #include "XLAction.h"
+#include <math.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
@@ -256,26 +257,25 @@ void ScrollSystem::scrollBy(Vec2 delta) {
 // precise ones (macOS trackpad, wasm Chrome) emit pixel distances, often many per frame, which must
 // be applied as distance, not eased as notches.
 static bool ScrollSystem_isNotchComponent(float v) {
-	const float a = std::fabs(v);
+	const float a = ::fabs(v);
 	if (a < 1.0e-4f) {
 		return false;
 	}
-	if (std::fabs(a - 1.0f) < 1.0e-3f) {
+	if (::fabs(a - 1.0f) < 1.0e-3f) {
 		return true;
 	}
 	const float notches = a / sprt::window::InputScrollNotch;
-	const float nearest = std::round(notches);
-	return nearest >= 1.0f && nearest <= 3.0f && std::fabs(notches - nearest) < 1.0e-3f;
+	const float nearest = ::round(notches);
+	return nearest >= 1.0f && nearest <= 3.0f && ::fabs(notches - nearest) < 1.0e-3f;
 }
 
 static float ScrollSystem_notchDelta(float amount, float scale) {
 	if (amount == 0.0f) {
 		return 0.0f;
 	}
-	const float a = std::fabs(amount);
-	const float notches = (std::fabs(a - 1.0f) < 1.0e-3f)
-			? amount
-			: amount / sprt::window::InputScrollNotch;
+	const float a = ::fabs(amount);
+	const float notches =
+			(::fabs(a - 1.0f) < 1.0e-3f) ? amount : amount / sprt::window::InputScrollNotch;
 	return -notches * ScrollSystem_wheelStep / scale;
 }
 
@@ -417,7 +417,7 @@ void ScrollSystem::update(const UpdateTime &time) {
 		const auto before = getScrollPosition();
 		scrollBy(_velocity * dt);
 		// Exponential decay, framerate-independent. Reaching a bound stops the fling.
-		_velocity *= std::pow(ScrollSystem_flingDecay, dt);
+		_velocity *= ::pow(ScrollSystem_flingDecay, dt);
 		if (_velocity.length() < ScrollSystem_flingCutoff || getScrollPosition() == before) {
 			_velocity = Vec2::ZERO;
 		}

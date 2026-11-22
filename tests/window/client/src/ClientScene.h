@@ -78,6 +78,8 @@ protected:
 	// Текстовое поле — проверка удалённого текстового ввода в обе стороны: фокус уходит на сервер
 	// как acquireTextInput, а всё, что поле показывает, приходит обратно эхом от его процессора.
 	ui::TextInput *_input = nullptr;
+	ui::TextInput *_secondInput = nullptr;
+	uint32_t _accepts[2] = {};
 
 	// A drop-down: its list is a ui::SubWindow, which on a client can only be an in-scene overlay.
 	ui::Select *_select = nullptr;

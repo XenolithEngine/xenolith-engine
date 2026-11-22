@@ -543,6 +543,7 @@ void __sprt_tau_event_signal(void);
 #define __SPRT_TAU_INPUT_UP 3
 
 #define __SPRT_TAU_INPUT_FRAME 1 // marks: the last event of a report
+#define __SPRT_TAU_INPUT_CANCEL 2 // marks: device-loss release cancels the interaction
 
 struct __sprt_tau_input_event {
 	unsigned kind;

@@ -128,6 +128,10 @@ public:
 	// character position under a point in world space, or InvalidCursor outside the text
 	virtual TextCursor getCursorForPosition(const Vec2 &,
 			font::CharSelectMode = font::CharSelectMode::Best);
+	virtual Vec2 getCursorPosition(uint32_t) const;
+	void setCursorGeometryCallback(Function<void()> &&cb) {
+		_cursorGeometryCallback = sp::move(cb);
+	}
 
 	virtual bool hasHorizontalOverflow() const;
 	virtual void moveHorizontalOverflow(float d);
@@ -160,6 +164,7 @@ protected:
 	bool _readOnly = false;
 	bool _caretBlink = true;
 	bool _caretDirty = false;
+	Function<void()> _cursorGeometryCallback;
 };
 
 // Single-line text input.
@@ -259,6 +264,8 @@ public:
 	bool isEnabled() const override { return isControlEnabled(this); }
 
 	virtual void setInputType(TextInputType);
+	void setInputHints(const TextInputHints &hints) { _handler.setInputHints(hints); }
+	const TextInputHints &getInputHints() const { return _handler.hints; }
 	virtual TextInputType getInputType() const { return _inputType; }
 
 	virtual void setPasswordMode(TextInputPasswordMode);
@@ -378,6 +385,9 @@ protected:
 	virtual bool handleSwipeBegin(const Vec2 &);
 	virtual bool handleSwipe(const Vec2 &location, const Vec2 &delta);
 	virtual bool handleSwipeEnd();
+	void updateTouchHandles();
+	bool handleTouchHandle(uint32_t, const GestureData &);
+	virtual void setTouchHandleCursor(TextCursor, uint32_t anchor);
 
 	// cursor after moving `delta` characters, clamped to the string
 	uint32_t offsetCursor(int32_t delta) const;
@@ -442,6 +452,12 @@ protected:
 	TextInputContainer *_container = nullptr;
 	InputListener *_listener = nullptr;
 	InputListener *_focusListener = nullptr;
+	basic2d::VectorSprite *_touchHandles[2] = {};
+	uint32_t _touchHandleId = maxOf<uint32_t>();
+	uint32_t _touchHandleIndex = 0;
+	uint32_t _touchHandleAnchor = 0;
+	Vec2 _touchHandleOffset;
+	bool _touchHandleSelecting = false;
 
 	TextInputHandler _handler;
 	TextInputState _inputState;

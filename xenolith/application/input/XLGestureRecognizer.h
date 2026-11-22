@@ -249,6 +249,7 @@ public:
 
 protected:
 	using GestureRecognizer::init;
+	void updateElapsed(TimeInterval);
 
 	virtual InputEventState addEvent(const InputEvent &, float density) override;
 	virtual InputEventState removeEvent(const InputEvent &, bool successful,
