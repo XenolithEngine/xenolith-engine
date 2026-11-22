@@ -18,3 +18,4 @@ toolchains/hosts
 toolchains/targets
 
 /.build_number
+/tests/window/stappler-build-navigation

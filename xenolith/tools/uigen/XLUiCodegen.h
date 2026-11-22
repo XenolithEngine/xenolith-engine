@@ -144,6 +144,7 @@ struct GenerationResult {
 };
 
 SP_PUBLIC GenerationResult generate(SourceProvider &, StringView manifest = "project.json");
+SP_PUBLIC GenerationResult preview(SourceProvider &, StringView manifest = "project.json");
 SP_PUBLIC Value writeDiagnostics(const ValidationResult &);
 SP_PUBLIC int runTool(int argc, const char *argv[]);
 

@@ -1,0 +1,255 @@
+[
+  {
+    "name": "open form",
+    "click": "open-form",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "label focuses field",
+    "click": "name-label",
+    "focus": true,
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "edit native field",
+    "edit": "retained draft",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "named action",
+    "click": "apply",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "open modal",
+    "click": "form-confirm",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": [
+      "confirm"
+    ]
+  },
+  {
+    "name": "back closes modal",
+    "click": "dialog-back",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "retain field draft",
+    "draft": "retained draft",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "push fresh home",
+    "operation": "push",
+    "target": "home",
+    "pages": [
+      "home",
+      "form",
+      "home"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "back restores retained form",
+    "operation": "back",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "draft after page return",
+    "draft": "retained draft",
+    "pages": [
+      "home",
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "replace top",
+    "operation": "replace",
+    "target": "home",
+    "pages": [
+      "home",
+      "home"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "Home clears stack",
+    "operation": "home",
+    "pages": [
+      "home"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "open modal over home",
+    "click": "open-confirm",
+    "pages": [
+      "home"
+    ],
+    "overlays": [
+      "confirm"
+    ]
+  },
+  {
+    "name": "system rail remains available",
+    "click": "rail-home",
+    "pages": [
+      "home"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "open surface",
+    "operation": "open-overlay",
+    "target": "surface",
+    "pages": [
+      "home"
+    ],
+    "overlays": [
+      "surface"
+    ]
+  },
+  {
+    "name": "surface closes",
+    "click": "surface-close",
+    "pages": [
+      "home"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "surface overhang is clipped to mount",
+    "operation": "open-overlay",
+    "target": "surface",
+    "pages": [
+      "home"
+    ],
+    "overlays": [
+      "surface"
+    ]
+  },
+  {
+    "name": "system rail wins outside surface mount",
+    "click": "rail-home",
+    "pages": [
+      "home"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "nested first overlay",
+    "operation": "open-overlay",
+    "target": "confirm",
+    "pages": [
+      "home"
+    ],
+    "overlays": [
+      "confirm"
+    ]
+  },
+  {
+    "name": "nested second overlay",
+    "operation": "open-overlay",
+    "target": "confirm",
+    "pages": [
+      "home"
+    ],
+    "overlays": [
+      "confirm",
+      "confirm"
+    ]
+  },
+  {
+    "name": "close top only",
+    "operation": "close-overlay",
+    "pages": [
+      "home"
+    ],
+    "overlays": [
+      "confirm"
+    ]
+  },
+  {
+    "name": "back closes remaining",
+    "operation": "back",
+    "pages": [
+      "home"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "replace sole page",
+    "operation": "replace",
+    "target": "form",
+    "pages": [
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "Back on sole replaced page",
+    "operation": "back",
+    "pages": [
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "unknown page refuses",
+    "operation": "push",
+    "target": "missing",
+    "pages": [
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "kind mismatch refuses",
+    "operation": "push",
+    "target": "confirm",
+    "pages": [
+      "form"
+    ],
+    "overlays": []
+  },
+  {
+    "name": "return home",
+    "operation": "home",
+    "pages": [
+      "home"
+    ],
+    "overlays": []
+  }
+]

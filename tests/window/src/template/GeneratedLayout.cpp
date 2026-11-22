@@ -21,7 +21,9 @@ THE SOFTWARE.
 **/
 
 #include "template/GeneratedLayout.h"
-#ifdef XL_UIGEN_MINIMAL
+#if defined(XL_UIGEN_NAVIGATION)
+#include "navigation.gen.h"
+#elif defined(XL_UIGEN_MINIMAL)
 #include "minimal.gen.h"
 #else
 #include "controls.gen.h"
@@ -59,7 +61,9 @@ bool GeneratedLayout::buildPage(StringView id) {
 		context.fonts = &builder;
 		context.fontController = controller;
 		context.factories = &factories;
-#ifdef XL_UIGEN_MINIMAL
+#if defined(XL_UIGEN_NAVIGATION)
+		_view = ui::generated::examples::navigation().build(id, context);
+#elif defined(XL_UIGEN_MINIMAL)
 		_view = ui::generated::examples::minimal().build(id, context);
 #else
 		_view = ui::generated::examples::controls().build(id, context);

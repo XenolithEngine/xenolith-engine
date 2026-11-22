@@ -115,3 +115,4 @@
 // scroll the sheet asks for
 
 #include "generated/XLUiGenerated.cc"
+#include "generated/XLUiNavigationHost.cc"

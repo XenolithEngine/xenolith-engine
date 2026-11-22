@@ -56,10 +56,14 @@ static String makeEscape(StringView value) {
 	return result;
 }
 
-static bool safeOutput(StringView path, StringView unit, StringView depfile) {
+static bool safeOutput(StringView path, StringView unit, StringView depfile,
+		bool previewOutput = false) {
 	String clean;
 	if (!pathJoin("", path, clean) || path != clean) {
 		return false;
+	}
+	if (previewOutput && word(path, "index.html runtime.js demo-actions.js project.json")) {
+		return true;
 	}
 	if (path == depfile && !depfile.empty()) {
 		return true;
@@ -109,8 +113,8 @@ struct OutputLock {
 };
 
 static int outputProject(GenerationResult &result, StringView directory, StringView depfile,
-		bool check) {
-	auto &unit = result.project.unit;
+		bool check, bool previewOutput = false) {
+	auto unit = previewOutput ? toString(result.project.unit, "-preview") : result.project.unit;
 	auto output = [&](StringView name) { return toString(directory, '/', name); };
 	if (!regularOutputTree(directory)) {
 		return 74;
@@ -174,8 +178,9 @@ static int outputProject(GenerationResult &result, StringView directory, StringV
 			if (!savedJournal.getBool("complete")) {
 				for (auto &entry : savedJournal.getArray("entries")) {
 					auto path = entry.getString("path");
-					if (!safeOutput(path, unit, savedJournal.getString("depfile"))
-							&& !safeOutput(path, unit, savedJournal.getString("oldDepfile"))) {
+					if (!safeOutput(path, unit, savedJournal.getString("depfile"), previewOutput)
+							&& !safeOutput(path, unit, savedJournal.getString("oldDepfile"),
+									previewOutput)) {
 						return 74;
 					}
 					auto backup = output(toString(transaction, "/old/", path));
@@ -212,10 +217,17 @@ static int outputProject(GenerationResult &result, StringView directory, StringV
 		return 74;
 	}
 	const auto previous = data::readFile<Interface>(FileInfo(output(manifestName)));
+	if (previewOutput && !filesystem::exists(FileInfo(output(manifestName)))) {
+		for (auto &artifact : result.artifacts) {
+			if (filesystem::exists(FileInfo(output(artifact.first)))) {
+				return 74;
+			}
+		}
+	}
 	auto oldDep = previous.getString("depfile");
 	Vector<String> oldFiles;
 	for (auto &file : previous.getArray("files")) {
-		if (!file.isString() || !safeOutput(file.getString(), unit, oldDep)) {
+		if (!file.isString() || !safeOutput(file.getString(), unit, oldDep, previewOutput)) {
 			return 74;
 		}
 		oldFiles.emplace_back(file.getString());
@@ -346,9 +358,9 @@ static int outputProject(GenerationResult &result, StringView directory, StringV
 int runTool(int argc, const char *argv[]) {
 	bool json = false;
 	String path, out, depfile;
-	if (argc < 3 || !word(argv[1], "validate generate check")) {
-		sprt::cerr << "Usage: xluigen validate|generate|check PROJECT [--out DIR] [--depfile FILE] "
-					  "[--diagnostics text|json]\n";
+	if (argc < 3 || !word(argv[1], "validate generate check preview")) {
+		sprt::cerr << "Usage: xluigen validate|generate|check|preview PROJECT [--out DIR] "
+					  "[--depfile FILE] " "[--diagnostics text|json]\n";
 		return 64;
 	}
 	StringView command(argv[1]);
@@ -375,6 +387,9 @@ int runTool(int argc, const char *argv[]) {
 			|| (command != "validate" && out.empty())) {
 		return 64;
 	}
+	if (command == "preview" && !depfile.empty()) {
+		return 64;
+	}
 	if (!depfile.empty()) {
 		String clean;
 		if (!pathJoin("", depfile, clean) || clean != depfile || depfile.front() == '.'
@@ -388,7 +403,9 @@ int runTool(int argc, const char *argv[]) {
 										   : copy(StringView(path).sub(0, slash));
 	String name = slash == maxOf<size_t>() ? path : copy(StringView(path).sub(slash + 1));
 	FileSourceProvider provider(root);
-	auto generated = command == "validate" ? GenerationResult() : generate(provider, name);
+	auto generated = command == "validate" ? GenerationResult()
+			: command == "preview"		   ? preview(provider, name)
+										   : generate(provider, name);
 	ValidationResult result;
 	if (command == "validate") {
 		result = validate(provider, name);
@@ -399,7 +416,8 @@ int runTool(int argc, const char *argv[]) {
 	int status = 0;
 	if (result.valid() && command != "validate") {
 		auto absolute = filesystem::currentDir<Interface>(out);
-		status = outputProject(generated, absolute, depfile, command == "check");
+		status = outputProject(generated, absolute, depfile, command == "check",
+				command == "preview");
 		if (status == 74) {
 			result.ioFailure = true;
 			result.diagnostics.emplace_back(

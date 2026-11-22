@@ -114,3 +114,13 @@ plan to everything and says so.
 `xenolith-studio` carries the same tool and the same tiers (`tests/run-checks.py` there: `fast`, `suite <stand>`,
 `console`, `full`) with its own measured table in its `docs/agents/test-protocol.md`. A change that spans both
 repositories owes the gate on both, and the engine's first.
+
+## Generated UI navigation
+
+Build `tests/uigen/navigation` and `utils/xluigen` through xenolith-cli. The console
+navigation/event and preview publication jobs run in `console`/`full`. The native
+`uigen-navigation-check.py` requires the window binary built with
+`XL_UIGEN_FIXTURE=navigation` (`stappler-build-navigation`); the runner reports it
+missing when that variant has not been built. This fixture is independent of the
+default rendering/control stand. Run the Chromium scenario comparison separately
+at both extents as documented in [xluigen](../../utils/xluigen/README.md).

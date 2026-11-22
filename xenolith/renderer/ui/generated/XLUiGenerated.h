@@ -96,11 +96,15 @@ struct SP_PUBLIC BuildContext {
 	font::FontController *fontController = nullptr;
 	Function<FileInfo(StringView)> resource;
 	Function<void(StringView)> diagnostic;
-	Function<void(const ActionEvent &)> action;
+	Function<bool(const ActionEvent &)> action;
 	FileInfo file(StringView path) const;
 	void error(StringView message) const;
 	Rc<Node> create(StringView factory, StringView element) const;
 	bool prepare(SpanView<StringView> resources, SpanView<FontDescriptor>) const;
+
+private:
+	friend class NavigationHost;
+	bool _fontsPrepared = false;
 };
 
 class SP_PUBLIC View : public Ref {
@@ -133,6 +137,16 @@ public:
 			font::FontController * = nullptr);
 	SpanView<EventDescriptor> getEvents() const { return _events; }
 	void apply(const Size2 &, float density = 1.0f);
+	void bindEvents(const BuildContext &);
+	void setNavigation(Function<void(const ElementRef &, StringView, StringView)> &&);
+	bool dispatch(StringView id, StringView kind);
+	bool focus(StringView id);
+	bool focusFirst();
+	String focusedElement() const;
+	void setActive(bool);
+	bool isActive() const { return _active && _live; }
+	bool isLive() const { return _live; }
+	void dispose();
 
 protected:
 	String _page;
@@ -145,6 +159,12 @@ protected:
 	StyleSystem *_styles = nullptr;
 	StyleResolver *_resolver = nullptr;
 	EventListener *_fontListener = nullptr;
+	Function<bool(const ActionEvent &)> _action;
+	Function<void(StringView)> _diagnostic;
+	Function<void(const ElementRef &, StringView, StringView)> _navigation;
+	Vector<Pair<Node *, InputListener *>> _eventListeners;
+	bool _active = true;
+	bool _live = true;
 };
 
 using PageFactory = Rc<View> (*)(const BuildContext &);

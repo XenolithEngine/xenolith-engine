@@ -637,7 +637,8 @@ void InputDispatcher::EventHandlersInfo::addListenersFromStorage(
 		listeners.clear();
 		storage->foreachListener([&](const InputListenerStorage::Rec &l) {
 			if (l.listener->getOwner() && l.listener->canHandleEvent(event)) {
-				if (!l.focus || l.focus->canHandleEventWithListener(event, l.listener)) {
+				if (!l.focus || !l.focus->canHandleEvent(event)
+						|| l.focus->canHandleEventWithListener(event, l.listener)) {
 					listeners.emplace_back(l.listener);
 				}
 			}
@@ -755,7 +756,8 @@ bool InputDispatcher::handleHotkey(const InputEventData &data, bool repeated, bo
 		}, nullptr);
 
 		// Depth first, then the ordinary walk order within one depth (explicit `seq` tie-break)
-		sprt::sort(candidates.begin(), candidates.end(), [](const Candidate &l, const Candidate &r) {
+		sprt::sort(candidates.begin(), candidates.end(),
+				[](const Candidate &l, const Candidate &r) {
 			return (l.depth != r.depth) ? (l.depth < r.depth) : (l.order < r.order);
 		});
 
@@ -855,6 +857,36 @@ bool InputDispatcher::handleKey(const InputEventData &event, bool clear) {
 	} else {
 		return process(_activeKeys, event.key.keycode);
 	}
+}
+
+void InputDispatcher::cancelEventsForNode(const Node *node) {
+	Vector<InputEventData> events;
+	auto belongs = [node](const InputListener *listener) {
+		for (auto owner = listener ? listener->getOwner() : nullptr; owner;
+				owner = owner->getParent()) {
+			if (owner == node) {
+				return true;
+			}
+		}
+		return false;
+	};
+	auto collect = [&](const auto &active) {
+		for (auto &entry : active) {
+			auto &info = entry.second;
+			bool match = belongs(info.exclusive.get());
+			for (auto &listener : info.listeners) { match = match || belongs(listener.get()); }
+			if (match) {
+				auto event = info.event.data;
+				event.event =
+						info.isKeyEvent ? InputEventName::KeyCanceled : InputEventName::Cancel;
+				events.emplace_back(event);
+			}
+		}
+	};
+	collect(_activeEvents);
+	collect(_activeKeys);
+	collect(_activeKeySyms);
+	for (auto &event : events) { handleInputEvent(event); }
 }
 
 void InputDispatcher::cancelTouchEvents(float x, float y, InputModifier mods) {

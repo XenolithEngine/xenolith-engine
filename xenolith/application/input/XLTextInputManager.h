@@ -74,6 +74,8 @@ public:
 
 	TextInputHandler *getHandler() const { return _handler; }
 
+	uint64_t getRequestSerial() const { return _requestSerial; }
+
 	// The last state the platform reported. Read-only by design: the IME owns it, the application
 	// only ever requests a new one through run()/update().
 	const TextInputState &getState() const { return _state; }

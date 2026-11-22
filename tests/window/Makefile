@@ -108,6 +108,11 @@ LOCAL_UI_PROJECT := ../../utils/xluigen/fixtures/minimal/project.json
 LOCAL_UI_UNIT := minimal
 LOCAL_OUTDIR := $(dir $(LOCAL_MAKEFILE))stappler-build-minimal
 LOCAL_CXXFLAGS := -DXL_UIGEN_MINIMAL
+else ifeq ($(XL_UIGEN_FIXTURE),navigation)
+LOCAL_UI_PROJECT := ../../utils/xluigen/fixtures/navigation-project.json
+LOCAL_UI_UNIT := navigation
+LOCAL_OUTDIR := $(dir $(LOCAL_MAKEFILE))stappler-build-navigation
+LOCAL_CXXFLAGS := -DXL_UIGEN_NAVIGATION
 endif
 
 include $(STAPPLER_BUILD_ROOT)/universal.mk

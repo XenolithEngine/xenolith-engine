@@ -32,6 +32,7 @@
 #include "XLEntryPoint.h"
 
 #include "app/ExampleScene.h"
+#include "template/NavigationStand.h"
 #include "window/SecondaryWindow.h"
 #include "XL2dLayerRounded.h" // marker layer for the second shared window
 #include "app/TestRegistry.h"
@@ -70,10 +71,16 @@ bool ExampleScene::init(NotNull<AppThread> app, NotNull<core::RenderServerChanne
 		return false;
 	}
 
-	// Создаём объект, хранящий содержимое сцены
-	// Содержимое сцены связывается с конкретным проходом очереди рендеринга
-	// Для нескольких проходов в рамках одной сцены потребуется несколько таких объектов
-	auto content = Rc<SceneContent2d>::create();
+	// Scene content belongs to this render pass.
+	Rc<SceneContent2d> content;
+	if (::getenv("XL_UIGEN_NAVIGATION_TEST")) {
+		content = makeNavigationStand(app);
+	} else {
+		content = Rc<SceneContent2d>::create();
+	}
+	if (!content) {
+		return false;
+	}
 
 	// Задаём параметры освещения по умолчанию, чтобы эффекты теней работали
 	// Модуль ui этого не делает, поскольку не использует тени
@@ -81,7 +88,9 @@ bool ExampleScene::init(NotNull<AppThread> app, NotNull<core::RenderServerChanne
 
 	// Запускаем основной слой интерфейса — либо тестовый слой, если задана выбирающая его
 	// переменная окружения. Список тестов, их описания и переменные живут в TestRegistry.
-	content->pushLayout(makeSelectedTestLayout());
+	if (!::getenv("XL_UIGEN_NAVIGATION_TEST")) {
+		content->pushLayout(makeSelectedTestLayout());
+	}
 
 	// Устанавливаем стандартный виджет для подтверждения выхода
 	content->setCloseGuardWidgetContructor([](NotNull<SceneContent>) -> Rc<CloseGuardWidget> {
@@ -94,13 +103,11 @@ bool ExampleScene::init(NotNull<AppThread> app, NotNull<core::RenderServerChanne
 	// Внешнее управление сценой через сокет инспектора: список укладок и переключение между ними.
 	// Инспектор живёт на SceneContent, поэтому регистрируем команды уже после setContent.
 	registerCommands();
+	if (auto host = dynamic_cast<ui::generated::NavigationHost *>(content.get())) {
+		registerNavigationStand(host);
+	}
 
-	// Тест, которому счётчик мешает, гасит его сам при входе (TestLayout::handleEnter).
-	//
-	// XL_HIDE_FPS=1 гасит счётчик для всех укладок сразу. Он меняется каждый кадр, поэтому сцена
-	// с ним никогда не «устаканивается»: снимок, снятый по правилу «два одинаковых кадра подряд»,
-	// не получить вовсе — а это единственный способ сравнить два бэкенда на одной укладке
-	// (tests/parity/layouts.py).
+	// Snapshot checks disable the counter because it changes every frame.
 	bool fpsVisible = true;
 	if (auto value = ::getenv("XL_HIDE_FPS")) {
 		fpsVisible = StringView(value) == "0";
@@ -798,8 +805,7 @@ void ExampleScene::registerCommands() {
 		}
 
 		_secondSharedWindow = SecondaryWindow::open(static_cast<AppWindow *>(server),
-				"remote-second", Extent2(320, 240),
-				[](StringView) -> Rc<basic2d::SceneLayout2d> {
+				"remote-second", Extent2(320, 240), [](StringView) -> Rc<basic2d::SceneLayout2d> {
 			// Deliberately unlike the primary scene: the check that the client really drew THIS
 			// window is a screenshot comparison, and two identical scenes would pass it while
 			// proving nothing.
@@ -808,12 +814,12 @@ void ExampleScene::registerCommands() {
 			marker->setAnchorPoint(Anchor::Middle);
 			marker->setContentSize(Size2(160, 90));
 			marker->setPositionZ(0.0f);
-			layout->setLayoutCallback([marker](Node *node) {
-				marker->setPosition(node->getContentSize() / 2.0f);
-			});
+			layout->setLayoutCallback(
+					[marker](Node *node) { marker->setPosition(node->getContentSize() / 2.0f); });
 			return layout;
-		}, [this](NotNull<WindowSceneInfo>) { _secondSharedWindow = nullptr; }, nullptr,
-				sprt::nullopt, /* shareRemote */ true);
+		}, [this](NotNull<WindowSceneInfo>) {
+			_secondSharedWindow = nullptr;
+		}, nullptr, sprt::nullopt, /* shareRemote */ true);
 
 		result.setBool(_secondSharedWindow != nullptr, "ok");
 		if (!_secondSharedWindow) {

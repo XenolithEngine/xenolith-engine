@@ -26,4 +26,5 @@ THE SOFTWARE.
 #include "XLUiCodegenCss.cc"
 #include "XLUiCodegenProject.cc"
 #include "XLUiCodegenEmit.cc"
+#include "XLUiCodegenPreview.cc"
 #include "XLUiCodegenTool.cc"

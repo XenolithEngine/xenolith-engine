@@ -151,6 +151,7 @@ public:
 	void handleInputEvent(const InputEventData &);
 
 	Vector<InputEventData> getActiveEvents() const;
+	void cancelEventsForNode(const Node *);
 
 	void setListenerExclusive(const InputListener *l);
 	void setListenerExclusiveForTouch(const InputListener *l, uint32_t);

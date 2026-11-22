@@ -1,7 +1,7 @@
 # HTML/CSS UI generation: profile 1
 
-Status: profile version 1. Stage 1 implements the compiler frontend and `validate`;
-C++ emission and navigation/preview runtime remain specified implementation work.
+Status: profile version 1. The frontend, static C++ emission, navigation host and
+canonical browser preview are implemented (stages 1–3).
 The integration plan is Tau's `TAU-P-DemoUiGen`. This language is engine-wide.
 
 ## Deliverables and ownership
@@ -22,7 +22,7 @@ A conforming project must produce the same source tree, navigation operations an
 semantic widget bindings in the compiler and the browser preview. Rasterization
 is compared separately. The minimal source corpus is
 [utils/xluigen/fixtures/minimal](../../../utils/xluigen/fixtures/minimal/README.md).
-It builds through the stage-2 factories; navigation execution and canonical browser preview remain stage 3.
+It builds through the static factories and the common navigation host.
 
 ## Implemented frontend
 
@@ -517,6 +517,54 @@ positions after newline normalization. EOF has zero length. Required code famili
 `UIGEN_IO`, `UIGEN_STALE`. Error codes are stable; messages can gain detail.
 No fallback turns unsupported input into a successful approximate result.
 
+## Using the navigation host and preview
+
+Construct `NavigationHost` inside `FontController::extend`, passing the generated
+Project and a BuildContext. The host registers project fonts once and retains the
+FontController, copies the factory registry and callbacks, and drops the temporary
+font builder pointer before navigation. The Project descriptors must outlive the
+host; generated projects have static lifetime. Add the host as scene content and
+update its content size normally. `request({operation, target, source})` queues a
+transition on the application thread; `flush()` is available for detached tests.
+All host and View operations run on that thread. Do not modify the inherited
+SceneContent2d stack directly.
+
+The action callback returns `bool`: true means handled. It receives no automatic
+control values. Read live controls through `host->resolve(event.source)` and typed
+`View::find`. `View::dispose` invalidates refs immediately, including when a client
+retains physical controls. `shutdown()` cancels contacts, invalidates all remaining
+Views and discards queued requests; call it before releasing an embedding scene
+that may retain the host elsewhere. Diagnostic navigation traces are bounded to
+1024 records. `clearTrace()` releases them explicitly.
+
+Preview uses the same validated snapshot and emits `index.html`, `runtime.js`,
+`demo-actions.js`, `project.json`, `<unit>-preview.assets` and a separate
+`<unit>-preview.outputs.json` ownership manifest. It uses the same publication lock,
+journal and rollback as C++ generation, preserves unrelated files, and refuses an
+unowned entry file or overlapping ownership. It does not accept `--depfile`.
+Preview review assets have an additional 64 MiB budget. Review stylesheets must be
+self-contained (no `@import`); explicitly marked review handlers are standalone
+classic scripts, not ES modules. Missing review assets are errors for preview,
+while C++ generation continues to ignore their dependencies.
+
+Each live page owns an iframe preserving its html/body/source-root identities.
+Hidden ordinary frames retain drafts; disposed frames and their listeners are
+removed. Annotation subtrees are removed before product layout and optionally
+shown in a separate noninteractive frame. `xluigen.notes(true)` toggles that layer.
+The public `window.xluigen` API exposes state, trace, generation-checked refs,
+navigate/whenIdle and registerAction/unregisterAction. The generated demo registry
+acknowledges declared actions and emits `xluigen-demo-action` without values; replace
+its handlers with explicit review scripts to demonstrate application behavior.
+Frame, font and script loading have 30-second deadlines. Serve the directory over
+localhost HTTP; no external services or libraries are required at runtime.
+
+The navigation corpus runs the same declarative scenario in Chromium and the
+native input stand. Compare trace records after removing opaque instance generation
+numbers. The native stand also checks text-session renewal, Tab scope and cancellation
+of an active pointer before overlay removal; the browser checks Back/Forward,
+reload, notes isolation, limits and action acceptance. The C++ console corpus covers
+factory refusal, stale callbacks, native change/submit and retained disposed controls.
+
 ## Acceptance boundaries
 
 Stage 0 establishes the contract, source examples and keyboard integration baseline.
@@ -530,8 +578,7 @@ factories, resource embedding, fonts, source CSS matching and incremental build.
 The [generated runtime API](../../../xenolith/renderer/ui/generated/XLUiGenerated.h)
 provides Project/PageId/View/ElementRef/BuildContext/FactoryRegistry. Native fields
 retain values, input hints and strict UTF-16 limits; source option styles reach
-Select's label and menu rows. Event descriptors are data at this stage, without
-navigation/action dispatch. A View owns source nodes and removes its styling
+Select's label and menu rows. Stage 3 binds event descriptors to native callbacks and queued navigation. A View owns source nodes and removes its styling
 systems/pointers on disposal, even when physical widgets are retained.
 
 [Build integration and commands](../../../utils/xluigen/README.md) describe the
@@ -540,8 +587,8 @@ systems/pointers on disposal, even when physical widgets are retained.
 inline, image, percentage and paint-order coverage. Native/Chromium comparisons
 use the same embedded face and two extents. `tests/uigen/tau` compiles the complete
 renderer/ui and generated controls for x86_64/AArch64 Tau without STL; it is an
-archive compile check, without a linked or running Tau app. Navigation execution,
-canonical preview and Tau demo components remain stages 3–5.
+archive compile check, without a linked or running Tau app. Tau demo normalization
+and keyboard presentation integration remain stages 4–5.
 
 Implementation acceptance compares compiler/preview normalized source trees and
 traces, and exercises typed appliers, internal children, root/inline selectors,

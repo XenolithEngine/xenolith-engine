@@ -26,8 +26,11 @@ THE SOFTWARE.
 #include "XL2dVectorSprite.h"
 #include "XLResourceCache.h"
 #include "XLDirector.h"
+#include "XLAppThread.h"
 #include "SPBitmapFormat.h"
 #include "SPFilesystem.h"
+#include "XLUiFormSystem.h"
+#include "XLUiFormAdapters.h"
 #include <sprt/cxx/atomic>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui::generated {
@@ -131,6 +134,9 @@ bool BuildContext::prepare(SpanView<StringView> resources, SpanView<FontDescript
 			return false;
 		}
 	}
+	if (!fonts && _fontsPrepared) {
+		return true;
+	}
 	if (!faces.empty() && !fonts) {
 		error("Font builder is required");
 		return false;
@@ -154,7 +160,36 @@ bool BuildContext::prepare(SpanView<StringView> resources, SpanView<FontDescript
 	return true;
 }
 
-View::~View() {
+View::~View() { dispose(); }
+void View::dispose() {
+	if (!_live) {
+		return;
+	}
+	setActive(false);
+	_live = false;
+	_action = nullptr;
+	_navigation = nullptr;
+	_diagnostic = nullptr;
+	for (auto &entry : _eventListeners) { entry.first->removeSystem(entry.second); }
+	_eventListeners.clear();
+	for (auto &node : _elements) {
+		if (auto button = dynamic_cast<Button *>(node.get())) {
+			button->setCallback(nullptr);
+		}
+		if (auto input = dynamic_cast<TextInput *>(node.get())) {
+			input->setCallback(nullptr);
+			input->setEnterCallback(nullptr);
+		}
+		if (auto select = dynamic_cast<Select *>(node.get())) {
+			select->setChangeCallback(nullptr);
+		}
+		if (auto check = dynamic_cast<Checkbox *>(node.get())) {
+			check->setCallback(nullptr);
+		}
+		if (auto number = dynamic_cast<NumberField *>(node.get())) {
+			number->setValueCallback(nullptr);
+		}
+	}
 	if (auto document = getDocument()) {
 		if (_fontListener) {
 			document->removeSystem(_fontListener);
@@ -175,6 +210,9 @@ View::~View() {
 			node->removeComponent<SourceElement>();
 		}
 	}
+	_styles = nullptr;
+	_resolver = nullptr;
+	_fontListener = nullptr;
 	StyleResolver::dropMatchCache();
 }
 bool View::init(PageId page, size_t count) {
@@ -197,10 +235,10 @@ Node *View::findBinding(StringView id) const {
 	return it == _bindings.end() ? nullptr : it->second;
 }
 Node *View::find(const ElementRef &ref) const {
-	return ref.generation == _generation ? find(ref.id) : nullptr;
+	return _live && ref.generation == _generation ? find(ref.id) : nullptr;
 }
 ElementRef View::ref(StringView id) const {
-	return find(id) ? ElementRef{_generation, id.str<Interface>()} : ElementRef{};
+	return _live && find(id) ? ElementRef{_generation, id.str<Interface>()} : ElementRef{};
 }
 
 bool View::add(size_t index, Rc<Node> node, size_t parent, size_t physicalParent, StringView tag,
@@ -327,6 +365,9 @@ bool View::finish(size_t root, StringView css, SpanView<EventDescriptor> events,
 }
 
 void View::apply(const Size2 &extent, float density) {
+	if (!_live || !_styles || !_resolver) {
+		return;
+	}
 	document::MediaParameters media;
 	media.surfaceSize = extent;
 	media.density = density;
@@ -350,13 +391,207 @@ void View::apply(const Size2 &extent, float density) {
 	}
 }
 
+void View::bindEvents(const BuildContext &context) {
+	_action = context.action;
+	_diagnostic = context.diagnostic;
+	if (!getDocument()->getSystemByType<FormSystem>()) {
+		getDocument()->addSystem(Rc<FormSystem>::create());
+	}
+	for (auto &node : _elements) {
+		if (!node || node->getSystemByType<FormInputListener>()) {
+			continue;
+		}
+		auto interactive = node->getComponent<InteractiveComponent>();
+		auto flags = interactive && hasFlag(interactive->state, InteractiveState::Required)
+				? FormFieldFlags::Required
+				: FormFieldFlags::None;
+		if (auto input = dynamic_cast<TextInput *>(node.get())) {
+			addFormField(input, StringView(), flags);
+		} else if (auto select = dynamic_cast<Select *>(node.get())) {
+			addFormField(select, StringView(), flags);
+		} else if (auto check = dynamic_cast<Checkbox *>(node.get())) {
+			addFormField(check, StringView(), flags);
+		} else if (auto button = dynamic_cast<Button *>(node.get())) {
+			addFormButton(button, FormFieldRole::Field);
+		}
+	}
+	for (auto &event : _events) {
+		auto node = element(event.element);
+		if (!node) {
+			continue;
+		}
+		auto id = node->getName().str<Interface>();
+		auto kind = event.kind.str<Interface>();
+		auto run = [this, id, kind, operation = event.operation.str<Interface>(),
+						   target = event.target.str<Interface>()] {
+			auto keep = Rc<View>(this);
+			if (operation == "focus") {
+				focus(target);
+			} else {
+				dispatch(id, kind);
+			}
+		};
+		if (kind == "activate") {
+			if (auto button = dynamic_cast<Button *>(node)) {
+				for (auto &system : button->getSystems()) {
+					if (auto listener = dynamic_cast<InputListener *>(system.get())) {
+						listener->setSwallowEvents(EventMaskTouch);
+					}
+				}
+				button->setCallback(sp::move(run));
+			} else {
+				auto listener = node->addSystem(Rc<InputListener>::create());
+				bool deferred = event.operation == "action";
+				listener->addTapRecognizer(
+						[this, node, deferred, run = sp::move(run)](const GestureTap &tap) {
+					if (tap.event == GestureEvent::Activated) {
+						if (auto director = node->getDirector(); deferred && director) {
+							director->getApplication()->performOnAppThread(Function<void()>(run),
+									this, true);
+						} else {
+							run();
+						}
+					}
+					return true;
+				}, InputTapInfo(1));
+				_eventListeners.emplace_back(node, listener);
+			}
+		} else if (kind == "submit") {
+			if (auto input = dynamic_cast<TextInput *>(node)) {
+				input->setEnterCallback(sp::move(run));
+			}
+		} else if (auto number = dynamic_cast<NumberField *>(node)) {
+			number->setValueCallback([run = sp::move(run)](double) { run(); });
+		} else if (auto input = dynamic_cast<TextInput *>(node)) {
+			input->setCallback([run = sp::move(run)](StringView) { run(); });
+		} else if (auto select = dynamic_cast<Select *>(node)) {
+			select->setChangeCallback([run = sp::move(run)](StringView) { run(); });
+		} else if (auto check = dynamic_cast<Checkbox *>(node)) {
+			check->setCallback([run = sp::move(run)](bool) { run(); });
+		}
+	}
+}
+void View::setNavigation(Function<void(const ElementRef &, StringView, StringView)> &&callback) {
+	_navigation = sp::move(callback);
+}
+bool View::dispatch(StringView id, StringView kind) {
+	if (!isActive()) {
+		return false;
+	}
+	auto node = find(id);
+	if (!node || (node->getComponent<InteractiveComponent>() && !isControlEnabled(node))) {
+		return false;
+	}
+	for (auto &event : _events) {
+		if (element(event.element) != node || event.kind != kind) {
+			continue;
+		}
+		if (event.operation == "focus") {
+			return focus(event.target);
+		}
+		if (event.operation == "action") {
+			auto handled = _action
+					&& _action(ActionEvent{ref(id), event.target.str<Interface>(),
+						kind.str<Interface>()});
+			if (!handled && _diagnostic) {
+				_diagnostic(toString("Unhandled action ", event.target, " from ", id));
+			}
+			return handled;
+		}
+		if (_navigation) {
+			_navigation(ref(id), event.operation, event.target);
+			return true;
+		}
+		if (_diagnostic) {
+			_diagnostic(toString("Navigation host required for ", id));
+		}
+		return false;
+	}
+	return false;
+}
+bool View::focus(StringView id) {
+	auto node = find(id);
+	if (!isActive() || !node
+			|| (node->getComponent<InteractiveComponent>() && !isControlEnabled(node))
+			|| !node->isDisplayed()) {
+		return false;
+	}
+	if (auto field = node->getSystemByType<FormInputListener>()) {
+		if (auto form = field->getForm()) {
+			auto accepted = form->focusField(field);
+			if (accepted) {
+				if (auto input = dynamic_cast<TextInput *>(node)) {
+					input->focus();
+				} else if (auto select = dynamic_cast<Select *>(node)) {
+					select->focus();
+				}
+			}
+			return accepted;
+		}
+	}
+	if (auto input = dynamic_cast<TextInput *>(node)) {
+		input->focus();
+		return true;
+	}
+	if (auto select = dynamic_cast<Select *>(node)) {
+		select->focus();
+		return true;
+	}
+	return false;
+}
+bool View::focusFirst() {
+	for (auto &node : _elements) {
+		if (auto field = node ? node->getSystemByType<FormInputListener>() : nullptr;
+				field && field->isFocusable() && node->isDisplayed()) {
+			if (focus(node->getName())) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+String View::focusedElement() const {
+	for (auto &node : _elements) {
+		if (!node) {
+			continue;
+		}
+		if (auto field = node->getSystemByType<FormInputListener>(); field && field->isFocused()) {
+			return node->getName().str<Interface>();
+		}
+		if (auto input = dynamic_cast<TextInput *>(node.get()); input && input->isFocused()) {
+			return node->getName().str<Interface>();
+		}
+		if (auto select = dynamic_cast<Select *>(node.get()); select && select->isFocused()) {
+			return node->getName().str<Interface>();
+		}
+	}
+	return String();
+}
+void View::setActive(bool value) {
+	_active = value && _live;
+	if (!_active) {
+		for (auto &node : _elements) {
+			if (auto input = dynamic_cast<TextInput *>(node.get())) {
+				input->blur();
+			}
+			if (auto select = dynamic_cast<Select *>(node.get())) {
+				select->blur();
+			}
+		}
+	}
+}
+
 Rc<View> Project::build(PageId id, const BuildContext &context) const {
 	if (!context.prepare(resources, fonts)) {
 		return nullptr;
 	}
 	for (auto &page : pages) {
 		if (page.id == id && page.factory) {
-			return page.factory(context);
+			auto view = page.factory(context);
+			if (view) {
+				view->bindEvents(context);
+			}
+			return view;
 		}
 	}
 	context.error(toString("Unknown page ", id));

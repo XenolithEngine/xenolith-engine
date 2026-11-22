@@ -20,8 +20,8 @@ UIGEN=/absolute/engine/utils/xluigen/stappler-build/x86_64-unknown-linux-gnu/deb
 
 Exit codes: 0 success/current, 1 invalid project, 2 stale output (`check`),
 64 usage, 74 I/O failure. JSON diagnostics form one array on stderr. `check`
-writes nothing, including on an absent output directory. `preview` and execution
-of navigation/actions belong to stage 3; event descriptors already survive codegen.
+writes nothing, including on an absent output directory. `preview` exports the
+canonical browser runtime; NavigationHost executes the same operations in C++.
 
 Generation owns `<unit>.gen.h`, `.gen.cpp`, `.resources.json`, `.sources.json`,
 `.outputs.json`, `<unit>.assets/` and the optional depfile. A depfile is a plain
@@ -75,7 +75,8 @@ Register font faces through `FontController::extend` while building a view with 
 
 `View::find<T>(id)` and `findBinding<T>(name)` return checked typed controls;
 `ref(id)` includes the view generation and cannot resolve in a different instance.
-`getEvents()` retains action, focus and navigation declarations for a host.
+`getEvents()` exposes declarations; Project construction binds native callbacks.
+The optional action callback returns true for a handled event.
 Retain the View for as long as its source stylesheet is needed. Disposal removes
 its systems and logical source pointers, including if physical widgets outlive it.
 
@@ -120,14 +121,45 @@ node tests/uigen/compare-browser.cjs /absolute/comparison --minimal
 The optional `tests/uigen/incremental-check.py` drives serial CLI rebuilds of the
 controls harness; run it separately from other builds of that harness.
 
-Pages are built individually for this stage's rendering checks; the inspector's
-`uigen.page` command is a fixture switch, without a navigation/history host.
+For navigation, construct `ui::generated::NavigationHost` with the Project and
+BuildContext inside `FontController::extend`, then install it as scene content.
+The host copies factories/callbacks, retains the controller and drops the temporary
+font builder. Use `request({"push", "form", {}})` and the other declared operations;
+transitions run after input dispatch. Keep Project descriptors alive (generated
+projects are static). Resolve action sources through `host->resolve(event.source)`;
+return false for an unhandled action. Call `shutdown()` when the embedding scene
+stops if other owners may retain the host.
+
+```sh
+xluigen preview utils/xluigen/fixtures/navigation-project.json --out /absolute/preview
+python3 -m http.server --directory /absolute/preview 8000
+# Open http://localhost:8000/index.html; direct entry: ?page=form
+```
+
+Build `tests/uigen/navigation` and the window navigation variant
+(`XL_UIGEN_FIXTURE=navigation`, output `stappler-build-navigation`), then run:
+
+```sh
+python3 tests/window/uigen-navigation-check.py --out /absolute/preview
+node tests/uigen/navigation-browser.cjs /absolute/preview
+python3 tests/window/uigen-navigation-check.py --width 1280 --height 720 --out /absolute/preview
+node tests/uigen/navigation-browser.cjs /absolute/preview 1280 720
+```
+
+The drivers execute the shared navigation scenarios and save traces without field
+values. When a native trace is present the browser driver compares it, excluding
+opaque generation numbers. The C++ console, preview publication and native navigation
+checks are registered in `tests/run-checks.py`; Chromium comparison is an explicit
+check requiring Chromium and Node. All scripts need the fixture fonts to load before
+input. The inspector's `uigen.page` remains an individual-page fixture switch for
+rendering checks; navigation uses the dedicated stand.
+
 `tests/uigen/tau` compiles the generated controls and renderer/ui as a static
 archive for Tau (`--target x86_64-tau-none-elf+dll` or
 `aarch64-tau-none-elf+dll`) with `__SPRT_USE_STL=0`. This is compile coverage,
 without linking a Tau application or running hardware.
 
-Sources: [profile and references](../../docs/usage/ui/html-codegen.adoc#sources),
+Sources: [navigation corpus](fixtures/navigation/README.md), [profile and references](../../docs/usage/ui/html-codegen.adoc#sources),
 [compiler checks](../../tests/uigen/main.cpp),
 [artifact/recovery checks](../../tests/uigen/generate-check.py),
 [native rendering](../../tests/window/uigen-render-check.py),
