@@ -475,7 +475,7 @@ void PresentationEngine::presentWithQueue(DeviceQueue *queue, NotNull<Presentati
 
 	core::PresentInfo presentInfo{presentWindow,
 		partial ? makeSpanView(damage) : SpanView<URect>(), request ? request->getContentClock() : 0,
-		unchanged};
+		unchanged, frame->hasFlag(PresentationFrame::Remote)};
 
 	auto clock = sp::platform::clock(ClockType::Monotonic);
 	auto res = _swapchain->present(queue, image, presentInfo);

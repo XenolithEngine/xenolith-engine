@@ -57,6 +57,7 @@ struct SP_PUBLIC PresentInfo {
 	uint64_t contentClock = 0; // FrameRequest::getContentClock of the frame, 0 - unknown
 	// The frame is the presented one again; `damage` then holds the smallest legal region.
 	bool unchanged = false;
+	bool remote = false;
 };
 
 // Turns "current frame vs a stored snapshot of what was drawn" into a list of damaged rectangles.

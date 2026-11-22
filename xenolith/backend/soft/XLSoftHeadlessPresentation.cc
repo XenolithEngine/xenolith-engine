@@ -184,6 +184,10 @@ Status HeadlessSwapchain::present(core::DeviceQueue *, core::ImageStorage *image
 				frame = Rc<core::PlaneFrame>::create(_planeSource->acquireSerial(), index,
 						Rc<core::ImageObject>(_images[index].image), Rc<core::PlaneSlotTable>(_slots),
 						[slots = _slots, index] { slots->unpin(index); });
+				if (frame) {
+					frame->setContentClock(info.contentClock);
+					frame->setRemote(info.remote);
+				}
 				if (frame && _damageKnown) {
 					frame->setDamage(info.unchanged ? SpanView<URect>() : info.damage,
 							!info.unchanged && info.damage.empty());
