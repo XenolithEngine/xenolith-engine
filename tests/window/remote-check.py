@@ -55,7 +55,11 @@ class Session:
         self.s.sendall(b"xenolith/1 json\n")
         line = b""
         while not line.endswith(b"\n"):
-            line += self.s.recv(1)
+            chunk = self.s.recv(1)
+            if not chunk:
+                self.s.close()
+                raise OSError("the inspector closed during handshake")
+            line += chunk
         assert line.startswith(b"# xenolith/1 ok"), line
         self.serial = 0
         self.buf = b""

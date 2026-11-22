@@ -213,6 +213,8 @@ public:
 	// Input + window-state events from the platform. WindowState changes arrive as
 	// InputEventName::WindowState entries within the batch.
 	virtual void handleInputEvents(uint64_t windowId, Vector<InputEventData> &&) = 0;
+	// Routers request output when their child planes publish new content.
+	virtual bool wantsFrameOnInput() const { return true; }
 	virtual void handleTextInput(uint64_t windowId, const TextInputState &) = 0;
 	virtual void handleTextInputOcclusion(uint64_t windowId, uint64_t serial,
 			const TextInputOcclusion &) { }
