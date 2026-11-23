@@ -31,6 +31,7 @@ public:
 	void setTestInfo(const TestInfo &) override;
 	void handleEnter(Scene *) override;
 	void handleContentSizeDirty() override;
+	void cleanup() override;
 
 protected:
 	void registerCommands() override;

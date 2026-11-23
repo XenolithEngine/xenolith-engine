@@ -261,6 +261,11 @@ void NavigationHost::shutdown() {
 		item->view->dispose();
 	}
 }
+void NavigationHost::cleanup() {
+	// View disposal needs the controls' systems before recursive node cleanup removes them.
+	shutdown();
+	SceneContent2d::cleanup();
+}
 bool NavigationHost::handleBackButton() {
 	request({"back", {}, {}});
 	return true;

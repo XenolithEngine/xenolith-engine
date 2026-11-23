@@ -379,6 +379,24 @@ void View::apply(const Size2 &extent, float density) {
 	if (auto body = element(2)) {
 		body->setPosition(Vec2(0, extent.height));
 	}
+	// Percentage bases settle with source geometry; stable geometry needs no further pass.
+	struct Geometry {
+		Vec3 position;
+		Size2 size;
+		bool displayed;
+		bool operator==(const Geometry &) const = default;
+	};
+	auto geometry = [&] {
+		Vector<Geometry> result;
+		result.reserve(_elements.size());
+		for (auto &node : _elements) {
+			if (node) {
+				result.emplace_back(Geometry{node->getPosition(), node->getContentSize(), node->isDisplayed()});
+			}
+		}
+		return result;
+	};
+	auto previous = geometry();
 	for (size_t pass = 0; pass < 4; ++pass) {
 		_styles->invalidateStyles();
 		_resolver->apply();
@@ -389,6 +407,9 @@ void View::apply(const Size2 &extent, float density) {
 				}
 			}
 		}
+		auto current = geometry();
+		if (current == previous) { break; }
+		previous = sp::move(current);
 	}
 }
 

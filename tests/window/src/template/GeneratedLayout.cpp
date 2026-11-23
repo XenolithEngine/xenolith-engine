@@ -84,6 +84,10 @@ void GeneratedLayout::handleContentSizeDirty() {
 		_view->apply(_contentSize);
 	}
 }
+void GeneratedLayout::cleanup() {
+	if (_view) { _view->dispose(); }
+	TestLayout::cleanup();
+}
 Value GeneratedLayout::state() const {
 	Value result;
 	if (!_view) {

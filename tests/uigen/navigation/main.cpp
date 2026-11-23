@@ -208,6 +208,13 @@ int main(int argc, const char *argv[]) {
 				"stale request cannot coalesce a following valid request");
 		host->shutdown();
 		check(!host->getCurrentView()->isLive(), "shutdown invalidates active view");
+		auto exiting = Rc<NavigationHost>::create(project, context, "form");
+		auto retained = Rc<View>(exiting->getCurrentView());
+		exiting->cleanup();
+		check(!retained->isLive(), "node cleanup disposes views before removing control systems");
+		exiting = nullptr;
+		retained->dispose();
+		check(!retained->dispatch("apply", "activate"), "held cleaned view cannot dispatch actions");
 		sprt::cout << checks << " checks, " << failures << " failures\n";
 		return failures ? 1 : 0;
 	});

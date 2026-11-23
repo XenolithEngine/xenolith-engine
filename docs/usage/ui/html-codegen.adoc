@@ -538,7 +538,10 @@ SceneContent2d stack directly.
 The action callback returns `bool`: true means handled. It receives no automatic
 control values. Read live controls through `host->resolve(event.source)` and typed
 `View::find`. `View::dispose` invalidates refs immediately, including when a client
-retains physical controls. `shutdown()` cancels contacts, invalidates all remaining
+retains physical controls. Dispose a standalone View before recursively cleaning its
+document: control systems are needed while focus is released. NavigationHost performs
+this disposal from `cleanup()` before cleaning its child nodes.
+`shutdown()` cancels contacts, invalidates all remaining
 Views and discards queued requests; call it before releasing an embedding scene
 that may retain the host elsewhere. Diagnostic navigation traces are bounded to
 1024 records. `clearTrace()` releases them explicitly.

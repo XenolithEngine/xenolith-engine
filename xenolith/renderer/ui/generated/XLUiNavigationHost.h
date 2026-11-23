@@ -45,6 +45,7 @@ public:
 	void request(NavigationRequest);
 	void flush();
 	void shutdown();
+	void cleanup() override;
 	bool handleBackButton() override;
 	void handleContentSizeDirty() override;
 	void updateLayoutNode(basic2d::SceneLayout2d *) override;
