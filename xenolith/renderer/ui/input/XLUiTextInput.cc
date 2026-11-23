@@ -1459,6 +1459,10 @@ void TextInput::handleTextInput(const TextInputState &data) {
 	if (wasFocused && !_focused) {
 		_container->setPlaceholderVisible(_inputState.empty());
 	}
+	if (_stateObserver) {
+		auto observer = _stateObserver;
+		observer();
+	}
 }
 
 bool TextInput::handleInputChar(char16_t) { return true; }

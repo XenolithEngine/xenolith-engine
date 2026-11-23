@@ -239,6 +239,8 @@ public:
 	// fired when the committed text changes. Not fired while a composition is in progress, nor for
 	// a cursor-only change - a marked range is not committed text yet.
 	virtual void setCallback(ChangeCallback &&);
+	// Called after an accepted input echo, including cursor-only and focus changes.
+	virtual void setStateObserver(Function<void()> &&cb) { _stateObserver = sp::move(cb); }
 	virtual void setEnterCallback(EnterCallback &&);
 	virtual void setNavigateCallback(NavigateCallback &&);
 
@@ -485,6 +487,7 @@ protected:
 	bool _historyBatch = false;
 
 	ChangeCallback _callback;
+	Function<void()> _stateObserver;
 	EnterCallback _enterCallback;
 	NavigateCallback _navigateCallback;
 

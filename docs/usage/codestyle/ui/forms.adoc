@@ -338,3 +338,13 @@ snapshot from `isEnabled()`/`isReadOnly()` when the field is registered. That
 snapshot is **not** refreshed, so disabling a widget after `addFormField` does not
 currently remove it from the ring; only the lock does. If you need the general
 case, make the slot computed rather than working around it here.
+
+## Observing a TextInput state
+
+`TextInput::setCallback` reports committed text changes. A host that owns a draft can also
+install `setStateObserver(Function<void()>)`: it runs on the app thread after each accepted
+text-input echo, once the widget has applied text, cursor, marked range and granted focus.
+Read the state through the widget's getters; a cursor-only echo and focus loss also notify.
+Requesting an edit does not notify before the platform accepts it. Passing an empty function
+removes the observer. A generated `View::dispose` removes it with the other field callbacks.
+The observer carries no text payload and does not change the text-input transport.

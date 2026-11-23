@@ -179,6 +179,7 @@ void View::dispose() {
 		}
 		if (auto input = dynamic_cast<TextInput *>(node.get())) {
 			input->setCallback(nullptr);
+			input->setStateObserver(nullptr);
 			input->setEnterCallback(nullptr);
 		}
 		if (auto select = dynamic_cast<Select *>(node.get())) {
