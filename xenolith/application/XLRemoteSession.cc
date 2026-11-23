@@ -45,6 +45,12 @@ bool RemoteSession::init(NotNull<ServerAppThread> host, uint64_t id,
 	_connection = sp::move(conn);
 	_renderClient = Rc<RemoteRenderClient>::create(host, this);
 	_blockTransfer = Rc<BlockTransferManager>::create(this);
+	_blockTransfer->onReceived = [this](uint64_t, remote::DataType type, const Value &meta,
+			const Value &, BytesView data) {
+		if (type == remote::DataType::Font && _fontServer) {
+			_fontServer->receiveFontData(uint64_t(meta.getInteger("contentHash")), data);
+		}
+	};
 	_lastPingTime = _lastPongTime = sp::platform::clock(ClockType::Monotonic);
 	return _renderClient && _blockTransfer;
 }

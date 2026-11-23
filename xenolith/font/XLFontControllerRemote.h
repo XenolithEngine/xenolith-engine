@@ -84,6 +84,9 @@ protected:
 
 	AppThread *_owner = nullptr;
 	bool _announced = false;
+	uint64_t _sourceRevision = 0;
+	uint64_t _sourceAttempt = 0;
+	size_t _pendingSources = 0;
 	Rc<FontLibrary> _ownLibrary; // headless metrics library; base _library points at it
 	// Static mirror of the server atlas image: a thin ImageData whose ImageObject carries the
 	// server's wire id, so a Label's MaterialInfo hashes to the server font material. Declared

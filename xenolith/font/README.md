@@ -191,3 +191,13 @@ serialized command list. For those to resolve, the client's font `Texture` must 
 `getIndex()` as the server's atlas image, so the client `MaterialInfo` hashes to the server-pushed font
 `MaterialId`. The `DataAtlas` itself never crosses the wire — only the matching index is needed; the
 server's own atlas resolves the `CharId`s.
+
+### Extending a remote controller
+
+`FontController::extend` also accepts a builder on a remote client. The controller loads
+metrics through its own FontLibrary, invalidates affected family layouts and announces the
+source hashes. Missing font files use the existing Font block-transfer type; the server
+validates the content hash and opens them through FontLibrary so variable-font metadata is
+available when it adopts client FaceIds. The controller becomes loaded after every required
+transfer completes. Failed transfers retry the source negotiation; source revisions prevent
+late replies from completing a later extension.

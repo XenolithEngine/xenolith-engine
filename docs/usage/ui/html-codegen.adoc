@@ -519,6 +519,12 @@ No fallback turns unsupported input into a successful approximate result.
 
 ## Using the navigation host and preview
 
+A `BuildContext::prepare` call with a live font builder registers the project's faces and
+records successful preparation. The same context can then drop its temporary `fonts`
+pointer and build more Views of that project with `Project::build`; retain its
+`fontController` for those Views. A remote font controller loads embedded face metrics,
+announces their content hashes and transfers missing bytes before marking fonts loaded.
+
 Construct `NavigationHost` inside `FontController::extend`, passing the generated
 Project and a BuildContext. The host registers project fonts once and retains the
 FontController, copies the factory registry and callbacks, and drops the temporary

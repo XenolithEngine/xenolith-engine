@@ -106,7 +106,7 @@ bool RemoteFontServerEndpoint::dispatch(uint8_t code, uint32_t serial, BytesView
 	case remote::FontCode::GlyphRequest: handleGlyphRequest(payload); return true;
 	case remote::FontCode::FontInline: {
 		// A small missing font shipped inline {contentHash, bytes}.
-		auto v = remote::readMessagePayload<Interface>(payload);
+		const auto v = remote::readMessagePayload<Interface>(payload);
 		receiveFontData(uint64_t(v.getInteger("hash")), v.getBytes("bytes"));
 		return true;
 	}
@@ -125,7 +125,7 @@ void RemoteFontServerEndpoint::handleSourcesAnnounce(uint32_t serial, BytesView 
 		_peer->remoteSendError(remote::Domain::Font, toInt(remote::FontError::SourcesNotReady), serial);
 		return;
 	}
-	auto v = remote::readMessagePayload<Interface>(payload);
+	const auto v = remote::readMessagePayload<Interface>(payload);
 
 	// Report only the content hashes we do not already hold; the client ships just those.
 	Value missing;
@@ -270,13 +270,15 @@ Rc<core::DependencyEvent> RemoteFontServerEndpoint::reconcileDependency(uint32_t
 }
 
 void RemoteFontServerEndpoint::receiveFontData(uint64_t contentHash, BytesView bytes) {
-	if (bytes.empty() || _store->fonts.find(contentHash) != _store->fonts.end()) {
+	if (bytes.empty() || !contentHash
+			|| sprt::xxh64::hash(reinterpret_cast<const char *>(bytes.data()), bytes.size(), 0) != contentHash
+			|| _store->fonts.find(contentHash) != _store->fonts.end()) {
 		return;
 	}
-	// TODO(e2e): route through FontLibrary::openFontData so variable-font params are inspected. A
-	// direct FontFaceData is enough to pin the bytes for compile-stage / the block-transfer path.
-	if (auto data = Rc<FontFaceData>::create(toString("remote:", contentHash), bytes, false)) {
-		_store->fonts.emplace(contentHash, data);
+	auto name = toString("remote:", contentHash);
+	if (auto data = _library->openFontData(name, FontLayoutParameters(), false,
+			[&] { return FontLibrary::FontData(bytes, false); })) {
+		if (data->getContentHash() == contentHash) { _store->fonts.emplace(contentHash, data); }
 	}
 }
 

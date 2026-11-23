@@ -104,7 +104,7 @@ struct SP_PUBLIC BuildContext {
 
 private:
 	friend class NavigationHost;
-	bool _fontsPrepared = false;
+	mutable bool _fontsPrepared = false;
 };
 
 class SP_PUBLIC View : public Ref {

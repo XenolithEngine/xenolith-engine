@@ -157,6 +157,7 @@ bool BuildContext::prepare(SpanView<StringView> resources, SpanView<FontDescript
 			return false;
 		}
 	}
+	_fontsPrepared = true;
 	return true;
 }
 

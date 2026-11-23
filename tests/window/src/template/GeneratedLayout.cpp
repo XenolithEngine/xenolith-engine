@@ -54,26 +54,28 @@ bool GeneratedLayout::buildPage(StringView id) {
 	}
 	auto app = _director->getApplication();
 	auto controller = app->getExtension<font::FontController>();
-	controller->extend(app, [&](font::FontController::Builder &builder) {
-		ui::generated::FactoryRegistry factories;
-		factories.emplace("extension", [] { return Rc<ui::Panel>::create(); });
-		ui::generated::BuildContext context;
-		context.fonts = &builder;
-		context.fontController = controller;
-		context.factories = &factories;
+	ui::generated::FactoryRegistry factories;
+	factories.emplace("extension", [] { return Rc<ui::Panel>::create(); });
+	ui::generated::BuildContext context;
+	context.fontController = controller;
+	context.factories = &factories;
 #if defined(XL_UIGEN_NAVIGATION)
-		_view = ui::generated::examples::navigation().build(id, context);
+	auto &project = ui::generated::examples::navigation();
 #elif defined(XL_UIGEN_MINIMAL)
-		_view = ui::generated::examples::minimal().build(id, context);
+	auto &project = ui::generated::examples::minimal();
 #else
-		_view = ui::generated::examples::controls().build(id, context);
+	auto &project = ui::generated::examples::controls();
 #endif
-		if (_view) {
-			addChild(_view->getDocument());
-			_view->apply(_contentSize);
-		}
-		return true;
+	controller->extend(app, [&](font::FontController::Builder &builder) {
+		context.fonts = &builder;
+		return context.prepare(project.resources, project.fonts);
 	});
+	context.fonts = nullptr;
+	_view = project.build(id, context);
+	if (_view) {
+		addChild(_view->getDocument());
+		_view->apply(_contentSize);
+	}
 	return bool(_view);
 }
 void GeneratedLayout::handleContentSizeDirty() {
