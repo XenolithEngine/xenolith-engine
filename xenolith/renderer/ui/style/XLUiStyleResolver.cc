@@ -1194,8 +1194,6 @@ void StyleResolver::apply() {
 		currentInteractiveMask |= toInt(InteractiveState::Selected);
 	}
 
-	log::source().warn("StyleResolver", "apply ver=", currentSourceVersion,
-			" was=", _sourceSystemVersion, " id=", currentSourceId, " wasid=", _sourceSystemId);
 	if (currentInteractiveMask == _interactiveMask && currentSourceId == _sourceSystemId
 			&& currentSourceVersion == _sourceSystemVersion) {
 		return; // no changes to run style resolver
