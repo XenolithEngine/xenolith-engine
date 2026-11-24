@@ -181,7 +181,7 @@ COST = {
     "window/drag-check.py": 12, "window/canvas-check.py": 11, "window/text-undo-check.py": 11,
     "window/hotkey-check.py": 9, "window/style-check.py": 8, "window/geometry-check.py": 8,
     "window/panel-check.py": 4, "window/clipboard-check.py": 4, "window/scale9-check.py": 3,
-    "window/render-level-check.py": 4, "window/overflow-check.py": 3,
+    "window/render-level-check.py": 4, "window/overflow-check.py": 8,
     "window/particles-check.py": 42, "window/filesystem-explorer-check.py": 15,
     "window/remote-example-check.py": 24,
     "window/remote-window-check.py": 20, "window/virtual-window-check.py": 88,

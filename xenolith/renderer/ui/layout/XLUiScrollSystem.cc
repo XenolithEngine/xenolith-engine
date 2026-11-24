@@ -388,16 +388,15 @@ bool ScrollSystem::handleSwipeGesture(const GestureSwipe &s) {
 		_owner->stopAllActionsByTag(WheelActionTag);
 		break;
 	case GestureEvent::Activated:
-		// The pointer drags the content, so the offset runs opposite to the pointer on both axes
-		// (a positive y offset moves content up, see LayoutSystem::setScrollOffset).
+		// Pointer coordinates are y-up; layout offsets move content by (-x, +y).
 		scrollBy(Vec2(canX ? -s.delta.x / _worldScale.x : 0.0f,
-				canY ? -s.delta.y / _worldScale.y : 0.0f));
+				canY ? s.delta.y / _worldScale.y : 0.0f));
 		break;
 	case GestureEvent::Ended:
-		// Same sign rule as the drag: opposite to the pointer's velocity.
+		// Inertia follows the same axis mapping as the drag.
 		if (fromTouch) {
 			_velocity = Vec2(canX ? -s.velocity.x / _worldScale.x : 0.0f,
-					canY ? -s.velocity.y / _worldScale.y : 0.0f);
+					canY ? s.velocity.y / _worldScale.y : 0.0f);
 		}
 		break;
 	case GestureEvent::Cancelled: _velocity = Vec2::ZERO; break;

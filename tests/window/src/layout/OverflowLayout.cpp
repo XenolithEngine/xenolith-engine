@@ -363,33 +363,40 @@ void OverflowLayout::runPhase3() {
 	expect(scroll->getScrollPosition().y == 0.0f, "scroll position was not clamped at the start");
 	expect(layout->getScrollOffset() == Vec2::ZERO, "the layout kept a stale scroll offset");
 
-	/* A drag, synthesized the way a mouse delivers one, and then the release.
-
-	Two things this pins that nothing else does. The DIRECTION: dragging the pointer UP has to move
-	the content up, which is a LARGER y offset - the axis is easy to invert twice and end up with a
-	drag that works at neither end. And the RELEASE: there is no fling, so the offset after the
-	button comes up is the offset the last Move left, for good. A coasting release cannot be told
-	from a scroller ignoring the button, and this asserts it never coasts. */
+	// Input coordinates are y-up; the content follows the pointer in both directions.
+	// Releasing a mouse preserves the offset without touch inertia.
 	{
-		auto press = [&](InputEventName name, float y) {
+		auto press = [&](InputEventName name, Vec2 point) {
 			InputEventData ev{1, name};
 			ev.input.button = InputMouseButton::MouseLeft;
-			ev.input.x = _scrollBox->getPosition().x + 60.0f;
-			ev.input.y = y;
+			ev.input.x = point.x;
+			ev.input.y = point.y;
 			_director->getInputDispatcher()->handleInputEvent(ev);
 		};
 
-		const float top = _scrollBox->getPosition().y;
-		press(InputEventName::Begin, top - 10.0f);
-		press(InputEventName::Move, top - 40.0f);
-		press(InputEventName::Move, top - 70.0f);
+		const auto start = _scrollBox->convertToWorldSpace(Vec2(60.0f, 20.0f));
+		const auto end = _scrollBox->convertToWorldSpace(Vec2(60.0f, 80.0f));
+		const auto first = _scrollFirst->convertToWorldSpace(Vec2::ZERO);
+		press(InputEventName::Begin, start);
+		press(InputEventName::Move, (start + end) / 2.0f);
+		press(InputEventName::Move, end);
 
 		const float dragged = scroll->getScrollPosition().y;
 		expect(dragged > 1.0f, "dragging the pointer up did not scroll the content up");
+		expect(sprt::abs(_scrollFirst->convertToWorldSpace(Vec2::ZERO).y - first.y
+				- (end.y - start.y)) < 0.01f, "content did not follow the upward pointer");
 
-		press(InputEventName::End, top - 70.0f);
+		press(InputEventName::End, end);
 		expect(sprt::abs(scroll->getScrollPosition().y - dragged) < 0.01f,
-				"releasing the button moved the content - a fling outlived the drag");
+				"releasing the mouse changed the scroll offset");
+
+		press(InputEventName::Begin, end);
+		press(InputEventName::Move, (start + end) / 2.0f);
+		press(InputEventName::Move, start);
+		press(InputEventName::End, start);
+		expect(sprt::abs(_scrollFirst->convertToWorldSpace(Vec2::ZERO).y - first.y) < 0.01f,
+				"content did not follow the downward pointer back to its origin");
+		expect(scroll->getScrollPosition().y < 0.01f, "downward drag did not return to the top");
 	}
 
 	log::source().warn("OverflowTest", "phase3 done: ", _checks, " checks, ", _failures,
@@ -429,25 +436,19 @@ void OverflowLayout::runPhase4() {
 	}
 	expect(bars == 0, "scroll indicators outlived the ScrollSystem");
 
-	/* The same drag again, but flagged as coming from a touchscreen.
-
-	That flag is the ONLY thing separating the two: the button is MouseLeft either way
-	(`InputMouseButton::Touch` is an alias of it), so a backend marks a real finger with
-	InputModifier::Touch per event. A finger has to coast after release; a mouse, asserted in
-	phase 3, must not move a pixel. */
+	// A touch release continues the same upward movement through inertia.
 	auto scroll = _scrollBox->getSystemByType<ui::ScrollSystem>();
 	if (scroll) {
 		scroll->setScrollPosition(Vec2::ZERO);
 
-		// Spaced in REAL time, not fired back to back: GestureSwipeRecognizer only refreshes its
-		// velocity when more than 1/500 s has passed since the last move, so a burst delivered
-		// inside one frame carries no velocity at all and could never fling.
+		// The recognizer samples velocity at intervals longer than 1/500 s.
 		auto touch = [this](InputEventName name, float dy) {
 			InputEventData ev{2, name};
 			ev.input.button = InputMouseButton::MouseLeft;
 			ev.input.modifiers = InputModifier::Touch;
-			ev.input.x = _scrollBox->getPosition().x + 60.0f;
-			ev.input.y = _scrollBox->getPosition().y - dy;
+			const auto point = _scrollBox->convertToWorldSpace(Vec2(60.0f, dy));
+			ev.input.x = point.x;
+			ev.input.y = point.y;
 			_director->getInputDispatcher()->handleInputEvent(ev);
 		};
 
@@ -490,6 +491,7 @@ void OverflowLayout::runPhase5() {
 				"the fling ran past the end of the range");
 	}
 
+	_complete = true;
 	log::source().warn("OverflowTest", "SUMMARY: ", _checks, " checks, ", _failures, " failures");
 }
 
@@ -527,6 +529,9 @@ void OverflowLayout::registerCommands() {
 		rect(_hiddenBox, "hiddenLayer");
 		rect(_hiddenPanel, "hiddenPanel");
 		ret.setDouble(_contentSize.height, "height");
+		ret.setBool(_complete, "complete");
+		ret.setInteger(_checks, "checks");
+		ret.setInteger(_failures, "failures");
 		return ret;
 	});
 }
