@@ -107,6 +107,17 @@ private:
 	mutable bool _fontsPrepared = false;
 };
 
+#if XL_FRAME_ACCOUNT
+struct ApplyAccount {
+	uint64_t setup = 0;
+	uint64_t style = 0;
+	uint64_t layout = 0;
+	uint64_t geometry = 0;
+	uint32_t passes = 0;
+	bool stable = false;
+};
+#endif
+
 class SP_PUBLIC View : public Ref {
 public:
 	virtual ~View();
@@ -137,6 +148,9 @@ public:
 			font::FontController * = nullptr);
 	SpanView<EventDescriptor> getEvents() const { return _events; }
 	void apply(const Size2 &, float density = 1.0f);
+#if XL_FRAME_ACCOUNT
+	const ApplyAccount &getApplyAccount() const { return _applyAccount; }
+#endif
 	void bindEvents(const BuildContext &);
 	void setNavigation(Function<void(const ElementRef &, StringView, StringView)> &&);
 	bool dispatch(StringView id, StringView kind);
@@ -149,6 +163,9 @@ public:
 	void dispose();
 
 protected:
+#if XL_FRAME_ACCOUNT
+	ApplyAccount _applyAccount;
+#endif
 	String _page;
 	uint64_t _generation = 0;
 	size_t _root = NoElement;

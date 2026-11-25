@@ -373,6 +373,23 @@ shell to set an environment variable from, and the only way a number reaches its
 to ask for it itself. `board/nuttx-qemu/apps/hello/hello_main.c` does exactly that, with
 `setenv(…, 0)` so a shell can still override it where there is one.
 
+## Generated view application (`XL_FRAME_ACCOUNT=1`)
+
+`ui::generated::View::getApplyAccount()` returns the last synchronous `apply()` in
+nanoseconds: media/content setup, style resolution, explicit layout passes and geometry
+snapshots. These buckets are disjoint; `passes` counts convergence rounds and `stable`
+records whether the geometry settled before the four-round limit. The initial style
+resolve is included in `style`, before the convergence rounds.
+
+Snapshot the app thread's `getVisitAccount()` before and after an application to inspect
+CSS chain/custom-property/parameter work and label shaping. Those counters can nest;
+they are a breakdown for diagnosis, not additional time to add to the view buckets.
+The director resets them when acquiring a frame, so only take differences across a
+synchronous operation on that same thread. Log after the measured operation to keep
+its output waits outside the buckets. All times are wall times, including scheduling
+and IPC waits; none is thread CPU accounting. Build every module of the consumer with
+the same flag, since it changes the accounted classes' layout.
+
 ## The app account (`XL_APP_ACCOUNT=N`)
 
 The other half of the frame budget, and the answer to a `wait=` that turned out to be the largest

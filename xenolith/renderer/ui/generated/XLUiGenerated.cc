@@ -370,13 +370,28 @@ void View::apply(const Size2 &extent, float density) {
 	if (!_live || !_styles || !_resolver) {
 		return;
 	}
+#if XL_FRAME_ACCOUNT
+	_applyAccount = ApplyAccount{};
+	auto stamp = core::getAccountClock();
+	auto charge = [&](uint64_t &bucket) {
+		auto now = core::getAccountClock();
+		bucket += now - stamp;
+		stamp = now;
+	};
+#endif
 	document::MediaParameters media;
 	media.surfaceSize = extent;
 	media.density = density;
 	_styles->setMediaParameters(media);
 	getDocument()->setContentSize(extent);
 	_styles->invalidateStyles();
+#if XL_FRAME_ACCOUNT
+	charge(_applyAccount.setup);
+#endif
 	_resolver->apply();
+#if XL_FRAME_ACCOUNT
+	charge(_applyAccount.style);
+#endif
 	if (auto body = element(2)) {
 		body->setPosition(Vec2(0, extent.height));
 	}
@@ -398,9 +413,16 @@ void View::apply(const Size2 &extent, float density) {
 		return result;
 	};
 	auto previous = geometry();
+#if XL_FRAME_ACCOUNT
+	charge(_applyAccount.geometry);
+#endif
 	for (size_t pass = 0; pass < 4; ++pass) {
 		_styles->invalidateStyles();
 		_resolver->apply();
+#if XL_FRAME_ACCOUNT
+		charge(_applyAccount.style);
+		++_applyAccount.passes;
+#endif
 		for (auto &node : _elements) {
 			if (node) {
 				if (auto layout = node->getSystemByType<LayoutSystem>()) {
@@ -408,8 +430,16 @@ void View::apply(const Size2 &extent, float density) {
 				}
 			}
 		}
+#if XL_FRAME_ACCOUNT
+		charge(_applyAccount.layout);
+#endif
 		auto current = geometry();
-		if (current == previous) { break; }
+		const bool stable = current == previous;
+#if XL_FRAME_ACCOUNT
+		charge(_applyAccount.geometry);
+		_applyAccount.stable = stable;
+#endif
+		if (stable) { break; }
 		previous = sp::move(current);
 	}
 }
