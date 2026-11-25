@@ -272,6 +272,13 @@ What to expect:
 `ResolvedStyle::getCustomProperty(name)` reads a variable's raw text directly,
 for a widget or a test that wants the value rather than its effect.
 
+Generated source scopes inherit computed variable values from the declaring
+element. Their resolver caches immutable environments across descendants;
+levels without declarations share their parent's environment. Node/component,
+ancestry, stylesheet and media changes invalidate the cache. Returned styles
+own their final variable text, independently of cache or stylesheet lifetime.
+`StyleResolver::dropMatchCache()` clears both rule matches and environments.
+
 Widgets use that to carry what the subset has no property for. `ui::TextInput`
 reads three:
 

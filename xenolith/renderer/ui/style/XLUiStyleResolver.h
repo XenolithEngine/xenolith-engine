@@ -276,8 +276,7 @@ public:
 	Returns `valid == false` when no stylesheet scope is present. */
 	static ResolvedStyle resolveStyleForNode(NotNull<Node>);
 
-	/* Drop the per-node match cache of resolveStyleForNode. The cache self-validates against each
-	node's match stamp; this exists for tests measuring a cold resolve. */
+	// Clear matched rules and computed variable environments for cold-resolution tests.
 	static void dropMatchCache();
 
 	virtual ~StyleResolver() = default;

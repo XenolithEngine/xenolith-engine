@@ -30,6 +30,179 @@ using namespace stappler::xenolith;
 using namespace stappler::xenolith::ui;
 using namespace stappler::xenolith::ui::generated;
 
+static void checkVariableCache(const Callback<void(bool, StringView)> &check) {
+	auto makeNode = [](Node *parent, StringView name) {
+		auto node = Rc<Node>::create();
+		if (parent) { parent->addChild(node); }
+		SourceElement source;
+		source.identity.type = "div";
+		source.identity.name = name.str<Interface>();
+		source.parent = parent;
+		source.scope = parent ? parent->getComponent<SourceElement>()->scope : node.get();
+		node->setComponent<SourceElement>(sp::move(source));
+		if (parent) {
+			parent->setOrUpdateComponent<SourceElement>([&](NotNull<SourceElement> source) {
+				source->children.emplace_back(node);
+				return true;
+			});
+		}
+		return node;
+	};
+	auto root = makeNode(nullptr, "root");
+	auto branch = makeNode(root, "branch");
+	auto leaf = makeNode(branch, "leaf");
+	auto sibling = makeNode(branch, "sibling");
+	auto styles = root->addSystem(Rc<StyleSystem>::create());
+	styles->addStyle(
+			":root {--tone:red;--derived:var(--tone);--label:hello; color:var(--derived)}"
+			"#branch {--tone:blue} #leaf,#sibling {color:var(--derived)}");
+	StyleResolver::dropMatchCache();
+	auto before = getVisitAccount();
+	auto cold = StyleResolver::resolveStyleForNode(leaf);
+	auto after = getVisitAccount();
+	check(cold.color() == Color3B(255, 0, 0)
+			&& cold.getCustomProperty("--tone") == "blue",
+			"source cache keeps variables computed at their declaring element");
+	check(after.styleVariableLevels - before.styleVariableLevels == 2,
+			"only levels declaring variables compute an environment");
+	before = after;
+	auto warm = StyleResolver::resolveStyleForNode(leaf);
+	auto shared = StyleResolver::resolveStyleForNode(sibling);
+	after = getVisitAccount();
+	check(warm.color() == cold.color() && shared.color() == cold.color()
+			&& warm.getCustomPropertiesHash() == cold.getCustomPropertiesHash(),
+			"warm and sibling resolves retain cold values and digest");
+	check(after.styleVariableExpansions == before.styleVariableExpansions
+			&& after.styleVariableLevels == before.styleVariableLevels
+			&& after.styleVariableHits > before.styleVariableHits,
+			"unchanged ancestors and declaration-free siblings do not expand variables");
+	setStyleVariable(root, "--tone", "green");
+	auto changed = StyleResolver::resolveStyleForNode(leaf);
+	check(changed.color() == Color3B(0, 128, 0)
+			&& changed.getCustomPropertiesHash() != cold.getCustomPropertiesHash(),
+			"ancestor variable change invalidates descendant environments");
+	removeStyleVariable(root, "--tone");
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(255, 0, 0),
+			"removing a local override restores stylesheet variables");
+	branch->setOrUpdateComponent<SourceElement>([](NotNull<SourceElement> source) {
+		source->inlineStyle = "--derived:purple";
+		return true;
+	});
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(128, 0, 128),
+			"inline variable changes invalidate warm descendants");
+	branch->setOrUpdateComponent<SourceElement>([](NotNull<SourceElement> source) {
+		source->inlineStyle.clear();
+		return true;
+	});
+	styles->addStyle("#branch {--a:var(--b);--b:var(--a)}"
+			"#leaf {color:var(--a,orange);width:var(--absent,37px)}"
+			"@media (x-option: accent) { :root {--tone:purple} }");
+	auto fallback = StyleResolver::resolveStyleForNode(leaf);
+	check(fallback.color() == Color3B(255, 165, 0) && fallback.width().value == 37.0f,
+			"cached invalid cycles and missing variables preserve fallbacks");
+	styles->addStyle("#leaf {color:var(--derived)}");
+	styles->setMediaOption("accent", true);
+
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(128, 0, 128),
+			"media changes invalidate computed custom properties");
+	styles->setMediaOption("accent", false);
+	branch->setOrUpdateComponent<SourceElement>([](NotNull<SourceElement> source) {
+		source->identity.classes.emplace("active");
+		return true;
+	});
+	styles->addStyle(".active {--derived:yellow}");
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(255, 255, 0),
+			"identity changes select new variable declarations");
+	for (auto node : {branch, leaf, sibling}) {
+		node->setOrUpdateComponent<SourceElement>([&](NotNull<SourceElement> source) {
+			source->scope = branch;
+			return true;
+		});
+	}
+	auto nested = branch->addSystem(Rc<StyleSystem>::create());
+	nested->setStyleSheet(Rc<StyleSheet>::create(":root {--derived:blue} #leaf {color:var(--derived)}"));
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(0, 0, 255),
+			"nested source scope has a distinct variable context");
+	branch->removeSystem(nested);
+	for (auto node : {branch, leaf, sibling}) {
+		node->setOrUpdateComponent<SourceElement>([&](NotNull<SourceElement> source) {
+			source->scope = root;
+			return true;
+		});
+	}
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(255, 255, 0),
+			"removing a nested stylesheet restores outer declarations");
+	styles->addStyle("#branch:hover {--derived:blue}"
+			"#branch > div:last-child {--derived:orange}");
+	branch->setOrUpdateComponent<SourceElement>([](NotNull<SourceElement> source) {
+		source->state = [] { return toInt(InteractiveState::Hover); };
+		return true;
+	});
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(0, 0, 255),
+			"interactive state invalidates inherited declarations");
+	branch->setOrUpdateComponent<SourceElement>([](NotNull<SourceElement> source) {
+		source->state = nullptr;
+		source->children.pop_back();
+		return true;
+	});
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(255, 165, 0),
+			"logical sibling changes invalidate structural variable rules");
+	branch->setOrUpdateComponent<SourceElement>([&](NotNull<SourceElement> source) {
+		source->children.emplace_back(sibling);
+		return true;
+	});
+	auto alternate = makeNode(root, "alternate");
+	setStyleVariable(alternate, "--derived", "blue");
+	leaf->setOrUpdateComponent<SourceElement>([&](NotNull<SourceElement> source) {
+		source->parent = alternate;
+		return true;
+	});
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(0, 0, 255),
+			"logical reparenting invalidates inherited variables");
+	auto reparented = StyleResolver::resolveStyleForNode(leaf);
+	StyleResolver::dropMatchCache();
+	auto uncached = StyleResolver::resolveStyleForNode(leaf);
+	check(reparented.color() == uncached.color()
+			&& reparented.getCustomPropertiesHash() == uncached.getCustomPropertiesHash(),
+			"warm reparented style equals cold resolution");
+	styles->setStyleSheet(Rc<StyleSheet>::create(":root {--derived:purple}"
+			"#leaf {color:var(--derived)}"));
+	leaf->setOrUpdateComponent<SourceElement>([&](NotNull<SourceElement> source) {
+		source->parent = root;
+		return true;
+	});
+	check(StyleResolver::resolveStyleForNode(leaf).color() == Color3B(128, 0, 128),
+			"stylesheet replacement invalidates warm environments");
+	StyleResolver::dropMatchCache();
+	leaf->removeFromParent();
+	sibling->removeFromParent();
+	branch->removeFromParent();
+	alternate->removeFromParent();
+	root = nullptr;
+	check(cold.getCustomProperty("--label") == "hello"
+			&& cold.getCustomProperty("--derived") == "red",
+			"resolved variable text survives cache reset and stylesheet destruction");
+	for (size_t i = 0; i < 32; ++i) {
+		auto nextRoot = makeNode(nullptr, "root");
+		auto nextLeaf = makeNode(nextRoot, "leaf");
+		auto nextStyles = nextRoot->addSystem(Rc<StyleSystem>::create());
+		nextStyles->setStyleSheet(Rc<StyleSheet>::create(
+				":root {--tone:blue} #leaf {color:var(--tone)}"));
+		check(StyleResolver::resolveStyleForNode(nextLeaf).color() == Color3B(0, 0, 255),
+				"new trees cannot reuse disposed variable environments");
+	}
+	auto legacyRoot = Rc<Node>::create();
+	auto legacyLeaf = legacyRoot->addChild(Rc<Node>::create());
+	legacyLeaf->setName("leaf");
+	auto legacyStyles = legacyRoot->addSystem(Rc<StyleSystem>::create());
+	legacyStyles->setStyleSheet(Rc<StyleSheet>::create(
+			":root {--tone:red;--derived:var(--tone)}"
+			"#leaf {--tone:blue;color:var(--derived)}"));
+	check(StyleResolver::resolveStyleForNode(legacyLeaf).color() == Color3B(0, 0, 255),
+			"legacy scopes retain substitution against the final variable table");
+	StyleResolver::dropMatchCache();
+}
+
 int main(int argc, const char *argv[]) {
 	return perform_main(argc, argv, [&] {
 		int checks = 0, failures = 0;
@@ -38,6 +211,7 @@ int main(int argc, const char *argv[]) {
 			failures += !value;
 			sprt::cout << (value ? "[ OK ] " : "[FAIL] ") << name << '\n';
 		};
+		checkVariableCache(check);
 		BuildContext context;
 		xenolith::font::FontController::Builder fonts("Fixture");
 		context.fonts = &fonts;

@@ -24,6 +24,7 @@ LOCAL_OUTDIR := $(dir $(LOCAL_MAKEFILE))stappler-build
 LOCAL_ROOT := $(dir $(LOCAL_MAKEFILE))
 LOCAL_EXECUTABLE := uigen-controls-check
 LOCAL_MAIN := main.cpp
+LOCAL_CXXFLAGS := -DXL_FRAME_ACCOUNT=1
 LOCAL_MODULES_PATHS := stappler/stappler-modules.mk xenolith/xenolith-modules.mk
 LOCAL_MODULES := xenolith_renderer_ui
 LOCAL_UI_PROJECT ?= ../../../utils/xluigen/fixtures/controls/project.json
