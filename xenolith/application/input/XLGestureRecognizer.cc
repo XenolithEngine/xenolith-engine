@@ -580,6 +580,10 @@ InputEventState GestureSwipeRecognizer::removeEvent(const InputEvent &event, boo
 			_lastTime = Time::now();
 		} else {
 			if (_swipeBegin) {
+				// A stationary hold must not replay the velocity of an earlier move.
+				if ((Time::now() - _lastTime).toMicros() > 100'000) {
+					_gesture.velocity = Vec2::ZERO;
+				}
 				_gesture.event = successful ? GestureEvent::Ended : GestureEvent::Cancelled;
 				_gesture.input = &event;
 				_callback(_gesture);

@@ -30,6 +30,88 @@ using namespace stappler::xenolith;
 using namespace stappler::xenolith::ui;
 using namespace stappler::xenolith::ui::generated;
 
+class ScrollFixture : public ScrollSystem {
+public:
+	using ScrollSystem::handleSwipeGesture;
+	uint64_t flingTime() const { return _flingTime; }
+	void prepare() { _range = Size2(2000, 2000); setIndicatorMode(IndicatorMode::Never); }
+	void begin(const InputEvent &event) {
+		for (auto &recognizer : _recognizers) { recognizer->handleInputEvent(event, 1); }
+	}
+};
+
+class SwipeFixture : public GestureSwipeRecognizer {
+public:
+	void seedVelocity(uint64_t age) {
+		_swipeBegin = true;
+		_gesture.velocity = Vec2(0, 400);
+		_lastTime = Time::microseconds(Time::now().toMicros() - age);
+	}
+};
+
+static void checkScrollContinuity(const Callback<void(bool, StringView)> &check) {
+	auto node = Rc<Node>::create();
+	auto scroll = node->addSystem(Rc<ScrollFixture>::create(
+			document::Overflow::Auto, document::Overflow::Auto));
+	scroll->prepare();
+	InputEvent event;
+	event.data = InputEventData{77, InputEventName::Begin};
+	event.data.input.button = InputMouseButton::MouseLeft;
+	event.data.input.modifiers = InputModifier::Touch;
+	event.currentTime = 1'000'000;
+	GestureSwipe swipe;
+	swipe.input = &event;
+	swipe.event = GestureEvent::Ended;
+	swipe.velocity = Vec2(0, 400);
+	auto frame = [&](uint64_t clock, float dt) {
+		UpdateTime time;
+		time.global = clock;
+		time.dt = dt;
+		scroll->update(time);
+	};
+	scroll->setScrollPosition(Vec2(100, 100));
+	scroll->handleSwipeGesture(swipe);
+	auto releaseTime = scroll->flingTime();
+	frame(releaseTime - 10'000, .1f);
+	frame(releaseTime, .1f);
+	check(scroll->getScrollPosition() == Vec2(100, 100),
+			"release does not consume the time before it in the same frame");
+	frame(releaseTime + 100'000, .1f);
+	const auto oneStep = scroll->getScrollPosition();
+	scroll->setScrollPosition(Vec2(100, 100));
+	scroll->handleSwipeGesture(swipe);
+	releaseTime = scroll->flingTime();
+	for (uint64_t i = 1; i <= 10; ++i) { frame(releaseTime + i * 10'000, .01f); }
+	check(scroll->getScrollPosition().distance(oneStep) < .001f,
+			"fling distance is independent of frame subdivision");
+	const auto held = scroll->getScrollPosition();
+	scroll->begin(event);
+	frame(releaseTime + 200'000, .1f);
+	check(scroll->getScrollPosition() == held,
+			"contact stops coasting before the swipe threshold without moving the offset");
+	scroll->handleSwipeGesture(swipe);
+	scroll->setScrollPosition(Vec2(120, 120));
+	frame(releaseTime + 300'000, .1f);
+	check(scroll->getScrollPosition() == Vec2(120, 120),
+			"explicit reveal cancels coasting at its current destination");
+	Vec2 released;
+	auto recognizer = Rc<SwipeFixture>::create([&](const GestureSwipe &s) {
+		if (s.event == GestureEvent::Ended) { released = s.velocity; }
+		return true;
+	}, InputSwipeInfo());
+	recognizer->handleInputEvent(event, 1);
+	recognizer->seedVelocity(300'000);
+	event.data.event = InputEventName::End;
+	recognizer->handleInputEvent(event, 1);
+	check(released == Vec2::ZERO, "stationary hold discards stale release velocity");
+	event.data.event = InputEventName::Begin;
+	recognizer->handleInputEvent(event, 1);
+	recognizer->seedVelocity(0);
+	event.data.event = InputEventName::End;
+	recognizer->handleInputEvent(event, 1);
+	check(released.y == 400, "fresh movement keeps touch inertia");
+}
+
 static void checkVariableCache(const Callback<void(bool, StringView)> &check) {
 	auto makeNode = [](Node *parent, StringView name) {
 		auto node = Rc<Node>::create();
@@ -212,6 +294,7 @@ int main(int argc, const char *argv[]) {
 			sprt::cout << (value ? "[ OK ] " : "[FAIL] ") << name << '\n';
 		};
 		checkVariableCache(check);
+		checkScrollContinuity(check);
 		BuildContext context;
 		xenolith::font::FontController::Builder fonts("Fixture");
 		context.fonts = &fonts;

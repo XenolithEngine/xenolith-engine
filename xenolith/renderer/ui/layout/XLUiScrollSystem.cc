@@ -48,6 +48,23 @@ static constexpr float ScrollSystem_indicatorInset = 2.0f;
 static constexpr float ScrollSystem_flingDecay = 0.002f;
 static constexpr float ScrollSystem_flingCutoff = 8.0f;
 
+class ScrollSystem_SwipeRecognizer : public GestureSwipeRecognizer {
+public:
+	bool init(InputCallback &&callback, Function<void()> &&begin) {
+		_begin = sp::move(begin);
+		return GestureSwipeRecognizer::init(sp::move(callback),
+				InputSwipeInfo{makeButtonMask(InputMouseButton::Touch), TapDistanceAllowed, true});
+	}
+
+protected:
+	InputEventState addEvent(const InputEvent &event, float density) override {
+		auto result = GestureSwipeRecognizer::addEvent(event, density);
+		if (result != InputEventState::Declined) { _begin(); }
+		return result;
+	}
+	Function<void()> _begin;
+};
+
 // `auto` indicators hold for this long after the last movement, then fade over this long.
 static constexpr float ScrollSystem_indicatorHold = 0.9f;
 static constexpr float ScrollSystem_indicatorFade = 0.25f;
@@ -110,8 +127,11 @@ bool ScrollSystem::init(document::Overflow x, document::Overflow y) {
 	setSystemFlags(getSystemFlags() | SystemFlags::HandleLayoutChildren);
 
 	addScrollRecognizer([this](const GestureScroll &s) { return handleScrollGesture(s); });
-	addSwipeRecognizer([this](const GestureSwipe &s) { return handleSwipeGesture(s); },
-			InputSwipeInfo{makeButtonMask(InputMouseButton::Touch), TapDistanceAllowed, true});
+	addRecognizer(Rc<ScrollSystem_SwipeRecognizer>::create(
+			[this](const GestureSwipe &s) { return handleSwipeGesture(s); }, [this] {
+		_velocity = Vec2::ZERO;
+		_owner->stopAllActionsByTag(WheelActionTag);
+	}));
 	return true;
 }
 
@@ -226,7 +246,7 @@ void ScrollSystem::commitOffset() {
 }
 
 void ScrollSystem::setScrollPosition(Vec2 value) {
-	// An explicit destination overrules a wheel still easing toward its own.
+	_velocity = Vec2::ZERO;
 	_owner->stopAllActionsByTag(WheelActionTag);
 	applyScrollPosition(value);
 }
@@ -397,6 +417,7 @@ bool ScrollSystem::handleSwipeGesture(const GestureSwipe &s) {
 		if (fromTouch) {
 			_velocity = Vec2(canX ? -s.velocity.x / _worldScale.x : 0.0f,
 					canY ? s.velocity.y / _worldScale.y : 0.0f);
+			_flingTime = sp::platform::clock(ClockType::Monotonic);
 		}
 		break;
 	case GestureEvent::Cancelled: _velocity = Vec2::ZERO; break;
@@ -413,11 +434,16 @@ void ScrollSystem::update(const UpdateTime &time) {
 	}
 
 	if (_velocity != Vec2::ZERO) {
+		// Only time after release belongs to the fling, including its first frame.
+		const float elapsed = time.global > _flingTime
+				? sprt::min(dt, float(time.global - _flingTime) / 1'000'000.0f) : 0.0f;
+		_flingTime = sprt::max(_flingTime, time.global);
 		const auto before = getScrollPosition();
-		scrollBy(_velocity * dt);
-		// Exponential decay, framerate-independent. Reaching a bound stops the fling.
-		_velocity *= ::pow(ScrollSystem_flingDecay, dt);
-		if (_velocity.length() < ScrollSystem_flingCutoff || getScrollPosition() == before) {
+		const float decay = ::pow(ScrollSystem_flingDecay, elapsed);
+		scrollBy(_velocity * ((decay - 1.0f) / ::log(ScrollSystem_flingDecay)));
+		_velocity *= decay;
+		if (_velocity.length() < ScrollSystem_flingCutoff
+				|| (elapsed > 0.0f && getScrollPosition() == before)) {
 			_velocity = Vec2::ZERO;
 		}
 	}

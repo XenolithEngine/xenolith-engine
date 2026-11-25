@@ -120,6 +120,11 @@ struct SP_PUBLIC VisitAccount {
 	uint32_t styleVariableHits = 0;
 	uint32_t styleVariableLevels = 0;
 	uint32_t styleVariableExpansions = 0;
+	uint64_t styleVariableCopyNs = 0;
+	uint64_t stylePendingNs = 0;
+	uint32_t stylePendingDeclarations = 0;
+	uint64_t styleVariableHashNs = 0;
+	uint64_t styleApplyNs = 0;
 
 	// `ScrollController::onScrollPosition` passes that did work, their convergence rounds, items
 	// walked (twice per pass), nodes built and removed, and time

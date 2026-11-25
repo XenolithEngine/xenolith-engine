@@ -181,11 +181,17 @@ uint64_t ResolvedStyle::getCustomPropertiesHash() const {
 void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 		const document::StyleContainer::MatchedRule &rule, bool inherit,
 		const VariableTable *variables, bool sourceMode) {
+#if XL_FRAME_ACCOUNT
+	const auto pendingStart = core::getAccountClock();
+#endif
 	for (auto &p : rule.style->pending) {
 		if (p.mediaQuery != document::MediaQueryIdNone && !rule.media.at(p.mediaQuery.get())) {
 			continue;
 		}
 
+#if XL_FRAME_ACCOUNT
+		++getVisitAccount().stylePendingDeclarations;
+#endif
 		auto name = rule.strings.at(p.nameText);
 		mem_pool::String expanded;
 		if (!document::expandCssVariables(rule.strings.at(p.rawValue), [&](StringView var) {
@@ -214,6 +220,9 @@ void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 			return internSubstitutedString(str);
 		});
 	}
+#if XL_FRAME_ACCOUNT
+	getVisitAccount().stylePendingNs += core::getAccountClock() - pendingStart;
+#endif
 }
 
 // Chain stamps validate matches and computed variables; inline parsing also depends on its sheet.
@@ -473,10 +482,16 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 				levelVariables[i] = table;
 			}
 			if (sourceMode) {
+#if XL_FRAME_ACCOUNT
+				const auto copyStart = core::getAccountClock();
+#endif
 				for (auto &value : inherited->vars) {
 					ret._variables->vars.emplace(StringView(value.first).pdup(ret._pool),
 							StringView(value.second).pdup(ret._pool));
 				}
+#if XL_FRAME_ACCOUNT
+				account.styleVariableCopyNs += core::getAccountClock() - copyStart;
+#endif
 			}
 		}
 
@@ -1531,7 +1546,14 @@ void StyleResolver::resolveForNode(Node *node) {
 	_structuralSelectors = _structuralSelectors || style.hasStructuralSelectors();
 
 	// a changed custom property set makes every descendant stale without an event; re-arm them
-	if (auto hash = style.getCustomPropertiesHash()) {
+#if XL_FRAME_ACCOUNT
+	const auto hashStart = core::getAccountClock();
+#endif
+	const auto hash = style.getCustomPropertiesHash();
+#if XL_FRAME_ACCOUNT
+	account.styleVariableHashNs += core::getAccountClock() - hashStart;
+#endif
+	if (hash) {
 		auto vit = _nodeCustomProperties.find(node);
 		if (vit == _nodeCustomProperties.end()) {
 			_nodeCustomProperties.emplace(node, hash);
@@ -1558,12 +1580,21 @@ void StyleResolver::resolveForNode(Node *node) {
 		node->setEventFlags(node->getEventFlags() | NodeEventFlags::HandleParentContentSize);
 	}
 
+#if XL_FRAME_ACCOUNT
+	const auto applyStart = core::getAccountClock();
+#endif
 	if (_callback && _callback(node, style)) {
+#if XL_FRAME_ACCOUNT
+		account.styleApplyNs += core::getAccountClock() - applyStart;
+#endif
 		it->second = makeStyleFreshness(node);
 		return;
 	}
 
 	applyDefault(node, style);
+#if XL_FRAME_ACCOUNT
+	account.styleApplyNs += core::getAccountClock() - applyStart;
+#endif
 
 	// re-find: applyDefault may have resolved other nodes and rehashed the map
 	if (auto fit = _nodesUpdated.find(node); fit != _nodesUpdated.end()) {

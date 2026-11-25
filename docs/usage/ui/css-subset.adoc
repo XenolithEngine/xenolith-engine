@@ -864,6 +864,12 @@ What you must know, because none of it matches the web exactly:
 
 ### Scrollbars
 
+Touch contact stops a CSS container's coasting immediately without capturing a
+child's tap. Release continues from the current offset with exponential decay;
+a stationary hold of 100 ms discards the preceding movement's velocity. The first
+inertial frame counts only time after release, and explicit `setScrollPosition`
+cancels coasting. `tests/uigen/controls` checks these continuity rules.
+
 The indicator is a real child node, not a pseudo-element (there are none), so
 ordinary rules style it — no new properties:
 
