@@ -260,6 +260,14 @@ void Director::acquireFrame(uint64_t windowId, NotNull<core::FrameRequestProxy> 
 	}
 
 	auto t = sp::platform::clock(ClockType::Monotonic);
+	uint64_t traceAcquire = 0;
+	if (!_inputTraces.empty()) {
+		traceAcquire = sp::platform::nanoclock(ClockType::Monotonic);
+		core::InputTraceBatch::expire(_inputTraces, traceAcquire);
+		if (_inputTraces.empty()) {
+			traceAcquire = 0;
+		}
+	}
 
 #if XL_FRAME_ACCOUNT
 	// Reset here, not in the visit: tasks started by the update belong to this frame too.
@@ -286,7 +294,8 @@ void Director::acquireFrame(uint64_t windowId, NotNull<core::FrameRequestProxy> 
 	// The window can be destroyed before that: a preserved Director keeps its scene but loses the
 	// server, and the frame belongs to the server it was acquired for.
 	_application->performOnAppThread(
-			[this, server = _server, req = Rc<core::FrameRequestProxy>(req.get()), buildSerial] {
+			[this, server = _server, req = Rc<core::FrameRequestProxy>(req.get()), buildSerial,
+					traceAcquire] {
 		if (!_scene || !req || !_server || _server != server) {
 			// Nothing was drawn: a change made meanwhile still wants its frame.
 			if (_frameBuildSerial == buildSerial) {
@@ -310,6 +319,18 @@ void Director::acquireFrame(uint64_t windowId, NotNull<core::FrameRequestProxy> 
 		auto pool = Rc<sprt::PoolRef>::alloc(_allocator);
 
 		pool->perform([&, this] {
+			const auto traceVisit =
+					_inputTraces.empty() ? 0 : sp::platform::nanoclock(ClockType::Monotonic);
+			if (!_inputTraces.empty()) {
+				auto trace = Rc<core::InputTraceBatch>::alloc();
+				trace->samples = _inputTraces;
+				trace->overflow = _inputTraceOverflow;
+				for (auto &sample : trace->samples) {
+					sample.acquired = traceAcquire;
+					sample.visitBegin = traceVisit;
+				}
+				req->setInputTrace(sp::move(trace));
+			}
 			_scene->renderRequest(req, pool);
 
 			// apply new frame
@@ -345,7 +366,8 @@ void Director::acquireFrame(uint64_t windowId, NotNull<core::FrameRequestProxy> 
 
 		Director_reportAccount(_pendingAppTime, visitTime, _lastDeferredSpawned, _drawStat);
 #endif
-	}, this, true);
+	},
+			this, true);
 
 	auto appTime = sp::platform::clock(ClockType::Monotonic) - t;
 	_avgFrameTime.addValue(appTime);
@@ -385,7 +407,29 @@ void Director::handleInputEvents(uint64_t, Vector<core::InputEventData> &&events
 		if (event.isPointEvent()) {
 			event.point.density = _constraints.density;
 		}
+		if (!event.trace.origin && event.isPointEvent()) {
+			auto old = sprt::find_if(_inputTraces.begin(), _inputTraces.end(),
+					[&](const auto &v) { return v.id == event.id; });
+			if (old != _inputTraces.end()) {
+				_inputTraces.erase(old);
+			}
+		}
+		if (event.event == core::InputEventName::WindowState
+				&& !hasFlag(event.window.state, core::WindowState::Focused)) {
+			_inputTraces.clear();
+		}
+		const auto traced = event.trace.origin != 0;
+		const auto dispatched = traced ? sp::platform::nanoclock(ClockType::Monotonic) : 0;
 		_inputDispatcher->handleInputEvent(event);
+		if (traced) {
+			core::InputTraceSample sample;
+			sample.source = event.trace;
+			sample.id = event.id;
+			sample.event = toInt(event.event);
+			sample.dispatched = dispatched;
+			sample.handled = sp::platform::nanoclock(ClockType::Monotonic);
+			core::InputTraceBatch::retainContact(_inputTraces, sample, _inputTraceOverflow);
+		}
 	}
 }
 

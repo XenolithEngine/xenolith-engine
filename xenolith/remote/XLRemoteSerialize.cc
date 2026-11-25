@@ -2248,12 +2248,80 @@ static bool readBatchHeader(BytesViewNetwork &in, uint64_t &outWindowId, uint16_
 
 } // namespace
 
+Value serializeInputTrace(const core::InputTraceBatch &trace) {
+	Value result;
+	result.addInteger(1);
+	result.addInteger(trace.overflow);
+	result.addInteger(int64_t(trace.sent));
+	auto &samples = result.addValue(Value(Value::Type::ARRAY));
+	for (auto &sample : trace.samples) {
+		auto &row = samples.emplace();
+		for (auto value : {sample.source.origin, sample.source.native, sample.source.host,
+				 sample.source.routed, sample.source.forwarded, uint64_t(sample.id),
+				 uint64_t(sample.event), sample.dispatched, sample.handled, sample.acquired,
+				 sample.visitBegin, sample.commandsReady, sample.source.until}) {
+			row.addInteger(int64_t(value));
+		}
+	}
+	return result;
+}
+
+Rc<core::InputTraceBatch> deserializeInputTrace(const Value &value) {
+	if (!value.isArray() || value.size() != 4 || !value.getValue(0).isInteger()
+			|| value.getInteger(0) != 1 || !value.getValue(1).isInteger() || value.getInteger(1) < 0
+			|| uint64_t(value.getInteger(1)) > maxOf<uint32_t>() || !value.getValue(2).isInteger()
+			|| value.getInteger(2) < 0 || !value.getValue(3).isArray()
+			|| value.getValue(3).size() > core::InputTraceBatch::MaxSamples) {
+		return nullptr;
+	}
+	auto result = Rc<core::InputTraceBatch>::alloc();
+	result->overflow = uint32_t(value.getInteger(1));
+	result->sent = uint64_t(value.getInteger(2));
+	for (auto &row : value.getValue(3).asArray()) {
+		if (!row.isArray() || (row.size() != 12 && row.size() != 13)) {
+			return nullptr;
+		}
+		for (auto &v : row.asArray()) {
+			if (!v.isInteger() || v.getInteger() < 0) {
+				return nullptr;
+			}
+		}
+		if (!row.getInteger(0) || uint64_t(row.getInteger(5)) > maxOf<uint32_t>()
+				|| uint64_t(row.getInteger(6)) > maxOf<uint32_t>()) {
+			return nullptr;
+		}
+		core::InputTraceSample sample;
+		sample.source = {uint64_t(row.getInteger(0)), uint64_t(row.getInteger(1)),
+			uint64_t(row.getInteger(2)), uint64_t(row.getInteger(3)), uint64_t(row.getInteger(4))};
+		if (row.size() == 13) {
+			sample.source.until = uint64_t(row.getInteger(12));
+		}
+		if (sample.source.until
+				&& (sample.source.until < sample.source.native
+						|| sample.source.until - sample.source.native > 120'000'000'000)) {
+			return nullptr;
+		}
+		sample.id = uint32_t(row.getInteger(5));
+		sample.event = uint32_t(row.getInteger(6));
+		sample.dispatched = uint64_t(row.getInteger(7));
+		sample.handled = uint64_t(row.getInteger(8));
+		sample.acquired = uint64_t(row.getInteger(9));
+		sample.visitBegin = uint64_t(row.getInteger(10));
+		sample.commandsReady = uint64_t(row.getInteger(11));
+		result->samples.emplace_back(sample);
+	}
+	return result;
+}
+
 void serializeInputEvents(Bytes &out, uint64_t windowId, SpanView<core::InputEventData> events) {
+	const bool traced = sprt::any_of(events.begin(), events.end(),
+			[](const auto &e) { return e.trace.origin != 0; });
+	const auto recordSize = kInputEventRecordSize + (traced ? 48 : 0);
 	out.clear();
-	out.reserve(kBatchHeaderSize + events.size() * kInputEventRecordSize);
+	out.reserve(kBatchHeaderSize + events.size() * recordSize);
 
 	WireWriter w(out);
-	writeBatchHeader(w, windowId, kInputEventRecordSize, uint32_t(events.size()));
+	writeBatchHeader(w, windowId, uint16_t(recordSize), uint32_t(events.size()));
 
 	for (auto &e : events) {
 		w.writeU32(e.id);
@@ -2285,6 +2353,12 @@ void serializeInputEvents(Bytes &out, uint64_t windowId, SpanView<core::InputEve
 			w.writeU64(uint64_t(toInt(e.window.changes)));
 			break;
 		case sprt::window::InputEventDataType::None: w.writeZero(16); break;
+		}
+		if (traced) {
+			for (auto value : {e.trace.origin, e.trace.native, e.trace.host, e.trace.routed,
+					 e.trace.forwarded, e.trace.until}) {
+				w.writeU64(value);
+			}
 		}
 	}
 }
@@ -2331,6 +2405,18 @@ bool deserializeInputEvents(BytesView payload, uint64_t &outWindowId,
 		case sprt::window::InputEventDataType::None:
 			// An unknown event is kept: the dispatcher ignores an out-of-range name.
 			break;
+		}
+		if (recordSize >= kInputEventRecordSize + 40) {
+			r = BytesViewNetwork(record.data() + kInputEventRecordSize,
+					recordSize - kInputEventRecordSize);
+			e.trace.origin = r.readUnsigned64();
+			e.trace.native = r.readUnsigned64();
+			e.trace.host = r.readUnsigned64();
+			e.trace.routed = r.readUnsigned64();
+			e.trace.forwarded = r.readUnsigned64();
+			if (recordSize >= kInputEventRecordSize + 48) {
+				e.trace.until = r.readUnsigned64();
+			}
 		}
 		out.emplace_back(e);
 	}

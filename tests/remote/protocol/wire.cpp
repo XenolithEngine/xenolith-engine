@@ -60,6 +60,82 @@ static String toHex(BytesView b) { return base16::encode<Interface>(b); }
 void performWireTests() {
 	sprt::cout << "--- remote wire format ---\n";
 	{
+		core::InputEventData source;
+		source.id = 77;
+		source.event = core::InputEventName::Begin;
+		source.trace = {101, 102, 103, 104, 105};
+		Bytes encoded;
+		serializeInputEvents(encoded, 9, makeSpanView(&source, 1));
+		Vector<core::InputEventData> decoded;
+		uint64_t window = 0;
+		check(encoded.size() == 16 + 88 && deserializeInputEvents(encoded, window, decoded)
+						&& decoded.size() == 1 && decoded.front().trace.origin == 101
+						&& decoded.front().trace.forwarded == 105 && decoded.front().id == 77,
+				"input trace: extended record round trips without changing the legacy prefix");
+		encoded.pop_back();
+		decoded.clear();
+		check(!deserializeInputEvents(encoded, window, decoded),
+				"input trace: truncated extension refused");
+		core::InputTraceBatch batch;
+		Vector<core::InputTraceSample> retained;
+		uint32_t evicted = 0;
+		for (uint32_t id = 0; id <= core::InputTraceBatch::MaxSamples; ++id) {
+			core::InputTraceSample v;
+			v.id = id;
+			v.source.origin = id + 1;
+			v.source.native = 10;
+			v.source.until = 100;
+			core::InputTraceBatch::retainContact(retained, v, evicted);
+		}
+		check(retained.size() == core::InputTraceBatch::MaxSamples && evicted == 1
+						&& sprt::any_of(retained.begin(), retained.end(),
+								[](const auto &v) {
+			return v.id == core::InputTraceBatch::MaxSamples;
+		}),
+				"input trace: new contact IDs replace oldest provenance at the bound");
+		core::InputTraceBatch::expire(retained, 500'000'101);
+		check(retained.empty(), "input trace: capture deadline stops metadata on idle frames");
+
+		core::InputTraceSample sample;
+		sample.source = source.trace;
+		sample.id = source.id;
+		sample.event = toInt(source.event);
+		sample.dispatched = 106;
+		sample.handled = 107;
+		sample.acquired = 108;
+		sample.visitBegin = 109;
+		sample.commandsReady = 110;
+		batch.sent = 111;
+		batch.samples.emplace_back(sample);
+		auto value = serializeInputTrace(batch);
+		auto result = deserializeInputTrace(value);
+		check(result && result->samples.size() == 1 && result->samples.front().source.origin == 101
+						&& result->samples.front().commandsReady == 110 && result->sent == 111,
+				"input trace: frame provenance preserves source and visit marks");
+		for (size_t field = 0; field < 13; ++field) {
+			auto bad = value;
+			bad.getValue(3).getValue(0).getValue(field) = Value("bad");
+			check(!deserializeInputTrace(bad),
+					"input trace: every timestamp and identifier is typed");
+		}
+		auto bad = value;
+		bad.getValue(3).getValue(0).getValue(0) = Value(int64_t(-1));
+		check(!deserializeInputTrace(bad), "input trace: negative origin refused");
+		bad = value;
+		bad.getValue(3).getValue(0).getValue(5) = Value(int64_t(1ull << 32));
+		check(!deserializeInputTrace(bad), "input trace: overflowing contact identifier refused");
+		bad = value;
+		for (size_t n = 0; n < core::InputTraceBatch::MaxSamples; ++n) {
+			bad.getValue(3).addValue(value.getValue(3).getValue(0));
+		}
+		check(!deserializeInputTrace(bad),
+				"input trace: per-frame sample limit refused before allocation");
+		bad = value;
+		bad.getValue(0) = Value(int64_t(2));
+		check(!deserializeInputTrace(bad), "input trace: unknown metadata version refused");
+	}
+
+	{
 		const uint8_t bytes[] = {0xd9, 0xd9, 0xf7, 0xa1, 0x3b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff,
 			0xff, 0xff, 0x00};
 		const auto v = readMessagePayload<Interface>(BytesView(bytes, sizeof(bytes)));

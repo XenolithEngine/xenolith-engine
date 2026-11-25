@@ -1074,7 +1074,7 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 				Vector<StringView> keys;
 				for (auto &k : val.getValue(1).asArray()) { keys.emplace_back(k.getString()); }
 				client->handleFrameInput(uint64_t(val.getInteger(0)), keys, val.getBytes(2),
-						val.getValue(3), payload.size());
+						val.getValue(3), payload.size(), val.getValue(4));
 			}
 			return true;
 		};

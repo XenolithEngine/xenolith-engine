@@ -410,7 +410,7 @@ void RemoteRenderClient::submitServerOwnedInputs(uint64_t frameId, uint64_t wind
 }
 
 void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView> attachmentKeys,
-		BytesView bytes, const Value &frameData, size_t messageSize) {
+		BytesView bytes, const Value &frameData, size_t messageSize, const Value &inputTrace) {
 	++_frameInputStats.messages;
 	_frameInputStats.bytes += messageSize;
 	_frameInputStats.lastBytes = messageSize;
@@ -438,6 +438,15 @@ void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView>
 	auto req = Rc<core::FrameRequest>(it->second.proxy->getRequest());
 	if (!req) {
 		return;
+	}
+	if (!inputTrace.isNull() && !req->getInputTrace()) {
+		auto trace = remote::deserializeInputTrace(inputTrace);
+		if (trace) {
+			trace->committed = sp::platform::nanoclock(ClockType::Monotonic);
+			req->setInputTrace(sp::move(trace));
+		} else {
+			++_frameInputStats.invalidInputTrace;
+		}
 	}
 	auto &queue = req->getQueue();
 	if (!queue) {
@@ -701,6 +710,11 @@ void RemoteRenderClient::handleInputEvents(uint64_t windowId,
 		return;
 	}
 
+	for (auto &event : events) {
+		if (event.trace.origin) {
+			event.trace.forwarded = sp::platform::nanoclock(ClockType::Monotonic);
+		}
+	}
 	Bytes blob;
 	remote::serializeInputEvents(blob, windowId, events);
 

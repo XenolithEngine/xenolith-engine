@@ -68,6 +68,9 @@ public:
 
 	// A batch from the host window.
 	void handleHostEvents(SpanView<core::InputEventData>);
+	void setTraceRouteCallback(Function<void(const core::InputEventData &, uint32_t)> &&fn) {
+		_traceRoute = sp::move(fn);
+	}
 
 	// The host's state as the router starts to follow it.
 	void setHostState(core::WindowState);
@@ -123,6 +126,7 @@ protected:
 
 	// Keys pressed while a plane was focused: they are cancelled there when the focus moves.
 	Rc<DisplayPlane> _keyPlane;
+	Function<void(const core::InputEventData &, uint32_t)> _traceRoute;
 	Vector<core::InputEventData> _pressedKeys;
 
 	Vector<Batch> _batches;

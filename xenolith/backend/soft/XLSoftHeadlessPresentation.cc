@@ -186,6 +186,10 @@ Status HeadlessSwapchain::present(core::DeviceQueue *, core::ImageStorage *image
 						[slots = _slots, index] { slots->unpin(index); });
 				if (frame) {
 					frame->setContentClock(info.contentClock);
+					frame->setInputTrace(info.inputTrace);
+					if (info.inputTrace) {
+						frame->setTracePublished(sp::platform::nanoclock(ClockType::Monotonic));
+					}
 					frame->setRemote(info.remote);
 				}
 				if (frame && _damageKnown) {

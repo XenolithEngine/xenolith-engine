@@ -45,6 +45,12 @@ void LocalFrameRequestProxy::selectQueue(NotNull<core::Queue> q) { _request->set
 void LocalFrameRequestProxy::setSceneRef(Rc<Ref> &&ref) { _request->setSceneRef(sp::move(ref)); }
 
 bool LocalFrameRequestProxy::addInput(const AttachmentData *a, Rc<AttachmentInputData> &&data) {
+	if (auto trace = _request->getInputTrace()) {
+		trace->markSubmitted();
+		if (!trace->committed) {
+			trace->sent = trace->committed = sp::platform::nanoclock(ClockType::Monotonic);
+		}
+	}
 	return _request->addInput(a, sp::move(data));
 }
 
@@ -52,7 +58,7 @@ bool LocalFrameRequestProxy::addInput(SpanView<const AttachmentData *> atts,
 		Rc<AttachmentInputData> &&data) {
 	// Forward the same input object to each attachment (dedup is free locally).
 	bool ret = true;
-	for (auto a : atts) { ret = _request->addInput(a, Rc<AttachmentInputData>(data)) && ret; }
+	for (auto a : atts) { ret = addInput(a, Rc<AttachmentInputData>(data)) && ret; }
 	return ret;
 }
 
@@ -73,6 +79,10 @@ const FrameConstraints &LocalFrameRequestProxy::getFrameConstraints() const {
 	return _request->getFrameConstraints();
 }
 
+void LocalFrameRequestProxy::setInputTrace(Rc<InputTraceBatch> trace) {
+	_request->setInputTrace(sp::move(trace));
+}
+
 void LocalFrameRequestProxy::commit() {
 	// Local mode: nothing to do -- the client wrote straight into the server's FrameRequest.
 }
@@ -80,7 +90,8 @@ void LocalFrameRequestProxy::commit() {
 // --- RemoteFrameRequestProxy ---
 
 bool RemoteFrameRequestProxy::init(const FrameConstraints &c, uint64_t frameId,
-		Function<void(SpanView<const AttachmentData *>, BytesView, Value &&)> &&sendInput,
+		Function<void(SpanView<const AttachmentData *>, BytesView, Value &&,
+				const Rc<InputTraceBatch> &)> &&sendInput,
 		Function<void()> &&sendCommit, Rc<FrameDataMirror> &&frameData) {
 	_constraints = c;
 	_frameId = frameId;
@@ -113,6 +124,9 @@ bool RemoteFrameRequestProxy::addInput(SpanView<const AttachmentData *> atts,
 	if (atts.empty() || !data || !_sendInput) {
 		return false;
 	}
+	if (_inputTrace) {
+		_inputTrace->markSubmitted();
+	}
 	Bytes bytes;
 	if (_frameData) {
 		_frameData->beginSerialization();
@@ -122,7 +136,10 @@ bool RemoteFrameRequestProxy::addInput(SpanView<const AttachmentData *> atts,
 	}, _frameData.get())) {
 		return false;
 	}
-	_sendInput(atts, bytes, _frameData ? _frameData->takeOps() : Value());
+	if (_inputTrace && !_inputTrace->sent) {
+		_inputTrace->sent = sp::platform::nanoclock(ClockType::Monotonic);
+	}
+	_sendInput(atts, bytes, _frameData ? _frameData->takeOps() : Value(), _inputTrace);
 	return true;
 }
 
@@ -140,6 +157,10 @@ void RemoteFrameRequestProxy::addImageSpecialization(const ImageAttachment *, Im
 
 const FrameConstraints &RemoteFrameRequestProxy::getFrameConstraints() const {
 	return _constraints;
+}
+
+void RemoteFrameRequestProxy::setInputTrace(Rc<InputTraceBatch> trace) {
+	_inputTrace = sp::move(trace);
 }
 
 void RemoteFrameRequestProxy::commit() {

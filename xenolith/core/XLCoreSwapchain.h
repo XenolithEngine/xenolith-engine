@@ -24,6 +24,7 @@
 #ifndef XENOLITH_CORE_XLCORESWAPCHAIN_H_
 #define XENOLITH_CORE_XLCORESWAPCHAIN_H_
 
+#include "XLCoreInputTrace.h"
 #include "XLCoreInstance.h"
 #include "XLCoreImageStorage.h"
 #include "XLCoreFrameDamage.h"
@@ -58,6 +59,7 @@ struct SP_PUBLIC PresentInfo {
 	// The frame is the presented one again; `damage` then holds the smallest legal region.
 	bool unchanged = false;
 	bool remote = false;
+	Rc<InputTraceBatch> inputTrace;
 };
 
 // Turns "current frame vs a stored snapshot of what was drawn" into a list of damaged rectangles.

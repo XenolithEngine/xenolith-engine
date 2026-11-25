@@ -23,6 +23,7 @@
 #ifndef XENOLITH_CORE_XLCOREPLANESOURCE_H_
 #define XENOLITH_CORE_XLCOREPLANESOURCE_H_
 
+#include "XLCoreInputTrace.h"
 #include "XLCoreObject.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::core {
@@ -135,7 +136,11 @@ public:
 	// FrameRequest::getContentClock of the frame drawn, 0 - unknown
 	void setContentClock(uint64_t val) { _contentClock = val; }
 	uint64_t getContentClock() const { return _contentClock; }
+	void setInputTrace(Rc<InputTraceBatch> trace) { _inputTrace = sp::move(trace); }
+	const Rc<InputTraceBatch> &getInputTrace() const { return _inputTrace; }
 
+	void setTracePublished(uint64_t value) { _tracePublished = value; }
+	uint64_t getTracePublished() const { return _tracePublished; }
 	void setRemote(bool value) { _remote = value; }
 	bool isRemote() const { return _remote; }
 
@@ -165,6 +170,8 @@ protected:
 
 	uint64_t _serial = 0;
 	uint64_t _contentClock = 0;
+	Rc<InputTraceBatch> _inputTrace;
+	uint64_t _tracePublished = 0;
 	Vector<URect> _damage;
 	bool _damageFull = true;
 	bool _remote = false;

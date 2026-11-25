@@ -373,7 +373,15 @@ void *TauWindow::inputThread(void *arg) {
 void TauWindow::startInput() {
 	_console = !(::getenv("XL_UART_KEYS") && strcmp(::getenv("XL_UART_KEYS"), "0") == 0);
 	_usb = !(::getenv("XL_USB_INPUT") && strcmp(::getenv("XL_USB_INPUT"), "0") == 0);
-	_latency = ::getenv("XL_INPUT_LATENCY") && strcmp(::getenv("XL_INPUT_LATENCY"), "1") == 0;
+	_inputTrace = ::getenv("XL_INPUT_TRACE") && strcmp(::getenv("XL_INPUT_TRACE"), "1") == 0;
+	if (const char *duration = ::getenv("XL_INPUT_TRACE_MS")) {
+		const auto value = strtoull(duration, nullptr, 10);
+		if (value && value <= 120'000) {
+			_inputTraceDuration = value * 1'000'000;
+		}
+	}
+	_latency = !_inputTrace && ::getenv("XL_INPUT_LATENCY")
+			&& strcmp(::getenv("XL_INPUT_LATENCY"), "1") == 0;
 	if (_latency) {
 		s_latencyWindow = this;
 	}
@@ -405,35 +413,33 @@ void TauWindow::stopInput() {
 	_thread = nullptr;
 }
 
-// The console stream of stdin has no O_NONBLOCK and no termios on Tau: poll() with a timeout
-// keeps the release tick going, and a read after POLLIN does not block. USB input is taken on
-// the same tick; its events also wake the poll.
+// Stdin reads follow nonblocking readiness checks; the I/O epoch wakes both input sources.
 void TauWindow::inputLoop() {
 	uint8_t buf[32];
 	while (_running.load()) {
+		// Capture before polling so a completion between readiness and wait cannot be lost.
+		const auto epoch = __sprt_tau_io_epoch();
 		if (_usb) {
 			pollUsb(nowUs());
 		}
-		if (!_console) {
-			flushInput();
-			::usleep(unsigned(s_inputPollMs) * 1'000);
-			continue;
-		}
-		struct __SPRT_POLLFD_NAME p = {STDIN_FILENO, __SPRT_POLLIN, 0};
-		int ready = __SPRT_ID(poll)(&p, 1, s_inputPollMs);
-		uint64_t now = nowUs();
-		ssize_t n = ready > 0 && (p.revents & __SPRT_POLLIN) ? ::read(STDIN_FILENO, buf, sizeof(buf)) : 0;
-		if (n > 0) {
-			for (ssize_t i = 0; i < n; ++i) {
-				feed(buf[i], now);
+		ssize_t n = 0;
+		if (_console) {
+			struct __SPRT_POLLFD_NAME p = {STDIN_FILENO, __SPRT_POLLIN, 0};
+			const int ready = __SPRT_ID(poll)(&p, 1, 0);
+			const uint64_t now = nowUs();
+			n = ready > 0 && (p.revents & __SPRT_POLLIN) ? ::read(STDIN_FILENO, buf, sizeof(buf))
+														 : 0;
+			if (n > 0) {
+				for (ssize_t i = 0; i < n; ++i) { feed(buf[i], now); }
+			} else {
+				flushSequence(now);
 			}
-		} else {
-			flushSequence(now);
+			expireHeld(now);
 		}
-		expireHeld(now);
 		flushInput();
-		if (ready < 0 || (ready > 0 && n <= 0)) {
-			::usleep(unsigned(s_inputPollMs) * 1'000); // stdin closed or failed: keep the release tick
+		if (n <= 0) {
+			// The fallback timeout advances console releases and USB reconnect without new I/O.
+			__sprt_tau_io_wait(epoch, uint64_t(s_inputPollMs) * 1'000'000);
 		}
 	}
 	postCancel();

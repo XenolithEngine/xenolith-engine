@@ -86,6 +86,27 @@ static void writeSeeds(const char *dir) {
 	encodeFrame(framedInput, BytesView(), MessageType::Client, Domain::Window,
 			toInt(WindowCode::FrameInput), 9, BytesView(input.data(), input.size()));
 	seeds.emplace_back("input", sp::move(framedInput));
+	core::InputTraceBatch trace;
+	core::InputTraceSample sample;
+	sample.source = {1, 2, 3, 4, 5};
+	sample.id = 77;
+	sample.event = 1;
+	sample.dispatched = 6;
+	sample.handled = 7;
+	sample.acquired = 8;
+	sample.visitBegin = 9;
+	sample.commandsReady = 10;
+	trace.sent = 11;
+	trace.samples.emplace_back(sample);
+	Value tracedFrame;
+	tracedFrame.addInteger(1);
+	tracedFrame.addValue(Value(Value::Type::ARRAY));
+	tracedFrame.addBytes(Bytes{0});
+	tracedFrame.addValue(Value());
+	tracedFrame.addValue(serializeInputTrace(trace));
+	seeds.emplace_back("input-timing",
+			framed(Domain::Window, toInt(WindowCode::FrameInput), tracedFrame));
+
 
 	Value layers;
 	layers.setInteger(1, "w");
@@ -179,6 +200,8 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 			break;
 		}
 		case WindowCode::FrameInput: {
+			deserializeInputTrace(
+					remote::readMessagePayload<mem_std::Interface>(payload).getValue(4));
 			uint64_t windowId = 0;
 			Vector<core::InputEventData> events;
 			deserializeInputEvents(payload, windowId, events);

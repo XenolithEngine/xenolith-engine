@@ -24,6 +24,7 @@
 #ifndef XENOLITH_CORE_XLCOREFRAMEREQUEST_H_
 #define XENOLITH_CORE_XLCOREFRAMEREQUEST_H_
 
+#include "XLCoreInputTrace.h"
 #include "XLCorePresentationEngine.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::core {
@@ -140,6 +141,8 @@ public:
 	// creation, or a remote client's AcquireFrame. An input handled before it may show in the frame.
 	void setContentClock(uint64_t val) { _contentClock = val; }
 	uint64_t getContentClock() const { return _contentClock; }
+	void setInputTrace(Rc<InputTraceBatch> trace) { _inputTrace = sp::move(trace); }
+	const Rc<InputTraceBatch> &getInputTrace() const { return _inputTrace; }
 
 	const Vector<Rc<DependencyEvent>> &getSignalDependencies() const { return _signalDependencies; }
 
@@ -173,6 +176,7 @@ protected:
 	PresentDamage _presentDamage;
 	uint64_t _deadline = 0; // absolute monotonic-clock deadline (us); 0 = none
 	uint64_t _contentClock = 0;
+	Rc<InputTraceBatch> _inputTrace;
 
 	Map<const ImageAttachment *, ImageInfoData> _imageSpecialization;
 	Map<const AttachmentData *, Rc<FrameOutputBinding>> _output;

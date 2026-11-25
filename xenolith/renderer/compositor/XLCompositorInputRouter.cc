@@ -24,6 +24,7 @@
 #include "XLCompositorInputRouter.h"
 #include "XLCompositorPipe.h"
 #include "XLAppWindow.h"
+#include "SPPlatform.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::compositor {
 
@@ -313,6 +314,12 @@ void InputRouter::routeState(const core::InputEventData &ev) {
 }
 
 void InputRouter::deliver(DisplayPlane *plane, core::InputEventData &&ev) {
+	if (ev.trace.origin) {
+		ev.trace.routed = sp::platform::nanoclock(ClockType::Monotonic);
+		if (_traceRoute) {
+			_traceRoute(ev, plane->getId());
+		}
+	}
 	if (!_batches.empty() && _batches.back().plane == plane) {
 		_batches.back().events.emplace_back(sp::move(ev));
 		return;

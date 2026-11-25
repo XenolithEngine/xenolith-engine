@@ -86,7 +86,7 @@ public:
 	are applied first, even when the frame is gone, because the client's mirror has already changed.
 	`messageSize` is what the message cost on the wire, for the counters. */
 	void handleFrameInput(uint64_t frameId, SpanView<StringView> attachmentKeys, BytesView bytes,
-			const Value &frameData, size_t messageSize);
+			const Value &frameData, size_t messageSize, const Value &inputTrace);
 
 	// All inputs for a frame were submitted; stop routing further input for it.
 	void handleFrameCommit(uint64_t frameId);
@@ -109,6 +109,7 @@ public:
 	struct FrameInputStats {
 		uint64_t messages = 0;
 		uint64_t bytes = 0; // every FrameInput message, whole
+		uint64_t invalidInputTrace = 0;
 		uint64_t lastBytes = 0; // the last one
 	};
 

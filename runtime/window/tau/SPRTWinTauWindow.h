@@ -200,6 +200,8 @@ protected:
 
 	// Report times in ns, bit 0 set for a key: posted and not yet past a present, and armed.
 	bool _latency = false;
+	bool _inputTrace = false;
+	uint64_t _inputTraceUntil = 0, _inputTraceDuration = 30'000'000'000ull;
 	sprt::atomic<uint64_t> _latencyPosted = 0;
 	sprt::atomic<uint64_t> _latencyPostedAt = 0; // when the USB press was read
 	sprt::atomic<uint64_t> _latencyReleased = 0;
