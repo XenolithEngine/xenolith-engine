@@ -24,6 +24,7 @@
 #define XENOLITH_APPLICATION_XLREMOTESESSION_H_
 
 #include "XLRemotePeer.h"
+#include "XLCoreDynamicImage.h"
 #include "XLRemotePeerInfo.h"
 #include "XLRemoteReplyTable.h"
 
@@ -39,7 +40,7 @@ class ServerAppThread;
 class RemoteRenderClient;
 class RemoteFontServer;
 class BlockTransferManager;
-namespace core { class Resource; struct ImageData; }
+namespace core { class Resource; class DynamicImage; class MaterialSet; struct MaterialInputData; struct DynamicImageInstance; struct ImageData; }
 
 // One connected client on a server: its connection, the render client its windows are handed to,
 // and everything counted per connection -- reply serials, block transfers, font dependencies,
@@ -66,6 +67,17 @@ public:
 
 	// What the transport knows about the process on the other end (uid/pid on local transports).
 	int64_t getPeerPid() const;
+
+	void handleDynamicImage(const remote::MessageHeader &, BytesView);
+	Rc<core::DynamicImageInstance> resolveDynamicImage(uint64_t image, uint64_t window,
+			const core::ImageViewInfo &);
+	void releaseWindowImages(uint64_t window);
+	bool isDynamicImage(uint64_t id) const { return _images.count(id) != 0; }
+	void retainImageMaterials(core::MaterialInputData &, const Set<uint64_t> &);
+	void pinDynamicImages();
+	void pinDynamicImageViews(const core::MaterialSet &);
+	size_t getDynamicImageCount() const { return _images.size(); }
+	uint64_t getDynamicImageBytes() const { return _imageBytes; }
 
 	void compileResource(const remote::MessageHeader &, BytesView);
 	const core::ImageData *resolveResourceImage(uint64_t) const;
@@ -131,6 +143,20 @@ public:
 			ReplyCallback &&, uint64_t timeoutUs) override;
 
 protected:
+	struct DynamicImageState : Ref {
+		Rc<core::DynamicImage> image;
+		uint64_t window = 0;
+		uint64_t bytes = 0;
+		bool busy = true;
+		bool retired = false;
+		unsigned pendingMaterials = 0;
+		uint64_t pendingBindings = 0;
+		Map<core::ImageViewInfo, uint64_t> views;
+	};
+	Map<uint64_t, Rc<DynamicImageState>> _images;
+	uint64_t _imageBytes = 0;
+	void retireImage(uint64_t id);
+	void finishRetiringImage(uint64_t id);
 	Vector<Rc<core::Resource>> _resources;
 	uint64_t _resourceBytes = 0;
 	ServerAppThread *_host = nullptr;

@@ -31,7 +31,12 @@
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
-RemoteWindow::~RemoteWindow() { }
+RemoteWindow::~RemoteWindow() {
+	for (auto &it : _images) {
+		it.second->image->finalize();
+		if (_thread && _thread->getSharedObjects()) { _thread->getSharedObjects()->forgetImage(it.second->id); }
+	}
+}
 
 bool RemoteWindow::init(NotNull<ClientAppThread> thread, const Value &val) {
 	_id = val.getInteger(0);
@@ -278,12 +283,13 @@ void RemoteWindow::compileMaterials(Rc<core::MaterialInputData> &&req,
 	}
 	msg.setValue(sp::move(mats), "mats");
 
-	// dynamicMaterialsToUpdate / materialsToRemove are not forwarded (atlas growth is tracked
-	// server-side via the dynamic material).
+	Value removed(Value::Type::ARRAY);
+	for (auto id : req->materialsToRemove) { removed.addInteger(int64_t(id)); }
+	msg.setValue(sp::move(removed), "remove");
 	conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::CompileMaterials), msg);
 }
 
-void RemoteWindow::compileImage(const Rc<core::DynamicImage> &, Function<void(bool)> &&) { }
+
 
 void RemoteWindow::attachRenderQueue(const Rc<core::Queue> &) {
 	// The shared queue is now the Director's active render graph. Send AttachQueue: only then does
@@ -461,6 +467,7 @@ void RemoteWindow::handleTextInput(const core::TextInputState &state) {
 }
 
 void RemoteWindow::close(bool graceful) {
+	while (!_images.empty()) { releaseImage(_images.begin()->second->image); }
 	Value args;
 	args.setBool(graceful, "graceful");
 	sendWindowControl(remote::WindowControlOp::Close, sp::move(args), nullptr);

@@ -576,6 +576,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 	// Resolve a static (non-atlas) image by its gAPI object id through an existing material in this
 	// set that references the same ImageObject; the wire carries only the id.
 	auto resolveStaticImageData = [&](uint64_t imageId) -> const core::ImageData * {
+		if (_session->isDynamicImage(imageId)) { return nullptr; }
 		if (auto image = _session->resolveResourceImage(imageId)) {
 			return image;
 		}
@@ -595,6 +596,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 		return nullptr;
 	};
 
+	Set<uint64_t> usedDynamicImages;
 	struct ResourceOwners : Ref {
 		Vector<Rc<core::Resource>> resources;
 	};
@@ -607,6 +609,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 			continue;
 		}
 		Vector<core::MaterialImage> images;
+		Vector<uint64_t> dynamicImages;
 		auto owners = Rc<ResourceOwners>::alloc();
 		bool ok = true;
 		for (auto &in : mn.getValue("imgs").asArray()) {
@@ -616,7 +619,11 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 			// The codec carries only the binding and view info. The font atlas image is rebuilt
 			// from the font server's current instance; any other image is a static resource image
 			// reused from an existing material in this set.
-			if (auto inst = fontServer ? fontServer->resolveAtlasInstance(imageId) : nullptr) {
+			if (auto inst = _session->resolveDynamicImage(imageId, windowId, mi.info)) {
+				mi.dynamic = inst;
+				mi.image = &inst->data;
+				dynamicImages.emplace_back(imageId);
+			} else if (auto inst = fontServer ? fontServer->resolveAtlasInstance(imageId) : nullptr) {
 				mi.dynamic = inst;
 				mi.image = &inst->data;
 			} else if (auto imgData = resolveStaticImageData(imageId)) {
@@ -638,10 +645,14 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 		if (auto mat = Rc<core::Material>::create(id, pipeline, sp::move(images),
 					Rc<Ref>(owners))) {
 			input->materialsToAddOrUpdate.emplace_back(sp::move(mat));
+			for (auto image : dynamicImages) { usedDynamicImages.emplace(image); }
 		}
 	}
 
-	if (input->materialsToAddOrUpdate.empty()) {
+	for (auto &id : v.getValue("remove").asArray()) {
+		input->materialsToRemove.emplace_back(core::MaterialId(id.getInteger()));
+	}
+	if (input->materialsToAddOrUpdate.empty() && input->materialsToRemove.empty()) {
 		return;
 	}
 
@@ -666,6 +677,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 
 	//log::source().info("RemoteRenderClient", "CompileMaterials: compiling ",
 	//		input->materialsToAddOrUpdate.size(), " material(s) for window ", windowId);
+	_session->retainImageMaterials(*input, usedDynamicImages);
 	window->compileMaterials(sp::move(input), events);
 }
 

@@ -7,6 +7,33 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
 
 void performResourceUploadTests() {
 	using stappler::test::check;
+	{
+		Value v;
+		v.setInteger(1, "window");
+		v.setInteger(2, "width");
+		v.setInteger(1, "height");
+		v.setBytes(Bytes(8, 255), "pixels");
+		ImageUpload upload;
+		check(decodeImageUpload(v, upload, true) && upload.pixels.size() == 8,
+				"dynamic image: exact RGBA data");
+		check(!decodeImageUpload(v, upload, false), "dynamic image: update requires a handle");
+		v.setInteger(2, "image");
+		check(decodeImageUpload(v, upload, false), "dynamic image: update carries a handle");
+		for (auto width : {int64_t(-1), int64_t(0), int64_t(4097), int64_t(1) << 32}) {
+			auto bad = v;
+			bad.setInteger(width, "width");
+			check(!decodeImageUpload(bad, upload, true), "dynamic image: invalid dimensions");
+		}
+		auto bad = v;
+		bad.setInteger(0, "window");
+		check(!decodeImageUpload(bad, upload, true), "dynamic image: nonzero owner");
+		bad = v;
+		bad.setBytes(Bytes(7, 255), "pixels");
+		check(!decodeImageUpload(bad, upload, true), "dynamic image: truncated pixels");
+		bad = v;
+		bad.setInteger(4096, "width"); bad.setInteger(4096, "height");
+		check(!decodeImageUpload(bad, upload, true), "dynamic image: ceiling precedes allocation");
+	}
 	Value request;
 	request.setString("test-resource", "name");
 	Value image;

@@ -253,6 +253,8 @@ public:
 			const Vector<Rc<DependencyEvent>> & = Vector<Rc<DependencyEvent>>()) = 0;
 	virtual void compileImage(const Rc<DynamicImage> &, Function<void(bool)> && = nullptr) = 0;
 
+	virtual void releaseImage(const Rc<DynamicImage> &);
+
 	// See Loop::updateImage. The default does nothing: a channel with no loop has nothing to swap.
 	virtual void updateImage(const Rc<DynamicImage> &, BytesView,
 			Function<void(bool)> && = nullptr) { }

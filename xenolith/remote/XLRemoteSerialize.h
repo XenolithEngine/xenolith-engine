@@ -51,6 +51,17 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
 // grouping. Each QueuePassData on the mirror gets a bare stub Rc<core::QueuePass> so the queue tears
 // down safely (QueueData::clear() invalidates it); describe() is not usable on the mirror because
 // it dereferences the (null) attachment object.
+struct SP_PUBLIC ImageUpload {
+	uint64_t window = 0;
+	uint64_t image = 0;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	BytesView pixels;
+};
+
+// Validates before a receiving handler allocates image or staging storage.
+SP_PUBLIC bool decodeImageUpload(const Value &, ImageUpload &, bool create);
+
 class SP_PUBLIC QueueCodec {
 public:
 	static constexpr uint64_t ResourceUploadMaxBytes = 16 * 1'024 * 1'024;

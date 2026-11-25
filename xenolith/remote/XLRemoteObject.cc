@@ -624,6 +624,13 @@ core::TextureSetLayout *ObjectFactory::makeTextureSetLayout(uint64_t id, uint32_
 	return obj;
 }
 
-void ObjectFactory::clear() { _objectById.clear(); }
+void ObjectFactory::clear() {
+	for (auto &it : _dynamicImages) {
+		if (it.second->image) { it.second->image->finalize(); }
+	}
+	_dynamicImages.clear();
+	_imageDataById.clear();
+	_objectById.clear();
+}
 
 } // namespace stappler::xenolith::remote

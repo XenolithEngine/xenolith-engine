@@ -459,6 +459,16 @@ void ExampleScene::registerCommands() {
 		// gAPI objects the registry is keeping alive. A window opened and closed in a loop must not
 		// grow this: what a queue's encoding minted goes with the queue.
 		result.setInteger(objs ? int64_t(objs->size()) : 0, "sharedObjects");
+		Value inventory(Value::Type::ARRAY);
+		if (objs) {
+			for (auto &object : objs->getObjects()) {
+				Value item;
+				item.setInteger(int64_t(object.first), "id");
+				item.setInteger(int64_t(toInt(object.second->getObjectData().type)), "type");
+				inventory.addValue(sp::move(item));
+			}
+		}
+		result.setValue(sp::move(inventory), "objectInventory");
 
 		// Who serves what: a session is known to the driver by the pid of its client process.
 		auto &sessions = result.emplace("sessions");
@@ -467,6 +477,8 @@ void ExampleScene::registerCommands() {
 			auto &v = sessions.emplace();
 			v.setInteger(int64_t(it->getId()), "id");
 			v.setInteger(it->getPeerPid(), "pid");
+			v.setInteger(int64_t(it->getDynamicImageCount()), "dynamicImages");
+			v.setInteger(int64_t(it->getDynamicImageBytes()), "dynamicBytes");
 			v.setString(it->getLabel(), "label");
 			// Frames this client was late with. A cancelled frame leaves no other trace: the
 			// session survives it by design.

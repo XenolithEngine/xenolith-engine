@@ -63,6 +63,15 @@ static void writeSeeds(const char *dir) {
 	seeds.emplace_back("upload",
 			framed(Domain::Window, toInt(WindowCode::CompileResource), upload));
 
+	Value dynamic;
+	dynamic.setInteger(1, "window");
+	dynamic.setInteger(2, "image");
+	dynamic.setInteger(1, "width");
+	dynamic.setInteger(1, "height");
+	dynamic.setBytes(Bytes{255, 0, 0, 255}, "pixels");
+	seeds.emplace_back("dynamic-create", framed(Domain::Window, toInt(WindowCode::CompileImage), dynamic));
+	seeds.emplace_back("dynamic-update", framed(Domain::Window, toInt(WindowCode::UpdateImage), dynamic));
+
 	seeds.emplace_back("text-occlusion",
 			framed(Domain::Window, toInt(WindowCode::TextInputOcclusion),
 					serializeTextInputOcclusion(1, 7,
@@ -127,6 +136,13 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 		break;
 	case Domain::Window:
 		switch (WindowCode(h.code)) {
+		case WindowCode::CompileImage:
+		case WindowCode::UpdateImage: {
+			const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
+			ImageUpload upload;
+			decodeImageUpload(v, upload, WindowCode(h.code) == WindowCode::CompileImage);
+			break;
+		}
 		case WindowCode::CompileResource: {
 			const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
 			if (v.isNull()) {

@@ -31,7 +31,9 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
 __SPRT_PUSH_ALLOW_CXXABI_ALLOC
 
-RemoteSession::~RemoteSession() { }
+RemoteSession::~RemoteSession() {
+	for (auto &it : _images) { it.second->image->finalize(); }
+}
 
 __SPRT_POP_ALLOW_CXXABI_ALLOC
 
@@ -121,6 +123,7 @@ bool RemoteSession::sendMessageWithReply(remote::Domain d, uint8_t code, const V
 
 Rc<RemoteFontServer> RemoteSession::close() {
 	_resetRequested = false;
+	releaseWindowImages(0);
 	if (auto registry = _host->getSharedObjects()) {
 		for (auto &resource : _resources) {
 			for (auto image : resource->getImages()) {

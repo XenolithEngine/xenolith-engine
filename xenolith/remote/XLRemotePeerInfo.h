@@ -147,6 +147,12 @@ constexpr uint64_t getLocalAbiTag() {
 }
 
 struct SP_PUBLIC PeerInfo {
+	bool supportsDynamicImages() const {
+		constexpr auto mask = codeBit(WindowCode::CompileImage) | codeBit(WindowCode::UpdateImage)
+				| codeBit(WindowCode::ReleaseImage);
+		return (windowCodes & mask) == mask;
+	}
+
 	// --- engine ---
 	String engineVersion; // human-readable; diagnostics only, never gates the session
 	// getLocalAbiTag() of the peer's build. Diagnostic: a mismatch is logged but does not end the

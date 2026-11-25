@@ -41,6 +41,7 @@
 #include "XLRemoteWindow.cc"
 #include "XLRemoteBlockTransfer.cc"
 #include "XLRemoteResource.cc"
+#include "XLRemoteDynamicImage.cc"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 

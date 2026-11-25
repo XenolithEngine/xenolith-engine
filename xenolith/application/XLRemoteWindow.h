@@ -24,6 +24,7 @@
 #define XENOLITH_APPLICATION_XLREMOTEWINDOW_H_
 
 #include "XLCoreRenderSession.h"
+#include "XLCoreDynamicImage.h"
 #include "XLWindowSceneInfo.h"
 #include "XLRemoteProtocol.h" // remote::WindowControlOp in the window-control seam
 
@@ -56,6 +57,10 @@ public:
 					Vector<Rc<core::DependencyEvent>>()) override;
 	virtual void compileImage(const Rc<core::DynamicImage> &,
 			Function<void(bool)> && = nullptr) override;
+
+	virtual void updateImage(const Rc<core::DynamicImage> &, BytesView,
+			Function<void(bool)> && = nullptr) override;
+	virtual void releaseImage(const Rc<core::DynamicImage> &) override;
 
 	virtual void attachRenderQueue(const Rc<core::Queue> &) override;
 
@@ -140,6 +145,12 @@ public:
 			Function<void(uint64_t queueId)> &&reply);
 
 protected:
+	struct ImageState : Ref {
+		Rc<core::DynamicImage> image;
+		uint64_t id = 0;
+		bool busy = false;
+	};
+	Map<core::DynamicImage *, Rc<ImageState>> _images;
 	uint64_t _id = 0;
 	Rc<sprt::window::WindowInfo> _info;
 	Vector<RemoteQueueInfo> _queues;

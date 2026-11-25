@@ -404,6 +404,8 @@ void ServerAppThread::handleMatrialsUpdated(NotNull<core::MaterialSet> set) {
 		if (auto fontServer = it->getFontServer()) {
 			fontServer->pinAtlasImage();
 		}
+		it->pinDynamicImages();
+		it->pinDynamicImageViews(*set);
 		it->getRenderClient()->handleMaterialsUpdated(v, set, _sharedObjects);
 	}
 }
@@ -597,6 +599,9 @@ void ServerAppThread::handleAppWindowDestroyed(NotNull<AppWindow> w, Rc<Director
 	dropClientWindow(w->getSceneInfo());
 
 	if (_sharedObjects) {
+		for (auto &session : _sessions) {
+			session->releaseWindowImages(_sharedObjects->get(w));
+		}
 		_sharedObjects->drop(w);
 		// Withdraw it from a connected client too: the announce is a snapshot, so a window missing
 		// from the new one is how the client learns it went away (handleWindowDisconnected).
@@ -1027,6 +1032,11 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 		}
 	} else if (remote::Domain(h.domain) == remote::Domain::Window) {
 		switch (remote::WindowCode(h.code)) {
+		case remote::WindowCode::CompileImage:
+		case remote::WindowCode::UpdateImage:
+		case remote::WindowCode::ReleaseImage:
+			if (conn) { session->handleDynamicImage(h, payload); }
+			return true;
 		case remote::WindowCode::CompileResource: {
 			if (conn) {
 				session->compileResource(h, payload);

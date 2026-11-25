@@ -981,6 +981,28 @@ core::SwapchainConfig deserializeSwapchainConfig(const Value &v) {
 // image is keyed by its stable wire index and the server resolves the real image (font atlas / static
 // resource) itself; only the descriptor binding + view info are carried.
 
+bool decodeImageUpload(const Value &v, ImageUpload &out, bool create) {
+	out = ImageUpload();
+	if (!v.isDictionary() || !v.isInteger("window") || v.getInteger("window") <= 0
+			|| !v.isInteger("width") || !v.isInteger("height") || !v.isBytes("pixels")) {
+		return false;
+	}
+	auto w = v.getInteger("width");
+	auto h = v.getInteger("height");
+	if (w <= 0 || h <= 0 || w > 4096 || h > 4096
+			|| uint64_t(w) * uint64_t(h) * 4 > QueueCodec::ResourceUploadMaxBytes
+			|| v.getBytes("pixels").size() != uint64_t(w) * uint64_t(h) * 4
+			|| (!create && (!v.isInteger("image") || v.getInteger("image") <= 0))) {
+		return false;
+	}
+	out.window = uint64_t(v.getInteger("window"));
+	out.image = uint64_t(v.getInteger("image"));
+	out.width = uint32_t(w);
+	out.height = uint32_t(h);
+	out.pixels = v.getBytes("pixels");
+	return true;
+}
+
 Value serializeMaterialImage(const core::MaterialImage &mi) {
 	Value v;
 	v.setInteger(int64_t(mi.image && mi.image->image ? mi.image->image->getIndex() : 0), "i");
@@ -1627,7 +1649,8 @@ static MaterialImage decodeMaterialImage(const DataValue &in, ObjectFactory &fac
 	// referenced image is not part of any decoded resource.
 	auto imageId = uint64_t(at(in, 0).getInteger());
 	MaterialImage mi;
-	mi.image = factory.resolveImageData(imageId);
+	mi.dynamic = factory.resolveDynamicImage(imageId);
+	mi.image = mi.dynamic ? &mi.dynamic->data : factory.resolveImageData(imageId);
 	mi.sampler = uint16_t(at(in, 2).getInteger());
 	mi.set = uint32_t(at(in, 3).getInteger());
 	mi.descriptor = uint32_t(at(in, 4).getInteger());
