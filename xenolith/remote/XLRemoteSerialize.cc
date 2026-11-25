@@ -675,7 +675,7 @@ bool deserializeTextInputHints(const Value &v, uint64_t &window, uint64_t &seria
 	}
 	if (v.getInteger("v") != 1 || v.getInteger("w") == 0 || v.getInteger("serial") == 0
 			|| v.getInteger("layout") < 0 || v.getInteger("layout") > 8 || v.getInteger("flags") < 0
-			|| v.getInteger("flags") > 15 || v.getInteger("return") < 0
+			|| v.getInteger("flags") > 63 || v.getInteger("return") < 0
 			|| v.getInteger("return") > 3) {
 		return false;
 	}
