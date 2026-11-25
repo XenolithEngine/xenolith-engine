@@ -50,6 +50,7 @@ bool MenuItem::init(NotNull<MenuSystem> system, NotNull<MenuSourceButton> item) 
 	removeStyleClass("xl-ui-button");
 	addStyleClass("xl-ui-menu-item");
 	registerStyleAppliers("menu-item");
+	setPathColor(Color4B(0, 0, 0, 0), true);
 
 	if (_label) {
 		_label->removeStyleClass("xl-ui-button-label");
