@@ -146,6 +146,29 @@ def run(binary, gapi):
         procs[1].wait(timeout=120)
         rc.check(f"{gapi}: teardown completes during upload", procs[1].returncode == 0)
         rc.check(f"{gapi}: surviving session still draws", picture(s, names[1], images[1]))
+        if gapi == "vulkan":
+            for step in range(6):
+                before = {w["id"] for w in s.ok("windows")["windows"]}
+                csock = prefix + f"-reconnect{step}.sock"
+                client = rr.spawn_testapp_client(binary, share, token, csock, env)
+                procs.append(client)
+                current = rr.open_inspector(csock, timeout=120)
+                assert current, "replacement client inspector unavailable"
+                inspectors.append(current)
+                wait(s, current, lambda st: st.get("ok") and st.get("image"))
+                window = next(w["id"] for w in s.ok("windows")["windows"]
+                              if w.get("virtual") and w["id"] not in before)
+                rc.check(f"vulkan: owner draws before upload teardown cycle {step}",
+                         picture(s, window, images[0]))
+                current.invoke("resource-upload.update", variant=1, settle=0)
+                current.ok("quit")
+                client.wait(timeout=120)
+                rc.check(f"vulkan: upload teardown cycle {step} exits", client.returncode == 0)
+                rc.check(f"vulkan: survivor after upload teardown cycle {step}",
+                         picture(s, names[1], images[1]))
+            inventory = s.invoke("remote", settle=0) or {}
+            rc.check("vulkan: repeated upload teardown releases registry objects",
+                     inventory.get("sharedObjects", 0) <= baseline + 4)
     finally:
         for inspector in inspectors:
             inspector.close()

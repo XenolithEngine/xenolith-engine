@@ -28,7 +28,9 @@ by the client is retained across the transport call. A failed send, rejected
 request, timeout or disconnect completes the callback with false. Closing a window
 or connection retires its images. Explicit `releaseImage` invalidates the client
 image, removes server material bindings and returns its charge after pending
-operations finish. Rendering already in progress retains its resources.
+operations finish. An image retains the queues of its material bindings until
+those bindings are removed, including after the window leaves the registry.
+Rendering already in progress retains its resources.
 
 Image and view handles remain stable across backend image replacements. A scene
 that draws mutable pixels with unchanged geometry must set `CommandFlags::AlwaysDirty`

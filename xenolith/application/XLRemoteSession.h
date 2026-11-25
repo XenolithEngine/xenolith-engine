@@ -40,7 +40,7 @@ class ServerAppThread;
 class RemoteRenderClient;
 class RemoteFontServer;
 class BlockTransferManager;
-namespace core { class Resource; class DynamicImage; class MaterialSet; struct MaterialInputData; struct DynamicImageInstance; struct ImageData; }
+namespace core { class Resource; class DynamicImage; class MaterialSet; class MaterialAttachment; struct MaterialInputData; struct DynamicImageInstance; struct ImageData; }
 
 // One connected client on a server: its connection, the render client its windows are handed to,
 // and everything counted per connection -- reply serials, block transfers, font dependencies,
@@ -151,6 +151,7 @@ protected:
 		bool retired = false;
 		unsigned pendingMaterials = 0;
 		uint64_t pendingBindings = 0;
+		Map<const core::MaterialAttachment *, Rc<Ref>> materialOwners;
 		Map<core::ImageViewInfo, uint64_t> views;
 	};
 	Map<uint64_t, Rc<DynamicImageState>> _images;

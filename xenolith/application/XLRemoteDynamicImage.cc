@@ -168,32 +168,21 @@ void RemoteSession::retireImage(uint64_t id) {
 	}
 	auto state = it->second;
 	Vector<Rc<core::MaterialInputData>> removals;
-	if (auto registry = _host->getSharedObjects()) {
-		auto window = registry->getWindows().find(state->window);
-		if (window != registry->getWindows().end()) {
-			for (auto id : window->second.queues) {
-				auto queue = registry->resolveQueue(id);
-				if (!queue) {
-					continue;
-				}
-				for (auto &entry : queue->materials) {
-					auto request = Rc<core::MaterialInputData>::alloc();
-					request->setAttachment(entry.first);
-					if (auto materials = entry.first->getMaterials()) {
-						for (auto &material : materials->getMaterials()) {
-							for (auto &image : material.second->getImages()) {
-								if (image.dynamic && image.dynamic->image == state->image) {
-									request->materialsToRemove.emplace_back(material.first);
-									break;
-								}
-							}
-						}
-					}
-					if (!request->materialsToRemove.empty()) {
-						removals.emplace_back(request);
+	for (auto &entry : state->materialOwners) {
+		auto request = Rc<core::MaterialInputData>::alloc();
+		request->setAttachment(entry.first);
+		if (auto materials = entry.first->getMaterials()) {
+			for (auto &material : materials->getMaterials()) {
+				for (auto &image : material.second->getImages()) {
+					if (image.dynamic && image.dynamic->image == state->image) {
+						request->materialsToRemove.emplace_back(material.first);
+						break;
 					}
 				}
 			}
+		}
+		if (!request->materialsToRemove.empty()) {
+			removals.emplace_back(request);
 		}
 	}
 	state->pendingMaterials = unsigned(removals.size());
@@ -221,23 +210,12 @@ void RemoteSession::finishRetiringImage(uint64_t id) {
 	if (it == _images.end()) {
 		return;
 	}
-	if (auto registry = _host->getSharedObjects()) {
-		auto window = registry->getWindows().find(it->second->window);
-		if (window != registry->getWindows().end()) {
-			for (auto queueId : window->second.queues) {
-				auto queue = registry->resolveQueue(queueId);
-				if (!queue) {
-					continue;
-				}
-				for (auto &attachment : queue->materials) {
-					if (auto set = attachment.first->getMaterials()) {
-						for (auto &material : set->getMaterials()) {
-							for (auto &image : material.second->getImages()) {
-								if (image.dynamic && image.dynamic->image == it->second->image) {
-									return;
-								}
-							}
-						}
+	for (auto &entry : it->second->materialOwners) {
+		if (auto materials = entry.first->getMaterials()) {
+			for (auto &material : materials->getMaterials()) {
+				for (auto &image : material.second->getImages()) {
+					if (image.dynamic && image.dynamic->image == it->second->image) {
+						return;
 					}
 				}
 			}
@@ -279,6 +257,7 @@ void RemoteSession::retainImageMaterials(core::MaterialInputData &request,
 		auto it = _images.find(id);
 		if (it != _images.end()) {
 			++it->second->pendingBindings;
+			it->second->materialOwners.emplace(request.attachment, request.attachmentOwner);
 		}
 	}
 	request.callback = [self = Rc<RemoteSession>(this), host = Rc<ServerAppThread>(_host), images] {
