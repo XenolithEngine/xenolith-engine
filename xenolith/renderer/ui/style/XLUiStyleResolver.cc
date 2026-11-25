@@ -178,13 +178,25 @@ uint64_t ResolvedStyle::getCustomPropertiesHash() const {
 
 // Source declarations use the variables computed at their declaring element.
 
+struct PendingRuleCache {
+	struct Declaration {
+		bool ready = false;
+		Vector<document::StyleParameter> parameters;
+	};
+	Vector<Declaration> declarations;
+};
+
 void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 		const document::StyleContainer::MatchedRule &rule, bool inherit,
-		const VariableTable *variables, bool sourceMode) {
+		const VariableTable *variables, bool sourceMode, PendingRuleCache *cache) {
 #if XL_FRAME_ACCOUNT
 	const auto pendingStart = core::getAccountClock();
 #endif
-	for (auto &p : rule.style->pending) {
+	if (cache && cache->declarations.empty()) {
+		cache->declarations.resize(rule.style->pending.size());
+	}
+	for (size_t i = 0; i < rule.style->pending.size(); ++i) {
+		auto &p = rule.style->pending[i];
 		if (p.mediaQuery != document::MediaQueryIdNone && !rule.media.at(p.mediaQuery.get())) {
 			continue;
 		}
@@ -192,6 +204,27 @@ void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 #if XL_FRAME_ACCOUNT
 		++getVisitAccount().stylePendingDeclarations;
 #endif
+		auto merge = [&](document::StyleParameter param) {
+			if (inherit
+					&& (!document::StyleList::isInheritable(param.name)
+							|| (sourceMode && param.name == document::ParameterName::CssOpacity))) {
+				return;
+			}
+			param.rule = p.rule;
+			param.mediaQuery = document::MediaQueryIdNone;
+			dst.set(param, true);
+		};
+		auto cached = cache ? &cache->declarations[i] : nullptr;
+		if (cached && cached->ready) {
+#if XL_FRAME_ACCOUNT
+			++getVisitAccount().stylePendingCacheHits;
+#endif
+			for (auto &param : cached->parameters) { merge(param); }
+			continue;
+		}
+		if (cached) {
+			cached->parameters.clear();
+		}
 		auto name = rule.strings.at(p.nameText);
 		mem_pool::String expanded;
 		if (!document::expandCssVariables(rule.strings.at(p.rawValue), [&](StringView var) {
@@ -200,25 +233,41 @@ void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 			}
 			return getCustomProperty(var);
 		}, [&](StringView chunk) { expanded.append(chunk.data(), chunk.size()); })) {
+			if (cached) {
+				cached->ready = true;
+			}
 			log::source().verbose("ui::StyleResolver", "Unresolved var() in '", name,
 					"', declaration dropped");
 			continue;
 		}
 
+#if XL_FRAME_ACCOUNT
+		++getVisitAccount().stylePendingParses;
+#endif
+		bool strings = false;
 		document::StyleContainer::readCssParameter(name, expanded,
 				[&](document::StyleParameter &&param) {
-			if (inherit
-					&& (!document::StyleList::isInheritable(param.name)
-							|| (sourceMode && param.name == document::ParameterName::CssOpacity))) {
-				return true;
+			if (cached && !strings) {
+				cached->parameters.emplace_back(param);
 			}
-			param.rule = p.rule;
-			param.mediaQuery = document::MediaQueryIdNone;
-			dst.set(param, true);
+			merge(param);
 			return true;
 		}, [&](const StringView &str) -> document::StringId {
+			// String IDs belong to this result's overlay, so these declarations remain local.
+			strings = true;
+			if (cached) {
+				cached->parameters.clear();
+			}
 			return internSubstitutedString(str);
 		});
+		if (cached) {
+			cached->ready = !strings;
+		}
+#if XL_FRAME_ACCOUNT
+		if (strings) {
+			++getVisitAccount().stylePendingStringDeclarations;
+		}
+#endif
 	}
 #if XL_FRAME_ACCOUNT
 	getVisitAccount().stylePendingNs += core::getAccountClock() - pendingStart;
@@ -235,6 +284,7 @@ struct MatchCacheEntry {
 	bool sourceMode = false;
 	Vector<document::StyleContainer::MatchedRule> matches;
 	Rc<ComputedVariables> variables;
+	Vector<PendingRuleCache> pending;
 };
 
 // pointer keys share alignment bits, hence the spreading hasher
@@ -388,6 +438,7 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 			}
 			it->second.matches.clear();
 			it->second.variables = nullptr;
+			it->second.pending.clear();
 			it->second.stamp = stampFrom[i];
 			it->second.contextId = contextId;
 			it->second.contextStamp = contextStamp;
@@ -503,7 +554,9 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 		// Pass 2: parameters in cascade order; a rule's deferred var() declarations expand right
 		// after its literal ones, keeping their cascade position.
 		auto resolveLevel = [&](document::StyleList &dst, size_t chainIndex, bool inherit) {
-			for (auto &m : *levelMatches[chainIndex]) {
+			auto &entry = cache.find(chain[chainIndex])->second;
+			for (size_t i = 0; i < entry.matches.size(); ++i) {
+				auto &m = entry.matches[i];
 				if (sourceMode && inherit) {
 					for (auto &parameter : m.style->data) {
 						if (parameter.name != document::ParameterName::CssOpacity
@@ -521,8 +574,12 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 				// an ancestor's `font-size: var(--s)` is inherited like a literal one; its
 				// `width: var(--w)` is not
 				if (!m.style->pending.empty()) {
+					if (sourceMode && entry.pending.empty()) {
+						entry.pending.resize(entry.matches.size());
+					}
 					ret.expandPendingRule(dst, m, inherit,
-							sourceMode ? levelVariables[chainIndex] : nullptr, sourceMode);
+							sourceMode ? levelVariables[chainIndex] : nullptr, sourceMode,
+							sourceMode ? &entry.pending[i] : nullptr);
 				}
 			}
 		};

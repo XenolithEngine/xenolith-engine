@@ -27,6 +27,8 @@
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
+struct PendingRuleCache;
+
 /* Raw resolved style for a node: the merged CSS parameters plus the media environment and the
 nearest sheet's string table. Accessors compute lazily, only what is asked for.
 
@@ -201,7 +203,8 @@ private:
 	// expand and parse one matched rule's deferred var() declarations into `dst`, at the point
 	// in the cascade where that rule is being merged
 	void expandPendingRule(document::StyleList &dst, const document::StyleContainer::MatchedRule &,
-			bool inherit, const VariableTable * = nullptr, bool sourceMode = false);
+			bool inherit, const VariableTable * = nullptr, bool sourceMode = false,
+			PendingRuleCache * = nullptr);
 
 	bool _valid = false;
 	bool _structural = false; // see hasStructuralSelectors()

@@ -123,6 +123,9 @@ struct SP_PUBLIC VisitAccount {
 	uint64_t styleVariableCopyNs = 0;
 	uint64_t stylePendingNs = 0;
 	uint32_t stylePendingDeclarations = 0;
+	uint32_t stylePendingCacheHits = 0;
+	uint32_t stylePendingParses = 0;
+	uint32_t stylePendingStringDeclarations = 0;
 	uint64_t styleVariableHashNs = 0;
 	uint64_t styleApplyNs = 0;
 

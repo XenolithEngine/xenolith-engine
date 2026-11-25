@@ -277,7 +277,13 @@ element. Their resolver caches immutable environments across descendants;
 levels without declarations share their parent's environment. Node/component,
 ancestry, stylesheet and media changes invalidate the cache. Returned styles
 own their final variable text, independently of cache or stylesheet lifetime.
-`StyleResolver::dropMatchCache()` clears both rule matches and environments.
+Source scopes also cache parsed numeric, colour and enum declarations using that
+same validated match context. Replay preserves each rule's cascade position and
+filters inheritance at the point of use. Invalid declarations can cache an empty
+result. Declarations that intern strings are parsed into each result's own string
+overlay; string IDs never cross result lifetimes. Legacy scopes resolve against
+their final variable table without this parameter cache.
+`StyleResolver::dropMatchCache()` clears matches, environments and parsed declarations.
 
 Widgets use that to carry what the subset has no property for. `ui::TextInput`
 reads three:

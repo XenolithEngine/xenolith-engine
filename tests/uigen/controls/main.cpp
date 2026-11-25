@@ -149,6 +149,10 @@ static void checkVariableCache(const Callback<void(bool, StringView)> &check) {
 			"only levels declaring variables compute an environment");
 	before = after;
 	auto warm = StyleResolver::resolveStyleForNode(leaf);
+	auto warmAccount = getVisitAccount();
+	check(warmAccount.stylePendingParses == before.stylePendingParses
+			&& warmAccount.stylePendingCacheHits > before.stylePendingCacheHits,
+			"warm source parameters replay without expanding or parsing declarations");
 	auto shared = StyleResolver::resolveStyleForNode(sibling);
 	after = getVisitAccount();
 	check(warm.color() == cold.color() && shared.color() == cold.color()
@@ -285,6 +289,89 @@ static void checkVariableCache(const Callback<void(bool, StringView)> &check) {
 	StyleResolver::dropMatchCache();
 }
 
+static void checkPendingCache(const Callback<void(bool, StringView)> &check) {
+	auto makeNode = [](Node *parent, StringView name) {
+		auto node = Rc<Node>::create();
+		if (parent) {
+			parent->addChild(node);
+		}
+		SourceElement source;
+		source.identity.type = "div";
+		source.identity.name = name.str<Interface>();
+		source.parent = parent;
+		source.scope = parent ? parent->getComponent<SourceElement>()->scope : node.get();
+		node->setComponent<SourceElement>(sp::move(source));
+		return node;
+	};
+	auto root = makeNode(nullptr, "root");
+	auto branch = makeNode(root, "branch");
+	auto leaf = makeNode(branch, "leaf");
+	auto styles = root->addSystem(Rc<StyleSystem>::create());
+	styles->addStyle(":root {--tone:red;--size:31px;--alpha:.4;--edge:3px solid var(--tone);"
+			"--family:CacheOne;--image:url(one.png);--columns:1fr 2fr;--invalid:not-a-size}"
+			"#branch {color:var(--tone);width:var(--size);opacity:var(--alpha);"
+			"font-family:var(--family);border:var(--edge)}"
+			"#leaf {color:blue;border:var(--edge);width:var(--missing,17px);"
+			"height:var(--invalid);min-width:var(--unknown);background-image:var(--image);"
+			"grid-template-columns:var(--columns)} #leaf {border-top-width:1px}"
+			"@media (x-option:wide) {#leaf {width:var(--size)}}");
+	StyleResolver::dropMatchCache();
+	auto cold = StyleResolver::resolveStyleForNode(leaf);
+	auto before = getVisitAccount();
+	auto warm = StyleResolver::resolveStyleForNode(leaf);
+	auto after = getVisitAccount();
+	check(warm.color() == Color3B(0, 0, 255) && warm.width().value == 17 && warm.opacity() == 255,
+			"cached ancestors preserve own cascade, non-inherited sizes and opacity");
+	document::StyleValue border;
+	check(warm.getValue(document::ParameterName::CssBorderTopWidth, border)
+					&& border.sizeValue.value == 1
+					&& warm.getValue(document::ParameterName::CssBorderRightWidth, border)
+					&& border.sizeValue.value == 3,
+			"cached shorthand preserves later longhand overrides and its other sides");
+	check(after.stylePendingCacheHits > before.stylePendingCacheHits
+					&& after.stylePendingParses - before.stylePendingParses == 3
+					&& after.stylePendingStringDeclarations - before.stylePendingStringDeclarations
+							== 3,
+			"warm pending cache parses only declarations that intern result-local strings");
+	check(warm.fontFamily() == "CacheOne"
+					&& warm.getString(document::ParameterName::CssBackgroundImage) == "one.png"
+					&& warm.gridTemplateColumns() == "1fr 2fr",
+			"string declarations keep independent font, image and grid IDs in each result");
+	auto parent = StyleResolver::resolveStyleForNode(branch);
+	check(parent.width().value == 31 && parent.opacity() == 102
+					&& parent.color() == Color3B(255, 0, 0),
+			"a rule first cached for inheritance retains all of its own parameters");
+	check(warm.height().isAuto() && warm.minWidth().isAuto(),
+			"invalid and unresolved pending declarations remain absent on cache hits");
+	setStyleVariable(root, "--invalid", "41px");
+	setStyleVariable(root, "--unknown", "23px");
+	auto changed = StyleResolver::resolveStyleForNode(leaf);
+	check(changed.height().value == 41 && changed.minWidth().value == 23,
+			"environment changes invalidate cached parse failures and unresolved declarations");
+	styles->setMediaOption("wide", true);
+	check(StyleResolver::resolveStyleForNode(leaf).width().value == 31,
+			"media activation invalidates pending cache with unchanged declaration text");
+	styles->setMediaOption("wide", false);
+	check(StyleResolver::resolveStyleForNode(leaf).width().value == 17,
+			"media deactivation removes cached parameters");
+	setStyleVariable(root, "--family", "CacheTwo");
+	setStyleVariable(root, "--image", "url(two.png)");
+	setStyleVariable(root, "--columns", "2fr 3fr");
+	auto strings = StyleResolver::resolveStyleForNode(leaf);
+	check(strings.fontFamily() == "CacheTwo"
+					&& strings.getString(document::ParameterName::CssBackgroundImage) == "two.png"
+					&& strings.gridTemplateColumns() == "2fr 3fr"
+					&& warm.fontFamily() == "CacheOne",
+			"changing string variables preserves previously returned overlays");
+	StyleResolver::dropMatchCache();
+	leaf->removeFromParent();
+	branch->removeFromParent();
+	root = nullptr;
+	check(strings.fontFamily() == "CacheTwo" && warm.fontFamily() == "CacheOne"
+					&& cold.getString(document::ParameterName::CssBackgroundImage) == "one.png",
+			"result-local strings survive pending-cache and stylesheet destruction");
+}
+
 int main(int argc, const char *argv[]) {
 	return perform_main(argc, argv, [&] {
 		int checks = 0, failures = 0;
@@ -294,6 +381,7 @@ int main(int argc, const char *argv[]) {
 			sprt::cout << (value ? "[ OK ] " : "[FAIL] ") << name << '\n';
 		};
 		checkVariableCache(check);
+		checkPendingCache(check);
 		checkScrollContinuity(check);
 		BuildContext context;
 		xenolith::font::FontController::Builder fonts("Fixture");
