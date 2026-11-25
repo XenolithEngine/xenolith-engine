@@ -31,6 +31,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/time.h>
+#include <time.h>
 #include <termios.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -38,6 +39,14 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef SPRT_EMBOX_NATIVE_FB
+#define SPRT_EMBOX_NATIVE_FB 0
+#endif
+
+#if SPRT_EMBOX_NATIVE_FB && !defined(FBIO_UPDATE)
+#error "Native staged fbdev requires FBIO_UPDATE"
+#endif
 
 namespace sprt::window {
 
@@ -97,11 +106,7 @@ bool EmboxSoftwareSwapchain::init(NotNull<EmboxWindow> window, const SoftwareSwa
 		return false;
 	}
 
-	// CPU-composed frames clear-then-draw; that must stay off-screen or the
-	// beam sees black stripes. RGA video writes the scanout directly and
-	// present() skips the copy. Allocate what the requester asked for (the
-	// surface offers two): the second image is what lets the pipeline
-	// overlap compose with rasterize+present instead of serializing them.
+	// Keep raster work in private images until presentation.
 	uint32_t imageCount = info.imageCount;
 	if (imageCount < 1) {
 		imageCount = 1;
@@ -122,6 +127,7 @@ bool EmboxSoftwareSwapchain::init(NotNull<EmboxWindow> window, const SoftwareSwa
 	return true;
 }
 
+#if !SPRT_EMBOX_NATIVE_FB
 /* RGA2 blit (weak). Swap 2 = BGRA both sides. */
 extern "C" __attribute__((weak)) int rga2_blit(uintptr_t dst, uint32_t dst_stride, uint32_t dst_swap,
 		int dx, int dy, int dw, int dh, uintptr_t src, uint32_t src_stride, uint32_t src_swap,
@@ -158,9 +164,12 @@ extern "C" __attribute__((weak)) int xenolith_soft_rga_direct_presented(void);
  * flushes exactly these. */
 extern "C" __attribute__((weak)) int xenolith_soft_rga_take_cpu_rects(uint32_t *out);
 
+#endif
+
 /* Scanout mapping for RGA video, or 0 if the fb cannot take direct writes. */
 static EmboxWindow *s_theScanoutWindow = nullptr;
 
+#if !SPRT_EMBOX_NATIVE_FB
 extern "C" uintptr_t xenolith_soft_scanout_fb(uint32_t *stride) {
 	if (s_theScanoutWindow && s_theScanoutWindow->useDirectScanout()) {
 		if (stride) {
@@ -171,11 +180,25 @@ extern "C" uintptr_t xenolith_soft_scanout_fb(uint32_t *stride) {
 	return 0;
 }
 
+#endif
+
+#if SPRT_EMBOX_NATIVE_FB
+extern "C" void xenolith_embox_present_observed(int, uint64_t, uint64_t) __attribute__((weak));
+static uint64_t presentClockUs() {
+	struct timespec now;
+	::clock_gettime(CLOCK_MONOTONIC, &now);
+	return uint64_t(now.tv_sec) * 1'000'000 + uint64_t(now.tv_nsec) / 1'000;
+}
+#endif
+
 Status EmboxSoftwareSwapchain::present(uint32_t index, SpanView<geom::URect> damage) {
 	if (_invalid || !_owner || _buffers.empty() || index >= _buffers.size()) {
 		return Status::ErrorCancelled;
 	}
 	const uint8_t *shadow = _buffers[index].data;
+#if SPRT_EMBOX_NATIVE_FB
+	const auto start = xenolith_embox_present_observed ? presentClockUs() : 0;
+#endif
 
 	struct {
 		uint32_t x = 0;
@@ -194,6 +217,10 @@ Status EmboxSoftwareSwapchain::present(uint32_t index, SpanView<geom::URect> dam
 		uint32_t x1 = 0;
 		uint32_t y1 = 0;
 		for (auto &it : damage) {
+			if (it.x >= _extent.width || it.y >= _extent.height || it.width == 0 || it.height == 0
+					|| it.width > _extent.width - it.x || it.height > _extent.height - it.y) {
+				return Status::ErrorInvalidArguemnt;
+			}
 			if (it.x < x0) {
 				x0 = it.x;
 			}
@@ -207,11 +234,7 @@ Status EmboxSoftwareSwapchain::present(uint32_t index, SpanView<geom::URect> dam
 				y1 = it.y + it.height;
 			}
 		}
-		// Out to whole cache lines, 16 pixels: the copy below goes row by row into an uncached
-		// mapping, and a row that starts off an 8-byte boundary sends the kernel's memcpy to its
-		// byte loop - one uncached store a byte. A damage box at an odd x made present 3.5 ms on
-		// the Pi 4 where the same rows aligned take 0.5. The shadow holds the whole frame at the
-		// scanout's stride, so the extra pixels copied are the right ones.
+		// Align the copied damage to whole cache lines.
 		if (x1 > x0) {
 			x0 &= ~15U;
 			x1 = (x1 + 15U) & ~15U;
@@ -231,6 +254,7 @@ Status EmboxSoftwareSwapchain::present(uint32_t index, SpanView<geom::URect> dam
 	auto *dst = _owner->getMapping();
 	const uint32_t stride = _owner->getStride();
 
+#if !SPRT_EMBOX_NATIVE_FB
 	/* RGA (a DMA master) already wrote the visible frame straight to scanout; only the letterbox
 	 * strips the pass painted around the blit went through the CPU cache. Flush exactly those
 	 * rects; a steady game frame paints none and skips the ioctl entirely -- the old whole-fb clean
@@ -259,6 +283,7 @@ Status EmboxSoftwareSwapchain::present(uint32_t index, SpanView<geom::URect> dam
 		}
 		/* fall through to the CPU path on error */
 	}
+#endif
 	if (damage.empty()) {
 		::memcpy(dst, shadow, _shadowSize);
 	} else if (area.w > 0 && area.h > 0) {
@@ -270,6 +295,7 @@ Status EmboxSoftwareSwapchain::present(uint32_t index, SpanView<geom::URect> dam
 		}
 	}
 
+#if !SPRT_EMBOX_NATIVE_FB
 	// Uncached 1080p writes cost 30-80ms, so the mapping is cached and cleaned by hand instead.
 	if (damage.empty()) {
 		flushScanout(_owner->getFd(), dst, _shadowSize);
@@ -278,17 +304,34 @@ Status EmboxSoftwareSwapchain::present(uint32_t index, SpanView<geom::URect> dam
 				size_t(area.h - 1) * stride + size_t(area.w) * 4);
 	}
 
+#endif
+
+#if SPRT_EMBOX_NATIVE_FB
+	const auto copied = xenolith_embox_present_observed ? presentClockUs() : 0;
+#endif
 #ifdef FBIO_UPDATE
-	// Some scanouts need FBIO_UPDATE; live mappings return ENOTTY/ENOSYS
-	// and are already visible — do not fail the present.
+	// Staged framebuffers complete presentation through the update ioctl.
 	if (::ioctl(_owner->getFd(), FBIO_UPDATE, (unsigned long)(uintptr_t)&area) < 0
-			&& errno != ENOTTY && errno != ENOSYS) {
+#if !SPRT_EMBOX_NATIVE_FB
+			&& errno != ENOTTY && errno != ENOSYS
+#endif
+	) {
+#if SPRT_EMBOX_NATIVE_FB
+		if (xenolith_embox_present_observed) {
+			xenolith_embox_present_observed(errno, copied - start, presentClockUs() - copied);
+		}
+#endif
 		oslog::vperror(__SPRT_LOCATION, "EmboxSoftwareSwapchain",
 				"FBIO_UPDATE failed: ", errno);
 		return Status::ErrorUnknown;
 	}
 #else
 	(void)area;
+#endif
+#if SPRT_EMBOX_NATIVE_FB
+	if (xenolith_embox_present_observed) {
+		xenolith_embox_present_observed(0, copied - start, presentClockUs() - copied);
+	}
 #endif
 	static bool s_loggedFirstPresent = false;
 	if (!s_loggedFirstPresent) {
@@ -354,6 +397,19 @@ bool EmboxWindow::init(NotNull<EmboxContextController> c, Rc<WindowInfo> &&info)
 	_stride = finfo.line_length;
 	_extent = Extent2(vinfo.xres, vinfo.yres);
 
+#if SPRT_EMBOX_NATIVE_FB
+	static_assert(sizeof(fb_var_screeninfo) == 17 * sizeof(uint32_t));
+	if (vinfo.fmt != BGR888 || _extent.width == 0 || _extent.height == 0
+			|| _stride < uint64_t(_extent.width) * 4
+			|| uint64_t(_stride) * _extent.height > _mappingSize) {
+		::munmap(_mapping, _mappingSize);
+		::close(_fd);
+		_mapping = nullptr;
+		_fd = -1;
+		return false;
+	}
+	_directScanout = false;
+#else
 	// Probe the flush ioctl: success means cacheable DRAM scanout (rk3588).
 	// ENOSYS (QEMU ramfb) and firmware-composited fb stay on the shadow path.
 	// XL_DIRECT_FB=0 forces the shadow.
@@ -369,6 +425,8 @@ bool EmboxWindow::init(NotNull<EmboxContextController> c, Rc<WindowInfo> &&info)
 			_directScanout = true;
 		}
 	}
+#endif
+
 	s_theScanoutWindow = this;
 
 	info->rect.width = _extent.width;
@@ -384,11 +442,13 @@ bool EmboxWindow::init(NotNull<EmboxContextController> c, Rc<WindowInfo> &&info)
 	// fb actually took the flush ioctl - a firmware-composited scanout must not claim it.
 	auto caps = _directScanout ? WindowCapabilities::DirectOutput : WindowCapabilities::None;
 	if (!NativeWindow::init(c, sprt::move(info), caps)) {
-		teardown(); // drops s_theScanoutWindow; the fd and the mapping stay by design
+		teardown();
 		return false;
 	}
 
+#if !SPRT_EMBOX_NATIVE_FB
 	startUartInput();
+#endif
 	return true;
 }
 
@@ -451,9 +511,19 @@ void EmboxWindow::teardown() {
 		s_theScanoutWindow = nullptr;
 	}
 
-	// Do not munmap or close /dev/fb0. On bcm2711 the last close blanks HDMI,
-	// and process exit is exactly that last close. Scanout stays mapped for
-	// the life of the process; virtio-gpu is the same path.
+#if SPRT_EMBOX_NATIVE_FB
+	if (_mapping) {
+		::munmap(_mapping, _mappingSize);
+		_mapping = nullptr;
+		_mappingSize = 0;
+	}
+	if (_fd >= 0) {
+		::close(_fd);
+		_fd = -1;
+	}
+#else
+	// These scanouts retain their mapping for the process lifetime.
+#endif
 }
 
 namespace {

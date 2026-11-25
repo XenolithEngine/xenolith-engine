@@ -29,6 +29,8 @@
 #include "SPCoreCrypto.h" // crypto::isEqualConstantTime for the SPKI pin
 #include "SPPlatform.h" // sp::platform::clock / sleep
 
+#if !SPRT_WASM && MODULE_STAPPLER_CRYPTO_OPENSSL
+
 #include <openssl/ssl.h>
 #include <openssl/quic.h>
 #include <openssl/err.h>
@@ -39,10 +41,6 @@
 
 #include <sys/socket.h> // AF_UNSPEC, SOCK_DGRAM (via the sprt socket layer)
 #include <sys/time.h> // struct timeval (SSL_get_event_timeout)
-
-// Needs a kernel socket layer; wasm has none (the runtime socket backend answers ENOSYS), so the
-// scheme is absent there.
-#if !SPRT_WASM
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
 
@@ -738,7 +736,7 @@ void registerQuicTransport() { TransportRegistry::registerTransport(Rc<QuicTrans
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
 
-// Not available in this build: no kernel socket layer, so the scheme is absent.
+// This build omits the QUIC transport dependencies.
 void registerQuicTransport() { }
 
 } // namespace stappler::xenolith::remote

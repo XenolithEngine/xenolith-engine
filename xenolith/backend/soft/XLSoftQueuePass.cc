@@ -35,10 +35,14 @@
 #include <cmath>
 #include <cstdlib>
 
+#if SPRT_EMBOX_NATIVE_FB
+extern "C" void xenolith_embox_raster_observed(uint64_t, unsigned) __attribute__((weak));
+#endif
+
 namespace STAPPLER_VERSIONIZED stappler::xenolith::soft {
 
-#if SPRT_APPLE
-/* Mach-O cannot leave a weak symbol undefined outside a dylib, and no Apple device has an RGA. */
+#if SPRT_APPLE || SPRT_EMBOX_NATIVE_FB
+// These targets use CPU presentation without external scanout hooks.
 static constexpr int (*rga2_blit)(uintptr_t, uint32_t, uint32_t, int, int, int, int, uintptr_t,
 		uint32_t, uint32_t, int, int, int, int) = nullptr;
 static constexpr uintptr_t (*xenolith_soft_scanout_fb)(uint32_t *) = nullptr;
@@ -1263,6 +1267,11 @@ void QueuePassHandle::rasterizeAsync(Rc<core::FrameQueue> &&q, size_t index,
 
 void QueuePassHandle::handleSubpassRasterized(core::FrameQueue &q, TimeInterval elapsed,
 		SpanView<URect> areas, const raster::TilingStats &tiling) {
+#if SPRT_EMBOX_NATIVE_FB
+	if (xenolith_embox_raster_observed) {
+		xenolith_embox_raster_observed(elapsed.toMicros(), tiling.workers);
+	}
+#endif
 	QueuePassHandle_profileFrame(elapsed, areas, tiling, _frameSurface);
 
 	// The same span, charged to the budget independently of the profile.
@@ -1343,6 +1352,7 @@ void QueuePassHandle::finishSubmit(core::FrameQueue &q, bool success,
 
 } // namespace stappler::xenolith::soft
 
+#if !SPRT_EMBOX_NATIVE_FB
 // Read by the embox swapchain's present(): the last frame already reached the scanout, so the
 // shadow copy can be skipped (a cache clean is still needed).
 extern "C" int xenolith_soft_rga_direct_presented(void) {
@@ -1362,3 +1372,5 @@ extern "C" int xenolith_soft_rga_take_cpu_rects(uint32_t *out) {
 	}
 	return n;
 }
+
+#endif

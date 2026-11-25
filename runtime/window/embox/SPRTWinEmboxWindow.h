@@ -38,11 +38,7 @@ namespace sprt::window {
 class EmboxContextController;
 class EmboxWindow;
 
-// CPU presentation into the mmap'd framebuffer. virtio-gpu on qemu-armv8a is
-// B8G8R8X8, which is the layout the software rasterizer already produces.
-// The swapchain slot is a CPU shadow: rasterizing into live HDMI scanout
-// (bcm2711 mailbox FB) shows the white scene clear as a flash every frame.
-// present() copies the finished frame, then FBIO_UPDATE (ENOTTY on bcm2711).
+// The software swapchain presents private CPU images through fbdev.
 class EmboxSoftwareSurface final : public SoftwareSurface {
 public:
 	virtual ~EmboxSoftwareSurface();
@@ -69,12 +65,7 @@ public:
 protected:
 	EmboxWindow *_owner = nullptr;
 	Extent2 _extent;
-	/* CPU shadows: composed frames clear-then-draw off-screen. RGA video
-	 * writes the scanout and flags present() to skip the copy. Two, so
-	 * acquire() can hand one to the rasterizer while the other presents:
-	 * with a single image the frame pipeline serialized into the SUM of
-	 * the compose and render threads (measured 28 ms on zero3e) instead
-	 * of their max (12.6 ms) -- probes of 2026-09-23. */
+	// Two private images allow compose and presentation to overlap.
 	uint8_t *_shadows[2] = {nullptr, nullptr};
 	size_t _shadowSize = 0;
 };
