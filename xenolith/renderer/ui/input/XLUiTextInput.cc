@@ -24,6 +24,7 @@
 #include "XLDropTarget.h"
 #include "XLAction.h"
 #include "XLDirector.h"
+#include "XLAppThread.h"
 #include "XLInheritedStyle.h" // the colour a Label actually paints with
 #include "XLUiTextDocument.h" // TextDocument::diff - what the platform echo changed
 #include "XLSelectionSystem.h"
@@ -551,12 +552,19 @@ bool TextInput::init() {
 
 	_listener->setCursor(WindowCursor::Text);
 
-	// Tap outside the field releases input. Priority 1 puts it above the scene graph, and its touch
-	// filter accepts only points outside the widget.
+	// Outside taps run before scene listeners; let another field acquire input before blurring.
 	_focusListener = addSystem(Rc<InputListener>::create());
 	_focusListener->setPriority(1);
 	_focusListener->addTapRecognizer([this](const GestureTap &) {
-		blur();
+		if (_director && _handler.isActive()) {
+			auto generation = _focusGeneration;
+			_director->getApplication()->performOnAppThread([this, generation] {
+				if (_director && _handler.isActive()
+						&& _focusGeneration == generation) {
+					blur();
+				}
+			}, this, true);
+		}
 		return true;
 	}, InputTapInfo{makeButtonMask({InputMouseButton::Touch, InputMouseButton::MouseLeft}), 1});
 	_focusListener->setTouchFilter(
@@ -1177,6 +1185,7 @@ bool TextInput::handleTextDrop(const DragEvent &event) {
 }
 
 void TextInput::focus() {
+	++_focusGeneration;
 	if (!isEnabled() || isReadOnly() || _handler.isActive()) {
 		return;
 	}
@@ -1184,6 +1193,7 @@ void TextInput::focus() {
 }
 
 void TextInput::blur() {
+	++_focusGeneration;
 	if (_handler.isActive()) {
 		_handler.cancel();
 	}
@@ -1332,6 +1342,7 @@ void TextInput::updateInteractiveState() {
 }
 
 void TextInput::acquireInput(TextCursor cursor) {
+	++_focusGeneration;
 	if (!_director) {
 		return;
 	}

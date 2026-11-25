@@ -509,6 +509,7 @@ protected:
 
 	// see pendingCursor()
 	TextCursor _pendingCursor = TextCursor::InvalidCursor;
+	uint64_t _focusGeneration = 0;
 
 	bool _focused = false;
 	bool _dragSelecting = false;

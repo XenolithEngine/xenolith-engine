@@ -80,7 +80,7 @@ bool TextInputManager::init(NotNull<Director> d) {
 }
 
 bool TextInputManager::run(TextInputHandler *h, TextInputRequest &&req) {
-	handleOcclusion(_requestSerial, {});
+	// Coverage belongs to the window until the platform publishes replacement geometry.
 	_requestTags.clear();
 	auto oldH = _handler;
 	_handler = h;
