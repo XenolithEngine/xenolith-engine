@@ -513,8 +513,8 @@ __SPRT_C_FUNC __SPRT_FALLBACK_ATTR(const) int *__SPRT_ID(__errno_location)(void)
 #elif SPRT_APPLE
 	return __error();
 #elif SPRT_EMBOX
-	// Embox keeps errno in the task resource block; there is no __errno().
-	return ::task_self_resource_errno();
+	// The selected Embox errno module owns the storage.
+	return &errno;
 #elif SPRT_NUTTX
 	return ::__errno();
 #else

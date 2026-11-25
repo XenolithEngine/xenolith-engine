@@ -3,14 +3,7 @@ Copyright (c) 2026 Xenolith Team <admin@xenolith.studio>
 SPDX-License-Identifier: MIT
 **/
 
-// Embox already ships dlfcn, BSD sockets, locale, and C99 libm (often as
-// clang __builtin_* macros). Do not redeclare those — Embox <dlfcn.h> has no
-// extern "C" guard, and <math.h> macros expand cbrt/exp2/hypot into builtins.
-//
-// __cxa_thread_atexit: libc++abi drops cxa_thread_atexit.cpp when
-// CMAKE_SYSTEM_NAME=Generic. Embox pthread_key_create ignores the destructor,
-// so this list is drained only if something calls the key dtor by hand; it
-// still has to exist for libc++ static locals.
+// Thread exit drains language destructors before releasing their TLS storage.
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -90,6 +83,7 @@ struct CxaAtexitEntry {
 };
 
 pthread_key_t s_cxaThreadKey;
+static bool s_cxaThreadInitialized = false;
 pthread_once_t s_cxaThreadOnce = PTHREAD_ONCE_INIT;
 
 void cxaThreadAtexitDrain(void *head) {
@@ -104,7 +98,12 @@ void cxaThreadAtexitDrain(void *head) {
 	}
 }
 
-void cxaThreadAtexitInit() { pthread_key_create(&s_cxaThreadKey, cxaThreadAtexitDrain); }
+void cxaThreadAtexitInit() {
+	if (pthread_key_create(&s_cxaThreadKey, cxaThreadAtexitDrain) != 0) {
+		abort();
+	}
+	__atomic_store_n(&s_cxaThreadInitialized, true, __ATOMIC_RELEASE);
+}
 
 } // namespace
 
@@ -121,3 +120,19 @@ extern "C" int __cxa_thread_atexit(void (*dtor)(void *), void *arg, void * /*dso
 	pthread_setspecific(s_cxaThreadKey, entry);
 	return 0;
 }
+
+#if SPRT_EMBOX_UPSTREAM
+extern "C" void __sprt_embox_run_cxa_dtors(void) {
+	if (!__atomic_load_n(&s_cxaThreadInitialized, __ATOMIC_ACQUIRE)) {
+		return;
+	}
+	for (unsigned iteration = 0; iteration < 4; ++iteration) {
+		auto *head = pthread_getspecific(s_cxaThreadKey);
+		if (!head) {
+			break;
+		}
+		pthread_setspecific(s_cxaThreadKey, nullptr);
+		cxaThreadAtexitDrain(head);
+	}
+}
+#endif

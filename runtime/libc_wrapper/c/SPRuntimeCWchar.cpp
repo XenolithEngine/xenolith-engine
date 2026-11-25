@@ -72,9 +72,14 @@ extern wint_t (*_towctrans_l)(wint_t __wc, wctrans_t __transform, locale_t __l);
 
 static_assert(sizeof(mbstate_t) == sizeof(__SPRT_MBSTATE_NAME));
 static_assert(alignof(mbstate_t) == alignof(__SPRT_MBSTATE_NAME));
+#if SPRT_EMBOX_UPSTREAM
+static_assert(sizeof(wctype_t) <= sizeof(__sprt_wctype_t));
+static_assert(sizeof(wctrans_t) <= sizeof(__sprt_wctrans_t));
+#else
 static_assert(sizeof(wctype_t) == sizeof(__sprt_wctype_t));
-static_assert(sizeof(wint_t) == sizeof(__sprt_wint_t));
 static_assert(sizeof(wctrans_t) == sizeof(__sprt_wctrans_t));
+#endif
+static_assert(sizeof(wint_t) == sizeof(__sprt_wint_t));
 static_assert(WEOF == __SPRT_WEOF);
 
 namespace sprt {

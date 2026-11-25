@@ -41,10 +41,10 @@ SPRT_UNUSED static struct tm getNativeTm(const struct __SPRT_TM_NAME *_tm) {
 		.tm_yday = _tm->tm_yday,
 		.tm_isdst = _tm->tm_isdst,
 #if !SPRT_WINDOWS
-		// Embox's struct tm is the Linux one since its libc became musl's
-		// (xenolith-os BF-54): a long tm_gmtoff and tm_zone, not an int alone.
 		.tm_gmtoff = _tm->tm_gmtoff,
+#if !SPRT_EMBOX_UPSTREAM
 		.tm_zone = (char *)_tm->tm_zone,
+#endif
 #endif
 	};
 	return target;
@@ -62,7 +62,11 @@ SPRT_UNUSED static void getRuntimeTm(struct __SPRT_TM_NAME *_tm, const struct tm
 	_tm->tm_isdst = native.tm_isdst;
 #if !SPRT_WINDOWS
 	_tm->tm_gmtoff = native.tm_gmtoff;
+#if SPRT_EMBOX_UPSTREAM
+	_tm->tm_zone = nullptr;
+#else
 	_tm->tm_zone = native.tm_zone;
+#endif
 #else
 	_tm->tm_gmtoff = 0;
 	_tm->tm_zone = 0;

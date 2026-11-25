@@ -25,18 +25,11 @@ CONFIG_FILE := $(OUT)/embox-config.mk
 -include $(ARCH_FLAGS_FILE)
 -include $(CONFIG_FILE)
 
-# Those flags are the kernel's build.conf, and part of them is about the kernel only (BF-90):
-#   -O<n>, -g<n>      the kernel's own build level. The app's comes from make/os/embox.mk
-#                     (-O2 for RELEASE=1, -g -O0 otherwise), and the kernel's, placed after it,
-#                     won: a QEMU export (-O0 -g3) made every release app an -O0 one.
-#   -mstrict-align    before the kernel's MMU is on all memory is Device memory, where an
-#                     unaligned access faults. An app runs long after that, on cacheable Normal
-#                     memory; with the flag, every vector store the compiler cannot prove aligned
-#                     is split into byte stores (~1 GB/s a thread for a fill, BF-89). The one device
-#                     mapping an app writes, the framebuffer, it writes with the kernel's memcpy.
-#   -mtune=<cpu>      the board the export came from; the same objects link into every board's
-#                     image. target-embox-user drops the last two for the same reasons.
+# Application optimization and alignment come from its build profile.
 EMBOX_KERNEL_ONLY_FLAGS := -O% -g -g% -mstrict-align -mtune=%
+ifeq ($(SP_ARCH),aarch64)
+EMBOX_KERNEL_ONLY_FLAGS += -mabi=lp64
+endif
 EMBOX_ARCHCPUFLAGS := $(filter-out $(EMBOX_KERNEL_ONLY_FLAGS),$(EMBOX_ARCHCPUFLAGS))
 EMBOX_ARCHCFLAGS := $(filter-out $(EMBOX_KERNEL_ONLY_FLAGS),$(EMBOX_ARCHCFLAGS))
 EMBOX_ARCHCXXFLAGS := $(filter-out $(EMBOX_KERNEL_ONLY_FLAGS),$(EMBOX_ARCHCXXFLAGS))
@@ -182,6 +175,9 @@ $(OUT)/toolchain-libs.cmake: $(THIS_FILE)
 	@echo 'set(CMAKE_INSTALL_INCLUDEDIR "$${CMAKE_CURRENT_LIST_DIR}/usr/include")' >> $@
 	@echo 'set(CMAKE_POSITION_INDEPENDENT_CODE OFF)' >> $@
 
+EMBOX_NATIVE_FB ?= 0
+EMBOX_UPSTREAM ?= 0
+
 # --- app-facing target.mk -------------------------------------------------
 # The descriptor the rest of the make-system consumes (TARGET_SYSROOT /
 # TARGET_SYSTEM=Embox triggers make/os/embox.mk via apply-toolchain.mk).
@@ -191,6 +187,7 @@ $(OUT)/target.mk: $(THIS_FILE) $(ARCH_FLAGS_FILE) $(CONFIG_FILE)
 	@echo 'Build $@'
 	@echo 'TARGET_SYSROOT := $$(patsubst %/,%,$$(dir $$(lastword $$(MAKEFILE_LIST))))' > $@
 	@echo 'TARGET_SYSTEM := Embox' >> $@
+	@echo 'TARGET_EMBOX_UPSTREAM := $(EMBOX_UPSTREAM)' >> $@
 	@echo 'TARGET_ARCH := $(SP_ARCH)' >> $@
 	@echo 'TARGET_NAME := $(EMBOX_TARGET)' >> $@
 	@echo '# Embox per-board arch flags (extracted from the export Make.defs):' >> $@
@@ -219,21 +216,23 @@ $(OUT)/target.mk: $(THIS_FILE) $(ARCH_FLAGS_FILE) $(CONFIG_FILE)
 	@echo 'TARGET_INCLUDE_DIR_LIBC := $$(TARGET_SYSROOT)/sysroot/usr/include' >> $@
 	@echo 'TARGET_LIB_DIR_LIBC := $$(TARGET_SYSROOT)/sysroot/usr/lib' >> $@
 	@echo 'endif' >> $@
-	@echo 'TARGET_INCLUDE_DIR := $$(TARGET_INCLUDE_DIR_LIBC)' >> $@
+	@echo 'TARGET_INCLUDE_DIR := $$(TARGET_SYSROOT)/usr/include $$(TARGET_INCLUDE_DIR_LIBC)' >> $@
 	@echo 'TARGET_LIB_DIR := $$(TARGET_SYSROOT)/usr/lib' >> $@
 	@echo 'TARGET_GENERAL_LDFLAGS := --target=$(EMBOX_TARGET) -resource-dir $$(TARGET_SYSROOT)/lib/clang -L$$(TARGET_SYSROOT)/usr/lib -L$$(TARGET_LIB_DIR_LIBC)' >> $@
+	@echo 'TARGET_GENERAL_CFLAGS += -DSPRT_EMBOX_NATIVE_FB=$(EMBOX_NATIVE_FB) -DSPRT_EMBOX_UPSTREAM=$(EMBOX_UPSTREAM)' >> $@
+	@echo 'TARGET_GENERAL_CXXFLAGS += -DSPRT_EMBOX_NATIVE_FB=$(EMBOX_NATIVE_FB) -DSPRT_EMBOX_UPSTREAM=$(EMBOX_UPSTREAM)' >> $@
 	@echo 'TARGET_EXEC_CFLAGS :=' >> $@
 	@echo 'TARGET_EXEC_CXXFLAGS :=' >> $@
 	@echo 'TARGET_EXEC_LDFLAGS :=' >> $@
 	@echo 'TARGET_LIB_CFLAGS :=' >> $@
 	@echo 'TARGET_LIB_CXXFLAGS :=' >> $@
 	@echo 'TARGET_LIB_LDFLAGS :=' >> $@
-	@echo 'TARGET_GENERAL_CFLAGS += -idirafter $$(TARGET_INCLUDE_DIR_LIBC)' >> $@
+	@echo 'TARGET_GENERAL_CFLAGS += -idirafter $$(TARGET_INCLUDE_DIR_LIBC) -idirafter $$(TARGET_SYSROOT)/usr/include' >> $@
 	@echo '# TARGET_LAVAPIPE_LDFLAGS, when the target carries lavapipe (EMBOX_LAVAPIPE=1)' >> $@
 	@echo '-include $$(TARGET_SYSROOT)/lavapipe.mk' >> $@
 	@echo '# TARGET_VENUS_LDFLAGS, when the target carries Venus (EMBOX_VENUS=1)' >> $@
 	@echo '-include $$(TARGET_SYSROOT)/venus.mk' >> $@
-	@echo 'TARGET_GENERAL_CXXFLAGS += -idirafter $$(TARGET_INCLUDE_DIR_LIBC)' >> $@
+	@echo 'TARGET_GENERAL_CXXFLAGS += -idirafter $$(TARGET_INCLUDE_DIR_LIBC) -idirafter $$(TARGET_SYSROOT)/usr/include' >> $@
 
 # simde (SIMD-everywhere) is a header-only dependency the geom SIMD headers
 # pull (<simde/x86/sse.h>, <simde/arm/neon.h>). Build+install it through its
@@ -525,6 +524,13 @@ $(OUT)/sysroot/usr/include/wchar_extras.h:
 		'#ifdef __cplusplus' \
 		'extern "C" {' \
 		'#endif' \
+		'size_t mbsnrtowcs(wchar_t *, const char **, size_t, size_t, mbstate_t *);' \
+		'size_t wcsnrtombs(char *, const wchar_t **, size_t, size_t, mbstate_t *);' \
+		'int vwprintf(const wchar_t *, va_list);' \
+		'int vfwprintf(FILE *, const wchar_t *, va_list);' \
+		'int vwscanf(const wchar_t *, va_list);' \
+		'int vfwscanf(FILE *, const wchar_t *, va_list);' \
+		'int vswscanf(const wchar_t *, const wchar_t *, va_list);' \
 		'wint_t getwc_unlocked(FILE *);' \
 		'wint_t getwchar_unlocked(void);' \
 		'wint_t fgetwc_unlocked(FILE *);' \

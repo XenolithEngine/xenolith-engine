@@ -43,6 +43,7 @@
 # land it under lib/linux/ — we find the archive rather than hard-coding).
 
 .DEFAULT_GOAL := all
+COMPILER_RT_RULES := $(abspath $(lastword $(MAKEFILE_LIST)))
 
 include ../common/utils/detect-platform.mk
 include ../common/utils/init-shell.mk
@@ -54,12 +55,14 @@ LLVM_SRC  ?= $(if $(wildcard $(LIB_SRC_DIR)/llvm-project/compiler-rt),$(LIB_SRC_
 TARGET_LIB_DIR := $(TOOLCHAIN_OUTPUT_DIR)/sysroot/usr/lib
 EMBOX_INCLUDE := $(TOOLCHAIN_OUTPUT_DIR)/sysroot/usr/include
 
-BUILTINS_CACHE_KEY := $(shell $(HOST_CLANG) --version 2>/dev/null | head -1 | python3 -c 'import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest()[:16])')
+EMBOX_COMPILER_RT_MARCH ?= armv8-a
+BUILTINS_CACHE_KEY := $(shell python3 $(dir $(COMPILER_RT_RULES))cache-key.py "$(HOST_CLANG)" "$(TOOLCHAIN_OUTPUT_DIR)/embox-export.sha256" "$(LLVM_SRC)" "$(EMBOX_COMPILER_RT_MARCH)")
+ifeq ($(BUILTINS_CACHE_KEY),)
+$(error Cannot identify compiler-rt inputs)
+endif
 EMBOX_BUILTINS_CACHE_DIR ?= $(TOOLCHAIN_OUTPUT_DIR)/_compiler-rt-cache-$(SP_ARCH)-$(BUILTINS_CACHE_KEY)
 BUILTINS_LIB := $(EMBOX_BUILTINS_CACHE_DIR)/libclang_rt.builtins-$(SP_ARCH).a
 SME_STUB_LIB := $(EMBOX_BUILTINS_CACHE_DIR)/libsme_stub.a
-
-EMBOX_COMPILER_RT_MARCH ?= armv8-a
 
 all:
 	@mkdir -p $(TARGET_LIB_DIR)

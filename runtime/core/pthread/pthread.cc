@@ -51,6 +51,13 @@ extern "C" bool __sprt_malloc_thread_attach(void) __SPRT_NOEXCEPT;
 
 __SPRT_C_FUNC __sprt_native_thread_id_t __libc_main_thread;
 
+#if SPRT_EMBOX_UPSTREAM
+extern "C" void __sprt_embox_run_cxa_dtors(void);
+namespace sprt {
+void __emutls_release_self();
+}
+#endif
+
 namespace sprt::_thread {
 
 thread_local __thread_slot tl_self;
@@ -153,6 +160,9 @@ static SPRT_RUNTHREAD_CALLCONV thread_result_t __runthead(void *arg) {
 	tl_self.thread = thread;
 
 	if (!thread->registerThread()) {
+#if SPRT_EMBOX_UPSTREAM
+		__sprt_embox_run_cxa_dtors();
+#endif
 		// The pool's key destructors run here: a heap the allocator keeps per thread is released
 		// only by its own thread.
 		if (thread->threadMemPool) {
@@ -178,6 +188,10 @@ static SPRT_RUNTHREAD_CALLCONV thread_result_t __runthead(void *arg) {
 	if (__sprt_setjmp(thread->jmpToRunthread) == 0) {
 		thread->arg = thread->cb(thread);
 	}
+
+#if SPRT_EMBOX_UPSTREAM
+	__sprt_embox_run_cxa_dtors();
+#endif
 
 	unique_lock globalLock(s_handlePool.mutex);
 	s_handlePool.activeThreads.erase(tid);
@@ -278,7 +292,13 @@ static void __detachAndDeallocateThread(thread_t *thread, unique_lock<qmutex> *e
 	unique_lock lock(s_handlePool.mutex);
 
 	if (thread->handle) {
+#if SPRT_EMBOX_UPSTREAM
+		if (!hasFlag(thread->attr.attr, ThreadAttrFlags::Unmanaged)) {
+			native::__closeNativeHandle(thread->handle);
+		}
+#else
 		native::__closeNativeHandle(thread->handle);
+#endif
 		thread->handle = nullptr;
 	}
 
@@ -312,6 +332,9 @@ static void destroyThisThread() {
 	thread->state.set_and_signal(thread_t::StateFinalized);
 
 	__detachAndDeallocateThread(thread, nullptr);
+#if SPRT_EMBOX_UPSTREAM
+	::sprt::__emutls_release_self();
+#endif
 };
 
 static bool attachExternalThread(thread_t *thread) {

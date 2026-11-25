@@ -22,6 +22,17 @@ THE SOFTWARE.
 
 #include <sprt/c/__sprt_langinfo.h>
 
+#if SPRT_EMBOX_UPSTREAM
+namespace sprt {
+char *__nl_langinfo_default(__SPRT_ID(nl_item) item);
+__SPRT_C_FUNC char *__SPRT_ID(nl_langinfo)(__SPRT_ID(nl_item) item) {
+	return __nl_langinfo_default(item);
+}
+__SPRT_C_FUNC char *__SPRT_ID(nl_langinfo_l)(__SPRT_ID(nl_item) item, __SPRT_ID(locale_t)) {
+	return __nl_langinfo_default(item);
+}
+} // namespace sprt
+#else
 #include <langinfo.h>
 #if SPRT_APPLE
 #include <xlocale.h>
@@ -115,3 +126,5 @@ __SPRT_C_FUNC char *__SPRT_ID(nl_langinfo_l)(__SPRT_ID(nl_item) item, __SPRT_ID(
 }
 
 } // namespace sprt
+
+#endif

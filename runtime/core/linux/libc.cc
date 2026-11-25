@@ -44,9 +44,7 @@ namespace sprt {
 static __plock_storage s_plockStorage;
 
 #if SPRT_EMBOX
-// core/embox/emutls.cc: the calling thread's thread_local objects. Embox runs no
-// pthread key destructors, so this, the last thing a thread does before it ends,
-// is where they are given back.
+// Release storage after language and runtime key destructors finish.
 void __emutls_release_self();
 #endif
 

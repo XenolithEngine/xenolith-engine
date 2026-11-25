@@ -97,8 +97,11 @@ static int __createThread(thread_t *thread, const attr_t *__SPRT_RESTRICT attr,
 	pthread_attr_t pattr;
 	pthread_attr_init(&pattr);
 
-	// create thread as detached to use custom join implementation
+#if SPRT_EMBOX_UPSTREAM
+	pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_JOINABLE);
+#else
 	pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+#endif
 
 	if (hasFlag(attr->attr, ThreadAttrFlags::ExplicitSched)) {
 #ifndef SPRT_ANDROID
@@ -123,9 +126,17 @@ static int __createThread(thread_t *thread, const attr_t *__SPRT_RESTRICT attr,
 	}
 
 	if (hasFlag(attr->attr, ThreadAttrFlags::StackPointerCustomized)) {
-		pthread_attr_setstack(&pattr, attr->stack, attr->stackSize);
+		int result = pthread_attr_setstack(&pattr, attr->stack, attr->stackSize);
+		if (result) {
+			pthread_attr_destroy(&pattr);
+			return result;
+		}
 	} else if (hasFlag(attr->attr, ThreadAttrFlags::StackSizeCustomized)) {
-		pthread_attr_setstacksize(&pattr, attr->stackSize);
+		int result = pthread_attr_setstacksize(&pattr, attr->stackSize);
+		if (result) {
+			pthread_attr_destroy(&pattr);
+			return result;
+		}
 	}
 
 	pthread_t pthread;
@@ -210,10 +221,22 @@ static bool __initNativeHandle(thread_t *thread) {
 	return true;
 }
 
+#if SPRT_EMBOX_UPSTREAM
+static void __closeNativeHandle(void *handle) {
+	if (handle) {
+		pthread_detach(static_cast<pthread_t>(handle));
+	}
+}
+static void __waitNativeThread(void *&handle) {
+	if (handle) {
+		pthread_join(static_cast<pthread_t>(handle), nullptr);
+		handle = nullptr;
+	}
+}
+#else
 static void __closeNativeHandle(void *handle) { }
-
-// The joiner frees a finalized thread at once: nothing of it outlives its finalization here.
 static void __waitNativeThread(void *) { }
+#endif
 
 static bool __isNativeHandleValid(thread_t *thread) { return thread->handle; }
 
@@ -246,7 +269,13 @@ SPRT_UNUSED static bool validate_attr_setguardsize(size_t size) { return true; }
 
 SPRT_UNUSED static bool validate_attr_setstacksize(size_t size) { return true; }
 
-SPRT_UNUSED static bool validate_attr_setstack(void *, size_t) { return true; }
+SPRT_UNUSED static bool validate_attr_setstack(void *, size_t) {
+#if SPRT_EMBOX_UPSTREAM
+	return false;
+#else
+	return true;
+#endif
+}
 
 SPRT_UNUSED static bool validate_attr_setschedpolicy(int) { return true; }
 

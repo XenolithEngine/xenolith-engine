@@ -25,6 +25,13 @@ THE SOFTWARE.
 
 #include <sprt/c/bits/__sprt_config.h>
 
+#ifndef SPRT_EMBOX_UPSTREAM
+#define SPRT_EMBOX_UPSTREAM 0
+#endif
+#ifndef SPRT_EMBOX_NATIVE_FB
+#define SPRT_EMBOX_NATIVE_FB 0
+#endif
+
 // The platforms and the architectures: SPRT_<PLATFORM>, __SPRT_PLATFORM_NAME/_ID,
 // __SPRT_ARCH_NAME/_ID and their lists, generated from runtime/kdl/abi/bits/__sprt_targets.kdl.
 #include <sprt/gen/c/bits/__sprt_targets.h>

@@ -74,6 +74,7 @@ static_assert(sizeof(::regex_t) <= sizeof(__SPRT_ID(regex_t)),
 static_assert(sizeof(regoff_t) <= sizeof(__SPRT_ID(regoff_t)),
 		"native regoff_t is wider than SPRT's");
 
+#if !SPRT_EMBOX_UPSTREAM
 static_assert(__SPRT_REG_EXTENDED == REG_EXTENDED && __SPRT_REG_ICASE == REG_ICASE
 				&& __SPRT_REG_NEWLINE == REG_NEWLINE && __SPRT_REG_NOSUB == REG_NOSUB,
 		"REG_* compile flags differ from native");
@@ -97,6 +98,8 @@ static_assert(__SPRT_FNM_CASEFOLD == FNM_CASEFOLD, "FNM_CASEFOLD differs from na
 // glob_t + GLOB_* are validated against the native <glob.h> everywhere it is
 // reachable (Android borrows musl's glob, so its layout is checked in
 // SPRuntimeCGlobMusl.c instead).
+#endif
+
 #if !SPRT_ANDROID && !SPRT_HOSTED_RTOS
 static_assert(sizeof(__SPRT_ID(glob_t)) == sizeof(::glob_t), "glob_t size differs from native");
 static_assert(__builtin_offsetof(__SPRT_ID(glob_t), gl_pathc)
@@ -124,6 +127,10 @@ static_assert(__SPRT_GLOB_TILDE_CHECK == GLOB_TILDE_CHECK, "GLOB_TILDE_CHECK dif
 #endif
 #endif // !SPRT_ANDROID
 
+#if SPRT_EMBOX_UPSTREAM
+extern "C" int __sprt_musl_fnmatch(const char *, const char *, int);
+#endif
+
 namespace sprt {
 
 // lcc/e2k: umbrella-обёртки инлайнятся полностью (сборка с -O1), слабых копий
@@ -133,7 +140,15 @@ namespace sprt {
 
 __SPRT_C_FUNC int __SPRT_ID(
 		regcomp)(__SPRT_ID(regex_t) * __preg, const char *__pattern, int __cflags) {
+#if SPRT_EMBOX_UPSTREAM
+	int flags = (__cflags & __SPRT_REG_EXTENDED ? REG_EXTENDED : 0)
+			| (__cflags & __SPRT_REG_ICASE ? REG_ICASE : 0)
+			| (__cflags & __SPRT_REG_NEWLINE ? REG_NEWLINE : 0)
+			| (__cflags & __SPRT_REG_NOSUB ? REG_NOSUB : 0);
+	return ::regcomp((::regex_t *)__preg, __pattern, flags) ? __SPRT_REG_BADPAT : 0;
+#else
 	return __SPRT_LIBC(regcomp)((::regex_t *)__preg, __pattern, __cflags);
+#endif
 }
 
 __SPRT_C_FUNC int __SPRT_ID(regexec)(const __SPRT_ID(regex_t) * __preg, const char *__string,
@@ -176,7 +191,11 @@ __SPRT_C_FUNC void __SPRT_ID(regfree)(__SPRT_ID(regex_t) * __preg) {
 }
 
 __SPRT_C_FUNC int __SPRT_ID(fnmatch)(const char *__pattern, const char *__string, int __flags) {
+#if SPRT_EMBOX_UPSTREAM
+	return __sprt_musl_fnmatch(__pattern, __string, __flags);
+#else
 	return __SPRT_LIBC(fnmatch)(__pattern, __string, __flags);
+#endif
 }
 
 __SPRT_C_FUNC int __SPRT_ID(glob)(const char *__pattern, int __flags,

@@ -32,12 +32,7 @@ THE SOFTWARE.
 
 #include <math.h>
 
-// On Embox <math.h> is musl's (the kernel's libm is, since xenolith-os BF-54),
-// so every check below holds there as it does on Linux.
-
-// NuttX declares none of the MATH_* error-reporting bits, so there is nothing
-// to pin against there. Named rather than a bare #ifdef so the check stays
-// unconditional everywhere else, and comes back the moment NuttX grows them.
+// Validate shared constants against the selected platform math library.
 #if !SPRT_NUTTX || defined(MATH_ERRNO)
 static_assert(MATH_ERRNO == __SPRT_MATH_ERRNO);
 static_assert(MATH_ERREXCEPT == __SPRT_MATH_ERREXCEPT);
@@ -47,11 +42,13 @@ static_assert(math_errhandling == __SPRT_math_errhandling);
 #endif
 #endif
 
+#if !SPRT_EMBOX_UPSTREAM
 static_assert(FP_NAN == __SPRT_FP_NAN);
 static_assert(FP_INFINITE == __SPRT_FP_INFINITE);
 static_assert(FP_ZERO == __SPRT_FP_ZERO);
 static_assert(FP_SUBNORMAL == __SPRT_FP_SUBNORMAL);
 static_assert(FP_NORMAL == __SPRT_FP_NORMAL);
+#endif
 
 static_assert(M_E == __SPRT_M_E);
 static_assert(M_LOG2E == __SPRT_M_LOG2E);
@@ -77,6 +74,24 @@ static_assert(HUGE_VALL == __SPRT_HUGE_VALL);
 
 namespace sprt {
 
+#if __STDC_HOSTED__ == 1
+[[maybe_unused]]
+static int runtimeFpClass(int value) {
+#if SPRT_EMBOX_UPSTREAM
+	switch (value) {
+	case FP_NAN: return __SPRT_FP_NAN;
+	case FP_INFINITE: return __SPRT_FP_INFINITE;
+	case FP_ZERO: return __SPRT_FP_ZERO;
+	case FP_SUBNORMAL: return __SPRT_FP_SUBNORMAL;
+	default: return __SPRT_FP_NORMAL;
+	}
+#else
+	return value;
+#endif
+}
+#endif
+
+
 // The freestanding targets (Windows, wasm, Embox EL0) forward to the
 // __fpclassify*/__signbit* helpers their own libm exports -- musl's, for the two
 // that link runtime_musl_libc. The generic branches below need an `fpclassify`
@@ -88,27 +103,27 @@ __SPRT_C_FUNC int __SPRT_ID(__fpclassify)(double v) {
 #elif SPRT_WINDOWS || SPRT_WASM || SPRT_EL0_LIBC
 	return ::__fpclassify(v);
 #elif defined(fpclassify)
-	return fpclassify(v);
+	return runtimeFpClass(fpclassify(v));
 #else
-	return ::fpclassify(v);
+	return runtimeFpClass(::fpclassify(v));
 #endif
 }
 __SPRT_C_FUNC int __SPRT_ID(__fpclassifyf)(float v) {
 #if SPRT_APPLE || SPRT_WINDOWS || SPRT_WASM || SPRT_EL0_LIBC
 	return ::__fpclassifyf(v);
 #elif defined(fpclassify)
-	return fpclassify(v);
+	return runtimeFpClass(fpclassify(v));
 #else
-	return ::fpclassify(v);
+	return runtimeFpClass(::fpclassify(v));
 #endif
 }
 __SPRT_C_FUNC int __SPRT_ID(__fpclassifyl)(long double v) {
 #if SPRT_APPLE || SPRT_WINDOWS || SPRT_WASM || SPRT_EL0_LIBC
 	return ::__fpclassifyl(v);
 #elif defined(fpclassify)
-	return fpclassify(v);
+	return runtimeFpClass(fpclassify(v));
 #else
-	return ::fpclassify(v);
+	return runtimeFpClass(::fpclassify(v));
 #endif
 }
 

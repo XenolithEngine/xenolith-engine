@@ -26,6 +26,7 @@ include ../common/configure.mk
 
 CONFIGURE := \
 	$(CONFIGURE_CMAKE) \
+	-DSPIRV_HEADERS_ENABLE_TESTS=OFF \
 
 all:
 	$(call rule_rm,$(LIBNAME))

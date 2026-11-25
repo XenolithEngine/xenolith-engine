@@ -277,7 +277,15 @@ __SPRT_C_FUNC char *__SPRT_ID(
 #if SPRT_ANDROID && !defined(__LP64__)
 	return ::asctime64_r(&native, buf);
 #else
+#if SPRT_EMBOX_UPSTREAM
+	if (__SPRT_ID(strftime)(buf, 26, "%a %b %e %H:%M:%S %Y\n", ts) == 0) {
+		*__sprt___errno_location() = EOVERFLOW;
+		return nullptr;
+	}
+	return buf;
+#else
 	return __SPRT_LIBC(asctime_r)(&native, buf);
+#endif
 #endif
 #endif
 }
