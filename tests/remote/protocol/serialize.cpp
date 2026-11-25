@@ -81,13 +81,14 @@ void performSerializeTests() {
 					"values");
 		}
 		for (auto pair : {Pair<const char *, int64_t>{"v", 2}, {"w", 0}, {"serial", 0},
-				 {"layout", 9}, {"flags", 64}, {"return", 4}}) {
+				 {"layout", 9}, {"flags", 128}, {"return", 4}}) {
 			auto bad = value;
 			bad.setInteger(pair.second, pair.first);
 			check(!deserializeTextInputHints(bad, window, serial, decoded),
 					"serialize: hints reject unknown schema, enums and flags");
 		}
-		for (auto flag : {core::TextInputHintFlags::StartSymbols, core::TextInputHintFlags::StartMore}) {
+		for (auto flag : {core::TextInputHintFlags::StartSymbols, core::TextInputHintFlags::StartMore,
+				 core::TextInputHintFlags::StartCaps}) {
 			auto page = hints;
 			page.layout = core::TextInputLayout::Text;
 			page.flags = flag;

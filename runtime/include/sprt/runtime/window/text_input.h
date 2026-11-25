@@ -108,6 +108,7 @@ enum class TextInputHintFlags : uint8_t {
 	IPv6Zone = 8,
 	StartSymbols = 16,
 	StartMore = 32,
+	StartCaps = 64,
 };
 SPRT_DEFINE_ENUM_AS_MASK(TextInputHintFlags)
 
