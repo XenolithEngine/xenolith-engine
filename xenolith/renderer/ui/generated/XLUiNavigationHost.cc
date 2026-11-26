@@ -139,6 +139,17 @@ public:
 static NavigationLayout *navigationLayout(basic2d::SceneLayout2d *layout) {
 	return dynamic_cast<NavigationLayout *>(layout);
 }
+static NavigationLayout *navigationTop(const Vector<Rc<basic2d::SceneLayout2d>> &layouts) {
+	for (auto it = layouts.rbegin(); it != layouts.rend(); ++it) {
+		if (auto item = navigationLayout(it->get())) { return item; }
+	}
+	return nullptr;
+}
+static size_t navigationCount(const Vector<Rc<basic2d::SceneLayout2d>> &layouts) {
+	size_t count = 0;
+	for (auto &layout : layouts) { count += navigationLayout(layout) != nullptr; }
+	return count;
+}
 NavigationHost::~NavigationHost() { shutdown(); }
 const PageDescriptor *NavigationHost::descriptor(StringView id) const {
 	for (auto &page : _project->pages) {
@@ -184,22 +195,22 @@ bool NavigationHost::init(const Project &project, const BuildContext &context, P
 	return execute(NavigationRequest{"push", initial.str<Interface>(), {}});
 }
 View *NavigationHost::getOrdinaryView() const {
-	return _layouts.empty() ? nullptr : navigationLayout(_layouts.back())->view.get();
+	auto item = navigationTop(_layouts);
+	return item ? item->view.get() : nullptr;
 }
 View *NavigationHost::getCurrentView() const {
-	return _overlays.empty() ? getOrdinaryView() : navigationLayout(_overlays.back())->view.get();
+	auto item = navigationTop(_overlays);
+	return item ? item->view.get() : getOrdinaryView();
 }
 View *NavigationHost::resolve(const ElementRef &ref) const {
 	for (auto &page : _layouts) {
-		auto view = navigationLayout(page)->view.get();
-		if (view->find(ref)) {
-			return view;
+		if (auto item = navigationLayout(page); item && item->view->find(ref)) {
+			return item->view.get();
 		}
 	}
 	for (auto &page : _overlays) {
-		auto view = navigationLayout(page)->view.get();
-		if (view->find(ref)) {
-			return view;
+		if (auto item = navigationLayout(page); item && item->view->find(ref)) {
+			return item->view.get();
 		}
 	}
 	return nullptr;
@@ -250,10 +261,12 @@ void NavigationHost::shutdown() {
 	}
 	_closed = true;
 	_pending.clear();
-	for (auto &layout : _overlays) {
-		auto item = navigationLayout(layout);
-		item->cancel();
-		item->view->dispose();
+	auto overlays = _overlays;
+	for (auto &layout : overlays) {
+		if (auto item = navigationLayout(layout)) {
+			item->cancel();
+			item->view->dispose();
+		}
 	}
 	for (auto &layout : _layouts) {
 		auto item = navigationLayout(layout);
@@ -296,7 +309,9 @@ void NavigationHost::refreshActivity() {
 		auto item = navigationLayout(layout);
 		item->view->setActive(layout == _layouts.back());
 	}
-	for (auto &layout : _overlays) { navigationLayout(layout)->view->setActive(true); }
+	for (auto &layout : _overlays) {
+		if (auto item = navigationLayout(layout)) { item->view->setActive(true); }
+	}
 }
 bool NavigationHost::execute(const NavigationRequest &request) {
 	auto op = StringView(request.operation);
@@ -304,7 +319,12 @@ bool NavigationHost::execute(const NavigationRequest &request) {
 		return false;
 	}
 	auto close = [this] {
-		auto item = navigationLayout(_overlays.back());
+		auto layout = _overlays.back();
+		auto item = navigationLayout(layout);
+		if (!item) {
+			if (!layout->handleBackButton()) { popOverlay(layout); }
+			return;
+		}
 		auto restore = item->restore;
 		item->cancel();
 		item->view->dispose();
@@ -342,7 +362,7 @@ bool NavigationHost::execute(const NavigationRequest &request) {
 	auto page = descriptor(id);
 	if (!page || (page->kind == "overlay") != (op == "open-overlay")
 			|| (op == "push" && _layouts.size() >= _options.maxPages)
-			|| (op == "open-overlay" && _overlays.size() >= _options.maxOverlays)) {
+			|| (op == "open-overlay" && navigationCount(_overlays) >= _options.maxOverlays)) {
 		return false;
 	}
 	if (op == "open-overlay" && (!getOrdinaryView() || !getOrdinaryView()->find(page->mount))) {
@@ -357,13 +377,13 @@ bool NavigationHost::execute(const NavigationRequest &request) {
 		this->request({operation.str<Interface>(), target.str<Interface>(), source});
 	});
 	auto layout =
-			Rc<NavigationLayout>::create(sp::move(view), *page, uint32_t(100 + _overlays.size()));
+			Rc<NavigationLayout>::create(sp::move(view), *page, uint32_t(100 + navigationCount(_overlays)));
 	if (!layout) {
 		return false;
 	}
 	if (auto current = getCurrentView()) {
-		auto item = navigationLayout(
-				_overlays.empty() ? _layouts.back().get() : _overlays.back().get());
+		auto item = navigationTop(_overlays);
+		if (!item) { item = navigationTop(_layouts); }
 		item->savedFocus = current->focusedElement();
 		layout->restore = request.source.id.empty() ? item->savedFocus : request.source.id;
 		item->cancel();
@@ -394,7 +414,7 @@ Value NavigationHost::state() const {
 	Value pages(Value::Type::ARRAY), overlays(Value::Type::ARRAY);
 	for (auto &layout : _layouts) { pages.addString(navigationLayout(layout)->view->getPageId()); }
 	for (auto &layout : _overlays) {
-		overlays.addString(navigationLayout(layout)->view->getPageId());
+		if (auto item = navigationLayout(layout)) { overlays.addString(item->view->getPageId()); }
 	}
 	state.setValue(sp::move(pages), "pages");
 	state.setValue(sp::move(overlays), "overlays");

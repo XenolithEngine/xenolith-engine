@@ -24,6 +24,7 @@ THE SOFTWARE.
 #include "navigation.gen.h"
 #include "XLUiNavigationHost.h"
 #include "XLUiFormInputListener.h"
+#include "XL2dSceneLayout.h"
 using namespace stappler;
 using namespace stappler::xenolith;
 using namespace stappler::xenolith::ui;
@@ -83,6 +84,17 @@ int main(int argc, const char *argv[]) {
 		check(actions.size() == 1 && actions.back().action == "form.apply"
 						&& actions.back().source.generation == form->getGeneration(),
 				"native action carries checked source generation");
+		auto popup = Rc<basic2d::SceneLayout2d>::create();
+		host->pushOverlay(popup);
+		check(count("overlays") == 0 && host->getCurrentView() == form.get()
+						&& host->resolve(ref) == form.get(),
+				"native popup keeps the generated page and references addressable");
+		form->dispatch("apply", "activate");
+		check(actions.size() == 2 && host->getTrace().back().getArray("overlays").empty(),
+				"action trace excludes native popup layouts");
+		nav("back");
+		check(host->getOverlays().empty() && host->getCurrentView() == form.get(),
+				"back dismisses a native overlay before navigating the generated page");
 		nav("open-overlay", "confirm", form->ref("form-confirm"));
 		check(count("overlays") == 1 && host->getCurrentView()->getPageId() == "confirm",
 				"overlay opens in declared mount");
@@ -90,6 +102,12 @@ int main(int argc, const char *argv[]) {
 				"overlay retains bound draft and reference");
 		auto overlay = Rc<View>(host->getCurrentView());
 		auto oldOverlay = overlay->ref("dialog-close");
+		host->pushOverlay(popup);
+		check(count("overlays") == 1 && host->getCurrentView() == overlay.get(),
+				"native popup above a generated overlay preserves its identity");
+		nav("back");
+		check(count("overlays") == 1 && host->getCurrentView() == overlay.get(),
+				"back from native popup preserves the generated overlay");
 		nav("open-overlay", "confirm");
 		check(count("overlays") == 2, "separate dispatch may nest same overlay");
 		nav("back");
@@ -206,6 +224,7 @@ int main(int argc, const char *argv[]) {
 		host->flush();
 		check(host->getCurrentView()->getPageId() == "form",
 				"stale request cannot coalesce a following valid request");
+		host->pushOverlay(popup);
 		host->shutdown();
 		check(!host->getCurrentView()->isLive(), "shutdown invalidates active view");
 		auto exiting = Rc<NavigationHost>::create(project, context, "form");

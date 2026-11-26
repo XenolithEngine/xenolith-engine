@@ -133,6 +133,7 @@ protected:
 
 	// Coasting after a released touch (InputModifier::Touch). Always zero for a mouse drag.
 	Vec2 _velocity;
+	uint64_t _flingTime = 0;
 
 	// The destination of the wheel easing in flight. Only meaningful while an action carrying
 	// WheelActionTag is running on the owner.

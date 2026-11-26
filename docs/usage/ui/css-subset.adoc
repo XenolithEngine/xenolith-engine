@@ -272,6 +272,19 @@ What to expect:
 `ResolvedStyle::getCustomProperty(name)` reads a variable's raw text directly,
 for a widget or a test that wants the value rather than its effect.
 
+Generated source scopes inherit computed variable values from the declaring
+element. Their resolver caches immutable environments across descendants;
+levels without declarations share their parent's environment. Node/component,
+ancestry, stylesheet and media changes invalidate the cache. Returned styles
+own their final variable text, independently of cache or stylesheet lifetime.
+Source scopes also cache parsed numeric, colour and enum declarations using that
+same validated match context. Replay preserves each rule's cascade position and
+filters inheritance at the point of use. Invalid declarations can cache an empty
+result. Declarations that intern strings are parsed into each result's own string
+overlay; string IDs never cross result lifetimes. Legacy scopes resolve against
+their final variable table without this parameter cache.
+`StyleResolver::dropMatchCache()` clears matches, environments and parsed declarations.
+
 Widgets use that to carry what the subset has no property for. `ui::TextInput`
 reads three:
 
@@ -856,6 +869,12 @@ What you must know, because none of it matches the web exactly:
   last two boxes, which are read by eye.
 
 ### Scrollbars
+
+Touch contact stops a CSS container's coasting immediately without capturing a
+child's tap. Release continues from the current offset with exponential decay;
+a stationary hold of 100 ms discards the preceding movement's velocity. The first
+inertial frame counts only time after release, and explicit `setScrollPosition`
+cancels coasting. `tests/uigen/controls` checks these continuity rules.
 
 The indicator is a real child node, not a pseudo-element (there are none), so
 ordinary rules style it — no new properties:

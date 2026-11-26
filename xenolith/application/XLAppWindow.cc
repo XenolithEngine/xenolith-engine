@@ -296,6 +296,11 @@ void AppWindow::handleInputEvents(Vector<InputEventData> &&events) {
 		}
 	}
 
+	for (auto &event : events) {
+		if (event.trace.origin && !event.trace.host) {
+			event.trace.host = sp::platform::nanoclock(ClockType::Monotonic);
+		}
+	}
 	_application->performOnAppThread([this, events = sp::move(events)]() mutable {
 		if (!_client) {
 			return;

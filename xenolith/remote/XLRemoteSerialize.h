@@ -24,6 +24,7 @@
 #define XENOLITH_REMOTE_XLREMOTESERIALIZE_H_
 
 #include "XLRemoteObject.h"
+#include "XLCoreInputTrace.h"
 #include "XLCoreQueue.h"
 #include "XLCoreResource.h"
 #include "XLCoreMaterial.h" // core::MaterialImage for the CompileMaterials codec
@@ -191,14 +192,17 @@ SP_PUBLIC core::MaterialImage deserializeMaterialImage(const Value &, uint64_t &
  * Enum values (e.g. InputEventName in `event`) are part of the wire contract; tests/remote pins
  * them. */
 
-// InputEventData record: 40 bytes.
+// InputEventData record: 40-byte prefix; traced batches append six u64 trace fields.
 //   [u32 id][u32 event][u32 button][u32 modifiers][u32 x bits][u32 y bits][16 bytes variant]
 // The variant is selected by InputEventInfo[event].dataType:
 //   Point  : [u32 valueX bits][u32 valueY bits][u32 density bits][u32 zero]
 //   Key    : [u16 keycode][u16 compose][u32 keysym][u32 keychar][u32 zero]
 //   Window : [u64 state][u64 changes]
 //   None   : 16 zero bytes
-// The size itself lives in XLRemoteProtocol.h, with the other facts about the wire.
+// The prefix size lives in XLRemoteProtocol.h; readers skip unknown record suffixes.
+
+SP_PUBLIC Value serializeInputTrace(const core::InputTraceBatch &);
+SP_PUBLIC Rc<core::InputTraceBatch> deserializeInputTrace(const Value &);
 
 SP_PUBLIC void serializeInputEvents(Bytes &out, uint64_t windowId, SpanView<core::InputEventData>);
 

@@ -23,6 +23,7 @@
 #ifndef XENOLITH_CORE_XLCOREFRAMEREQUESTPROXY_H_
 #define XENOLITH_CORE_XLCOREFRAMEREQUESTPROXY_H_
 
+#include "XLCoreInputTrace.h"
 #include "XLCoreFrameRequest.h"
 #include "XLCoreFrameDataCache.h"
 
@@ -62,6 +63,7 @@ public:
 	virtual const FrameConstraints &getFrameConstraints() const = 0;
 
 	// Local: no-op. Remote: finalize + serialize the accumulated batch for transmission.
+	virtual void setInputTrace(Rc<InputTraceBatch>) = 0;
 	virtual void commit() = 0;
 };
 
@@ -83,6 +85,7 @@ public:
 	virtual void addSignalDependencies(Vector<Rc<DependencyEvent>> &&) override;
 	virtual void addImageSpecialization(const ImageAttachment *, ImageInfoData &&) override;
 	virtual const FrameConstraints &getFrameConstraints() const override;
+	virtual void setInputTrace(Rc<InputTraceBatch>) override;
 	virtual void commit() override;
 
 protected:
@@ -104,8 +107,8 @@ public:
 	// the same message as the bytes, because the server applies them before it resolves the
 	// references in the bytes.
 	bool init(const FrameConstraints &, uint64_t frameId,
-			Function<void(SpanView<const AttachmentData *>, BytesView, Value &&frameData)>
-					&&sendInput,
+			Function<void(SpanView<const AttachmentData *>, BytesView, Value &&frameData,
+					const Rc<InputTraceBatch> &)> &&sendInput,
 			Function<void()> &&sendCommit, Rc<FrameDataMirror> && = nullptr);
 
 	virtual void selectQueue(NotNull<core::Queue>) override;
@@ -116,6 +119,7 @@ public:
 	virtual void addSignalDependencies(Vector<Rc<DependencyEvent>> &&) override;
 	virtual void addImageSpecialization(const ImageAttachment *, ImageInfoData &&) override;
 	virtual const FrameConstraints &getFrameConstraints() const override;
+	virtual void setInputTrace(Rc<InputTraceBatch>) override;
 	virtual void commit() override;
 
 	// The render-queue name the client selected for this frame (empty until selectQueue()). The
@@ -129,8 +133,11 @@ protected:
 	String _selectedQueue;
 
 	uint64_t _frameId = 0;
-	Function<void(SpanView<const AttachmentData *>, BytesView, Value &&)> _sendInput;
+	Function<void(SpanView<const AttachmentData *>, BytesView, Value &&,
+			const Rc<InputTraceBatch> &)>
+			_sendInput;
 	Function<void()> _sendCommit;
+	Rc<InputTraceBatch> _inputTrace;
 	Rc<FrameDataMirror> _frameData;
 
 	// Frame-level signal dependencies are accumulated but not shipped to the server.

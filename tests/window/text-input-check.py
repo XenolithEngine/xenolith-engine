@@ -555,6 +555,31 @@ expect(sel["y"] >= -0.5 and sel["y"] + sel["height"] <= st["labelHeight"] + 0.5,
         "and it is drawn over the line, not under it", (sel, st["labelHeight"]))
 settle(0.5)
 
+print("== state observer ==")
+s.invoke("text-input.focus", widget="plain", settle=0.0)
+step()
+before = state()["stateCallbacks"]
+s.invoke("text-input.set-cursor", widget="plain", start=1, length=0, settle=0.0)
+step()
+expect(state()["stateCallbacks"] > before, "cursor echo notifies state observer")
+before = state()["stateCallbacks"]
+s.invoke("text-input.set-text", widget="plain", text="observed", settle=0.0)
+step()
+expect(state()["stateCallbacks"] > before, "text echo notifies state observer")
+before = state()["stateCallbacks"]
+s.invoke("text-input.blur", widget="plain", settle=0.0)
+step()
+expect(state()["stateCallbacks"] > before and not state()["focused"], "focus loss notifies state observer")
+before = state()["stateCallbacks"]
+s.invoke("text-input.focus", widget="plain", settle=0.0)
+step()
+expect(state()["stateCallbacks"] > before and state()["focused"], "focus grant notifies state observer")
+s.invoke("text-input.observe", enabled=False, settle=0.0)
+before = state()["stateCallbacks"]
+s.invoke("text-input.set-cursor", widget="plain", start=2, length=0, settle=0.0)
+step()
+expect(state()["stateCallbacks"] == before, "removed state observer receives no echo")
+
 print()
 print(f"SUMMARY: {CHECKS} checks, {len(FAIL)} failures")
 for f in FAIL:

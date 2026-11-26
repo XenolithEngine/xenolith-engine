@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the CSS overflow stand (XL_OVERFLOW_TEST) over the inspector socket - its two `hidden` boxes.
-
-The stand asserts the overflow COMPONENTS itself: a ScrollSystem, a scroll range, a scissor with the
-right axes. What none of that can say is whether the scissor reaches the pixels, and on a ui::Panel
-it did not: the ScrollSystem adopted the Panel's own DynamicStateSystem - the sprite's, DoNotApply,
-switched off again whenever the image is placed - so the oversized child was drawn in full beside
-the box while every component read as clipped. A table cell is a Panel; the component editor's long
-descriptions ran across the next column and into the rail beside the editor.
-
-  * INSIDE the box the child is drawn (the red it is painted), on a Layer box and on a Panel box;
-  * to the RIGHT of the box and BELOW it, where the 400x300 child would reach, it is not.
-
-The Layer box is the control: it was always clipped, so a failure on the Panel alone is the defect
-and not the way this script reads a screenshot.
-
-    tests/window/overflow-check.py [path-to-testapp]
-
-Prints "N checks, M failures"; exit status is the result.
-"""
+"""Check CSS overflow clipping, vertical drag direction and touch inertia via the inspector."""
 import base64, json, os, socket, struct, subprocess, sys, time, zlib
 
 ADDR = os.environ.get("XENOLITH_INSPECTOR_SOCK", "/tmp/xl-overflow-check.sock")
@@ -209,6 +191,14 @@ try:
         below = at(image, box["x"] + 20, box["y"] - 20)
         check(f"{what}: ... and at the bottom edge", below is not None and not near(below, RED),
               (below, box))
+    deadline = time.monotonic() + 30.0
+    state = s.invoke("overflow.state")
+    while not state.get("complete") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        state = s.invoke("overflow.state")
+    check("overflow gesture phases completed", state.get("complete"), state)
+    check("overflow layout, drag direction and touch inertia", state.get("checks", 0) > 0
+          and state.get("failures") == 0, state)
 finally:
     try:
         s.close()

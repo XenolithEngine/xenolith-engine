@@ -13,6 +13,11 @@ It reads HTML, validates engine CSS and emits C++ constructors. Runtime support
 lives under `renderer/ui/generated`, namespace `ui::generated`, and uses
 `StyleSystem`, `StyleResolver`, typed widgets and `SceneContent2d`.
 
+Transient native control popups may share the host's scene overlay stack. They do
+not become generated navigation pages or overlays: state, action traces and source
+resolution keep referring to the generated view beneath them. Back dismisses the
+transient surface before navigating that view.
+
 The generated application does not parse HTML. Product CSS remains text, embedded
 once per distinct ordered stylesheet set and parsed by `StyleSystem`. Media,
 percentages, classes, pseudo-classes and layout remain live. No browser geometry

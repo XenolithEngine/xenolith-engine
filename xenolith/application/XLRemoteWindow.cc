@@ -183,7 +183,7 @@ void RemoteWindow::acquireFrame(uint64_t frameId, const core::FrameConstraints &
 
 	auto proxy = Rc<core::RemoteFrameRequestProxy>::create(c, frameId,
 			[thread, frameId](SpanView<const core::AttachmentData *> atts, BytesView bytes,
-					Value &&frameData) {
+					Value &&frameData, const Rc<core::InputTraceBatch> &trace) {
 		if (auto conn = thread->getConnection()) {
 			// Flush pending glyph requests before this frame's FrameInput, so the server registers
 			// the gating dependency before reconciling the frame against it. That is what holds a
@@ -199,8 +199,11 @@ void RemoteWindow::acquireFrame(uint64_t frameId, const core::FrameConstraints &
 			auto &keys = msg.emplace();
 			for (auto a : atts) { keys.addString(a->key); }
 			msg.addBytes(bytes);
-			if (!frameData.empty()) {
+			if (!frameData.empty() || trace) {
 				msg.addValue(sp::move(frameData));
+			}
+			if (trace) {
+				msg.addValue(remote::serializeInputTrace(*trace));
 			}
 			conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::FrameInput),
 					msg);

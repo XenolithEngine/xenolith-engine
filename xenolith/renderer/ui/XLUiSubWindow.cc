@@ -355,6 +355,13 @@ bool SubWindow::openOverlay(NotNull<core::RenderServerChannel> parent, Config &&
 	}
 
 	_layout = sp::move(layout);
+	if (!_overlayIsTip) {
+		_layout->setBackButtonCallback([this] {
+			auto guard = Rc<SubWindow>(this);
+			dismiss();
+			return true;
+		});
+	}
 	return true;
 }
 
@@ -411,7 +418,11 @@ void SubWindow::dismiss() {
 		auto layout = sp::move(_layout);
 		_layout = nullptr;
 		_panel = nullptr;
-		layout->removeFromParent();
+		layout->setBackButtonCallback(nullptr);
+		auto content = dynamic_cast<basic2d::SceneContent2d *>(layout->getParent());
+		if (_overlayIsTip || !content || !content->popOverlay(layout)) {
+			layout->removeFromParent();
+		}
 	}
 	handleClosed();
 }

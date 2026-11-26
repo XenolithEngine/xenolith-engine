@@ -107,13 +107,28 @@ static uint64_t foldIdentityBits(const NodeIdentity *identity) {
 
 } // namespace
 
-/* Custom properties in effect for one node; lives in the ResolvedStyle's pool. `vars` maps a name
-to raw text (views into the declaring sheet or StyleVariables). `strings` copies the nearest
-sheet's table and appends strings from substitution; DocumentData::addString never dedupes, so
-using it would grow the sheet on every resolve. */
+namespace {
+
+struct ComputedVariables : Ref {
+	Map<String, String> vars;
+};
+
+} // namespace
+
+// Source results own their variable text; ancestor tables borrow retained snapshots.
 struct ResolvedStyle::VariableTable : memory::AllocPool {
 	memory::PoolInterface::MapType<StringView, StringView> vars;
 	memory::PoolInterface::VectorType<StringView> strings;
+	const ComputedVariables *computed = nullptr;
+
+	StringView get(StringView name) const {
+		if (computed) {
+			auto it = computed->vars.find(name);
+			return it == computed->vars.end() ? StringView() : StringView(it->second);
+		}
+		auto it = vars.find(name);
+		return it == vars.end() ? StringView() : it->second;
+	}
 };
 
 void ResolvedStyle::initVariables(SpanView<StringView> sheetStrings) {
@@ -163,55 +178,113 @@ uint64_t ResolvedStyle::getCustomPropertiesHash() const {
 
 // Source declarations use the variables computed at their declaring element.
 
+struct PendingRuleCache {
+	struct Declaration {
+		bool ready = false;
+		Vector<document::StyleParameter> parameters;
+	};
+	Vector<Declaration> declarations;
+};
+
 void ResolvedStyle::expandPendingRule(document::StyleList &dst,
 		const document::StyleContainer::MatchedRule &rule, bool inherit,
-		const VariableTable *variables, bool sourceMode) {
-	for (auto &p : rule.style->pending) {
+		const VariableTable *variables, bool sourceMode, PendingRuleCache *cache) {
+#if XL_FRAME_ACCOUNT
+	const auto pendingStart = core::getAccountClock();
+#endif
+	if (cache && cache->declarations.empty()) {
+		cache->declarations.resize(rule.style->pending.size());
+	}
+	for (size_t i = 0; i < rule.style->pending.size(); ++i) {
+		auto &p = rule.style->pending[i];
 		if (p.mediaQuery != document::MediaQueryIdNone && !rule.media.at(p.mediaQuery.get())) {
 			continue;
 		}
 
+#if XL_FRAME_ACCOUNT
+		++getVisitAccount().stylePendingDeclarations;
+#endif
+		auto merge = [&](document::StyleParameter param) {
+			if (inherit
+					&& (!document::StyleList::isInheritable(param.name)
+							|| (sourceMode && param.name == document::ParameterName::CssOpacity))) {
+				return;
+			}
+			param.rule = p.rule;
+			param.mediaQuery = document::MediaQueryIdNone;
+			dst.set(param, true);
+		};
+		auto cached = cache ? &cache->declarations[i] : nullptr;
+		if (cached && cached->ready) {
+#if XL_FRAME_ACCOUNT
+			++getVisitAccount().stylePendingCacheHits;
+#endif
+			for (auto &param : cached->parameters) { merge(param); }
+			continue;
+		}
+		if (cached) {
+			cached->parameters.clear();
+		}
 		auto name = rule.strings.at(p.nameText);
 		mem_pool::String expanded;
 		if (!document::expandCssVariables(rule.strings.at(p.rawValue), [&](StringView var) {
 			if (variables) {
-				auto it = variables->vars.find(var);
-				return it == variables->vars.end() ? StringView() : it->second;
+				return variables->get(var);
 			}
 			return getCustomProperty(var);
 		}, [&](StringView chunk) { expanded.append(chunk.data(), chunk.size()); })) {
+			if (cached) {
+				cached->ready = true;
+			}
 			log::source().verbose("ui::StyleResolver", "Unresolved var() in '", name,
 					"', declaration dropped");
 			continue;
 		}
 
+#if XL_FRAME_ACCOUNT
+		++getVisitAccount().stylePendingParses;
+#endif
+		bool strings = false;
 		document::StyleContainer::readCssParameter(name, expanded,
 				[&](document::StyleParameter &&param) {
-			if (inherit
-					&& (!document::StyleList::isInheritable(param.name)
-							|| (sourceMode && param.name == document::ParameterName::CssOpacity))) {
-				return true;
+			if (cached && !strings) {
+				cached->parameters.emplace_back(param);
 			}
-			param.rule = p.rule;
-			param.mediaQuery = document::MediaQueryIdNone;
-			dst.set(param, true);
+			merge(param);
 			return true;
 		}, [&](const StringView &str) -> document::StringId {
+			// String IDs belong to this result's overlay, so these declarations remain local.
+			strings = true;
+			if (cached) {
+				cached->parameters.clear();
+			}
 			return internSubstitutedString(str);
 		});
+		if (cached) {
+			cached->ready = !strings;
+		}
+#if XL_FRAME_ACCOUNT
+		if (strings) {
+			++getVisitAccount().stylePendingStringDeclarations;
+		}
+#endif
 	}
+#if XL_FRAME_ACCOUNT
+	getVisitAccount().stylePendingNs += core::getAccountClock() - pendingStart;
+#endif
 }
 
-/* Match cache: the rules matching one chain level depend only on that node and its ancestors, so
-they are cached per node and shared by every descendant's resolve. An entry is valid while its
-stamp matches the chain stamp (per-node unique id, components and child-list versions folded up
-to the root), so reused addresses and sheet reloads never read a stale entry. The map is cleared
-wholesale past MatchCacheLimit. */
+// Chain stamps validate matches and computed variables; inline parsing also depends on its sheet.
 namespace {
 
 struct MatchCacheEntry {
 	uint64_t stamp = 0;
+	uint64_t contextId = 0;
+	uint64_t contextStamp = 0;
+	bool sourceMode = false;
 	Vector<document::StyleContainer::MatchedRule> matches;
+	Rc<ComputedVariables> variables;
+	Vector<PendingRuleCache> pending;
 };
 
 // pointer keys share alignment bits, hence the spreading hasher
@@ -282,6 +355,12 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 
 	auto &nearest = scopes.front();
 	const bool sourceMode = nearest.system->getStyleSheet()->isSourceScope();
+	const auto contextId = nearest.owner->getStyleMatchId();
+	auto contextStamp = stampFrom[nearest.chainIndex];
+	for (auto &scope : scopes) {
+		contextStamp = (contextStamp ^ scope.system->getStyleSheet()->getVersion())
+				* 0x9E37'79B9'7F4A'7C15ull;
+	}
 
 	bool anyCustom = false;
 	for (auto &scope : scopes) {
@@ -345,7 +424,10 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 		}
 		for (size_t i = outerLevel + 1; i-- > 0;) {
 			auto it = cache.find(chain[i]);
-			if (it != cache.end() && it->second.stamp == stampFrom[i]) {
+			if (it != cache.end() && it->second.stamp == stampFrom[i]
+					&& it->second.contextId == contextId
+					&& it->second.contextStamp == contextStamp
+					&& it->second.sourceMode == sourceMode) {
 #if XL_FRAME_ACCOUNT
 				++account.styleLevelHits;
 #endif
@@ -355,7 +437,12 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 				it = cache.emplace(chain[i], MatchCacheEntry()).first;
 			}
 			it->second.matches.clear();
+			it->second.variables = nullptr;
+			it->second.pending.clear();
 			it->second.stamp = stampFrom[i];
+			it->second.contextId = contextId;
+			it->second.contextStamp = contextStamp;
+			it->second.sourceMode = sourceMode;
 			gatherLevel(it->second.matches, chain[i], i);
 		}
 
@@ -371,63 +458,92 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 		const auto pass1Start = core::getAccountClock();
 #endif
 
-		// Pass 1: custom properties, every level, outermost first. All of them must be known
-		// before any var() is substituted, since a more specific rule's variable is visible to a
-		// less specific rule's use.
+		// Resolve declarations before uses; source inheritance retains each declaring level's values.
 		Vector<ResolvedStyle::VariableTable *> levelVariables;
+		Vector<Rc<ComputedVariables>> retainedVariables;
 		if (sourceMode) {
 			levelVariables.resize(outerLevel + 1, nullptr);
+			retainedVariables.resize(outerLevel + 1);
 		}
 		if (anyCustom) {
 			ret.initVariables(nearestStrings);
-			auto declare = [&](StringView key, StringView value) {
-				// merged in cascade order, so a later declaration overrides
-				auto vit = ret._variables->vars.find(key);
-				if (vit != ret._variables->vars.end()) {
-					vit->second = value;
-				} else {
-					ret._variables->vars.emplace(key, value);
-				}
-			};
-			auto collect = [&](size_t chainIndex) {
-				Node *levelNode = chain[chainIndex];
-				for (auto &m : *levelMatches[chainIndex]) {
+			auto declarations = [&](size_t i, const auto &declare) {
+				for (auto &m : *levelMatches[i]) {
 					for (auto &c : m.style->custom) {
-						if (c.mediaQuery != document::MediaQueryIdNone
-								&& !m.media.at(c.mediaQuery.get())) {
-							continue;
+						if (c.mediaQuery == document::MediaQueryIdNone
+								|| m.media.at(c.mediaQuery.get())) {
+							declare(m.strings.at(c.name), m.strings.at(c.value));
 						}
-						declare(m.strings.at(c.name), m.strings.at(c.value));
 					}
 				}
-
-				// node-local declarations go last (most specific); the views point into the
-				// component, which outlives this resolve
-				if (auto vars = levelNode->getComponent<StyleVariables>()) {
+				if (auto vars = chain[i]->getComponent<StyleVariables>()) {
 					for (auto &it : vars->vars) { declare(it.first, it.second); }
 				}
-				if (sourceMode) {
-					auto computed = new (ret._pool) ResolvedStyle::VariableTable();
-					computed->vars = ret._variables->vars;
-					Vector<Pair<StringView, StringView>> values;
-					for (auto &entry : computed->vars) {
-						mem_pool::String expanded;
-						bool valid =
-								document::expandCssVariables(entry.second, [&](StringView name) {
-							auto it = computed->vars.find(name);
-							return it == computed->vars.end() ? StringView() : it->second;
-						}, [&](StringView chunk) { expanded.append(chunk.data(), chunk.size()); });
-						values.emplace_back(entry.first,
-								valid ? StringView(expanded).pdup(ret._pool) : StringView());
-					}
-					for (auto &entry : values) {
-						computed->vars.find(entry.first)->second = entry.second;
-					}
-					ret._variables->vars = computed->vars;
-					levelVariables[chainIndex] = computed;
-				}
 			};
-			for (size_t i = outerLevel + 1; i-- > 0;) { collect(i); }
+			Rc<ComputedVariables> inherited;
+			for (size_t i = outerLevel + 1; i-- > 0;) {
+				if (!sourceMode) {
+					declarations(i, [&](StringView key, StringView value) {
+						ret._variables->vars.insert_or_assign(key, value);
+					});
+					continue;
+				}
+				auto &entry = cache.find(chain[i])->second;
+				if (entry.variables) {
+#if XL_FRAME_ACCOUNT
+					++account.styleVariableHits;
+#endif
+					inherited = entry.variables;
+				} else {
+					Rc<ComputedVariables> computed;
+					declarations(i, [&](StringView key, StringView value) {
+						if (!computed) {
+							computed = Rc<ComputedVariables>::alloc();
+							if (inherited) { computed->vars = inherited->vars; }
+						}
+						computed->vars.insert_or_assign(key.str<Interface>(), value.str<Interface>());
+					});
+					if (computed) {
+#if XL_FRAME_ACCOUNT
+						++account.styleVariableLevels;
+#endif
+						Vector<Pair<String, String>> values;
+						for (auto &value : computed->vars) {
+#if XL_FRAME_ACCOUNT
+							++account.styleVariableExpansions;
+#endif
+							String expanded;
+							bool valid = document::expandCssVariables(value.second, [&](StringView name) {
+								auto it = computed->vars.find(name);
+								return it == computed->vars.end() ? StringView() : StringView(it->second);
+							}, [&](StringView chunk) { expanded.append(chunk.data(), chunk.size()); });
+							values.emplace_back(value.first, valid ? sp::move(expanded) : String());
+						}
+						for (auto &value : values) {
+							computed->vars.find(value.first)->second = sp::move(value.second);
+						}
+						inherited = sp::move(computed);
+					}
+					if (!inherited) { inherited = Rc<ComputedVariables>::alloc(); }
+					entry.variables = inherited;
+				}
+				retainedVariables[i] = inherited;
+				auto table = new (ret._pool) ResolvedStyle::VariableTable();
+				table->computed = inherited.get();
+				levelVariables[i] = table;
+			}
+			if (sourceMode) {
+#if XL_FRAME_ACCOUNT
+				const auto copyStart = core::getAccountClock();
+#endif
+				for (auto &value : inherited->vars) {
+					ret._variables->vars.emplace(StringView(value.first).pdup(ret._pool),
+							StringView(value.second).pdup(ret._pool));
+				}
+#if XL_FRAME_ACCOUNT
+				account.styleVariableCopyNs += core::getAccountClock() - copyStart;
+#endif
+			}
 		}
 
 #if XL_FRAME_ACCOUNT
@@ -438,7 +554,9 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 		// Pass 2: parameters in cascade order; a rule's deferred var() declarations expand right
 		// after its literal ones, keeping their cascade position.
 		auto resolveLevel = [&](document::StyleList &dst, size_t chainIndex, bool inherit) {
-			for (auto &m : *levelMatches[chainIndex]) {
+			auto &entry = cache.find(chain[chainIndex])->second;
+			for (size_t i = 0; i < entry.matches.size(); ++i) {
+				auto &m = entry.matches[i];
 				if (sourceMode && inherit) {
 					for (auto &parameter : m.style->data) {
 						if (parameter.name != document::ParameterName::CssOpacity
@@ -456,8 +574,12 @@ ResolvedStyle StyleResolver::resolveStyleForNode(NotNull<Node> node) {
 				// an ancestor's `font-size: var(--s)` is inherited like a literal one; its
 				// `width: var(--w)` is not
 				if (!m.style->pending.empty()) {
+					if (sourceMode && entry.pending.empty()) {
+						entry.pending.resize(entry.matches.size());
+					}
 					ret.expandPendingRule(dst, m, inherit,
-							sourceMode ? levelVariables[chainIndex] : nullptr, sourceMode);
+							sourceMode ? levelVariables[chainIndex] : nullptr, sourceMode,
+							sourceMode ? &entry.pending[i] : nullptr);
 				}
 			}
 		};
@@ -1194,8 +1316,6 @@ void StyleResolver::apply() {
 		currentInteractiveMask |= toInt(InteractiveState::Selected);
 	}
 
-	log::source().warn("StyleResolver", "apply ver=", currentSourceVersion,
-			" was=", _sourceSystemVersion, " id=", currentSourceId, " wasid=", _sourceSystemId);
 	if (currentInteractiveMask == _interactiveMask && currentSourceId == _sourceSystemId
 			&& currentSourceVersion == _sourceSystemVersion) {
 		return; // no changes to run style resolver
@@ -1483,7 +1603,14 @@ void StyleResolver::resolveForNode(Node *node) {
 	_structuralSelectors = _structuralSelectors || style.hasStructuralSelectors();
 
 	// a changed custom property set makes every descendant stale without an event; re-arm them
-	if (auto hash = style.getCustomPropertiesHash()) {
+#if XL_FRAME_ACCOUNT
+	const auto hashStart = core::getAccountClock();
+#endif
+	const auto hash = style.getCustomPropertiesHash();
+#if XL_FRAME_ACCOUNT
+	account.styleVariableHashNs += core::getAccountClock() - hashStart;
+#endif
+	if (hash) {
 		auto vit = _nodeCustomProperties.find(node);
 		if (vit == _nodeCustomProperties.end()) {
 			_nodeCustomProperties.emplace(node, hash);
@@ -1510,12 +1637,21 @@ void StyleResolver::resolveForNode(Node *node) {
 		node->setEventFlags(node->getEventFlags() | NodeEventFlags::HandleParentContentSize);
 	}
 
+#if XL_FRAME_ACCOUNT
+	const auto applyStart = core::getAccountClock();
+#endif
 	if (_callback && _callback(node, style)) {
+#if XL_FRAME_ACCOUNT
+		account.styleApplyNs += core::getAccountClock() - applyStart;
+#endif
 		it->second = makeStyleFreshness(node);
 		return;
 	}
 
 	applyDefault(node, style);
+#if XL_FRAME_ACCOUNT
+	account.styleApplyNs += core::getAccountClock() - applyStart;
+#endif
 
 	// re-find: applyDefault may have resolved other nodes and rehashed the map
 	if (auto fit = _nodesUpdated.find(node); fit != _nodesUpdated.end()) {

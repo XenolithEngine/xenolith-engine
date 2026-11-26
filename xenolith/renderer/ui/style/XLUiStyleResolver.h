@@ -27,6 +27,8 @@
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
+struct PendingRuleCache;
+
 /* Raw resolved style for a node: the merged CSS parameters plus the media environment and the
 nearest sheet's string table. Accessors compute lazily, only what is asked for.
 
@@ -201,7 +203,8 @@ private:
 	// expand and parse one matched rule's deferred var() declarations into `dst`, at the point
 	// in the cascade where that rule is being merged
 	void expandPendingRule(document::StyleList &dst, const document::StyleContainer::MatchedRule &,
-			bool inherit, const VariableTable * = nullptr, bool sourceMode = false);
+			bool inherit, const VariableTable * = nullptr, bool sourceMode = false,
+			PendingRuleCache * = nullptr);
 
 	bool _valid = false;
 	bool _structural = false; // see hasStructuralSelectors()
@@ -276,8 +279,7 @@ public:
 	Returns `valid == false` when no stylesheet scope is present. */
 	static ResolvedStyle resolveStyleForNode(NotNull<Node>);
 
-	/* Drop the per-node match cache of resolveStyleForNode. The cache self-validates against each
-	node's match stamp; this exists for tests measuring a cold resolve. */
+	// Clear matched rules and computed variable environments for cold-resolution tests.
 	static void dropMatchCache();
 
 	virtual ~StyleResolver() = default;

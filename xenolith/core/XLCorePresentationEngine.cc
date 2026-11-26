@@ -473,9 +473,9 @@ void PresentationEngine::presentWithQueue(DeviceQueue *queue, NotNull<Presentati
 		}
 	}
 
-	core::PresentInfo presentInfo{presentWindow,
-		partial ? makeSpanView(damage) : SpanView<URect>(), request ? request->getContentClock() : 0,
-		unchanged, frame->hasFlag(PresentationFrame::Remote)};
+	core::PresentInfo presentInfo{presentWindow, partial ? makeSpanView(damage) : SpanView<URect>(),
+		request ? request->getContentClock() : 0, unchanged,
+		frame->hasFlag(PresentationFrame::Remote), request ? request->getInputTrace() : nullptr};
 
 	auto clock = sp::platform::clock(ClockType::Monotonic);
 	auto res = _swapchain->present(queue, image, presentInfo);
@@ -931,6 +931,11 @@ void PresentationEngine::scheduleImage(NotNull<PresentationFrame> frame) {
 }
 
 Status PresentationEngine::acquireScheduledImage() {
+	// Canceling a frame handle can re-enter acquisition before invalidation removes its waiter.
+	while (!_framesAwaitingImages.empty()
+			&& _framesAwaitingImages.front()->hasFlag(PresentationFrame::Invalidated)) {
+		_framesAwaitingImages.pop_front();
+	}
 	if (!_requestedSwapchainImage.empty() || _framesAwaitingImages.empty()
 			|| _totalFrames.size() != _activeFrames.size()) {
 		XL_COREPRESENT_LOG("acquireScheduledImage - dropped: ", !_requestedSwapchainImage.empty(),
@@ -1029,6 +1034,10 @@ void PresentationEngine::scheduleImageAcquisition() {
 void PresentationEngine::handleSwapchainImageReady(Rc<Swapchain::SwapchainAcquiredImage> &&image) {
 	XL_COREPRESENT_LOG("onSwapchainImageReady: ", _framesAwaitingImages.size());
 	auto ptr = image.get();
+	while (!_framesAwaitingImages.empty()
+			&& _framesAwaitingImages.front()->hasFlag(PresentationFrame::Invalidated)) {
+		_framesAwaitingImages.pop_front();
+	}
 
 	if (!_framesAwaitingImages.empty()) {
 		// send new swapchain image to framebuffer

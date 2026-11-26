@@ -839,7 +839,9 @@ def run_wm(server_bin, client_bin, gapi):
         # 8. close from the shade
         sh = cd.invoke("shade-state") or {}
         tap(s, *center(sh["apps"]))
-        st = wait_state(s, lambda st: st.get("shadeOpen") is True)
+        st = wait_state(s, lambda st: st.get("shadeOpen") is True
+                and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, HEIGHT]]
+                and plane_of(st, "shade").get("focused") is True)
         check("wm: Apps pulls the panel out; the shade takes the screen and the keyboard",
                 st.get("shadeOpen") is True
                 and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, HEIGHT]]
@@ -862,7 +864,8 @@ def run_wm(server_bin, client_bin, gapi):
             check("wm: its close button ends the application",
                     not app_by_label(st, "app:clientapp:2"), app_by_label(st, "app:clientapp:2"))
         tap(s, *center(sh["apps"]))
-        st = wait_state(s, lambda st: st.get("shadeOpen") is False, timeout=5.0)
+        st = wait_state(s, lambda st: st.get("shadeOpen") is False
+                and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, bar]], timeout=5.0)
         check("wm: Apps again folds the panel and gives the screen back",
                 st.get("shadeOpen") is False
                 and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, bar]],
