@@ -345,6 +345,24 @@ def run_basic(server_bin, client_bin, gapi):
         check("resume: the plane is not minimized and draws again",
                 plane_by_app(st, "app2").get("minimized") is False
                 and plane_by_app(st, "app2").get("published", 0) > b)
+        enabled = {p["id"]: p["enabled"] for p in state(s)["planes"]}
+        s.invoke("wm-output", suspended=True)
+        st = wait_state(s, lambda st: st.get("outputSuspended") is True
+                and plane_by_app(st, "app2").get("minimized") is True)
+        time.sleep(0.3)
+        before = state(s)
+        time.sleep(1.0)
+        after = state(s)
+        check("output suspend: frames stop while the client animates",
+                plane_by_app(after, "app2")["published"] == plane_by_app(before, "app2")["published"], after)
+        check("output suspend: host pacing stops", after["vblanks"] == before["vblanks"], after)
+        check("output suspend: enabled planes are retained",
+                {p["id"]: p["enabled"] for p in after["planes"]} == enabled, after)
+        s.invoke("wm-output", suspended=False)
+        st = wait_state(s, lambda st: not st.get("outputSuspended")
+                and plane_by_app(st, "app2").get("published", 0) > plane_by_app(after, "app2")["published"])
+        check("output resume: frames return without changing enabled planes",
+                {p["id"]: p["enabled"] for p in st["planes"]} == enabled, st)
         clients["app2"].invoke("client-animation", op="stop")
         settle_plane(s, "app2")
         host_frame(s)
