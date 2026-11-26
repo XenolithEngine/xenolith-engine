@@ -528,7 +528,7 @@ Rc<core::DependencyEvent> RemoteRenderClient::reconcileDependency(uint32_t depId
 }
 
 void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
-	auto v = remote::readMessagePayload<Interface>(payload);
+	const auto v = remote::readMessagePayload<Interface>(payload);
 	auto windowId = uint64_t(v.getInteger("window"));
 
 	auto reg = _host->getSharedObjects();

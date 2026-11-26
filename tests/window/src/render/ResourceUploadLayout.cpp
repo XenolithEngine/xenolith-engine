@@ -3,6 +3,7 @@
 #include "XLDirector.h"
 #include "XLClientAppThread.h"
 #include "XLRemoteWindow.h"
+#include "XLRemoteConnection.h"
 #include "XLCoreDynamicImage.h"
 #include "XLRemoteObject.h"
 #include "XLRemoteSerialize.h"
@@ -120,6 +121,14 @@ void ResourceUploadLayout::uploadDynamic(unsigned width, unsigned height, unsign
 }
 
 void ResourceUploadLayout::registerCommands() {
+	addCommand("materials", "Send a material protocol payload", [this](Value &&args) {
+		auto app = dynamic_cast<ClientAppThread *>(_director->getApplication());
+		auto window = dynamic_cast<RemoteWindow *>(_director->getRenderServer());
+		if (!app || !window || !app->getConnection()) { return Value(false); }
+		args.setInteger(int64_t(window->getServerId()), "window");
+		return Value(app->getConnection()->sendCborMessage(remote::Domain::Window,
+				toInt(remote::WindowCode::CompileMaterials), args) == remote::GlobalError::Ok);
+	}, true);
 	addCommand("release", "Retire a dynamic image", [this](Value &&) {
 		if (_busy || !_dynamic) { return Value(false); }
 		_sprite->setTexture(static_cast<Texture *>(nullptr));

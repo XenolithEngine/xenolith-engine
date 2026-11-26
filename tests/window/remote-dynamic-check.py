@@ -102,6 +102,14 @@ def run(binary, gapi):
                      {"width": 1, "height": 1, "window": 0}):
             reply = raw(s, c, code=21, **args)
             rc.check(f"{gapi}: hostile dimensions/owner refused", reply["error"])
+        for payload in ({}, {"mats": [{"id": 4096, "pl": "invalid-material-pipeline"}]},
+                        {"mats": False, "remove": "invalid", "deps": {}},
+                        {"mats": {}, "remove": False, "deps": []},
+                        {"mats": [None, {}, {"pl": False}], "remove": [], "deps": False}):
+            assert c.invoke("resource-upload.materials", settle=0, **payload)
+            # The reply follows the one-way material packet on the same connection.
+            reply = raw(s, c, code=22, image=ids[0], width=128, height=128, length=65536)
+            rc.check(f"{gapi}: malformed material fields leave the session usable", not reply["error"])
         slots = []
         for _ in range(15):
             reply = raw(s, c, code=21, width=1, height=1)
