@@ -514,10 +514,9 @@ bool PopupDismissMemo::consume(Time began) {
 	if (!_at) {
 		return false;
 	}
-	// Either may be seen first: the close and the press arrive together, in either order.
-	const auto apart = began < _at ? _at - began : began - _at;
+	const auto closed = _at;
 	_at.clear();
-	return apart < TapIntervalAllowed;
+	return began <= closed && closed - began < TapIntervalAllowed;
 }
 
 bool PopupDismissMemo::consume(const InputEvent &released) {

@@ -24,11 +24,38 @@ THE SOFTWARE.
 #include "controls.gen.h"
 #include "XLUiScrollSystem.h"
 #include "XLInteractiveComponent.h"
+#include "XLUiSubWindow.h"
 
 using namespace stappler;
 using namespace stappler::xenolith;
 using namespace stappler::xenolith::ui;
 using namespace stappler::xenolith::ui::generated;
+
+class PopupMemoFixture : public PopupDismissMemo {
+public:
+	void seed(Time at) { _at = at; }
+};
+
+static void checkPopupDismissal(const Callback<void(bool, StringView)> &check) {
+	PopupMemoFixture memo;
+	const auto closed = Time::microseconds(1'000'000);
+	check(!memo.consume(closed), "empty popup dismissal memo accepts a press");
+	memo.seed(closed);
+	check(!memo.consume(closed + TimeInterval::microseconds(1)),
+			"a fresh press after popup close is not its dismissal contact");
+	memo.seed(closed);
+	check(memo.consume(closed - TimeInterval::microseconds(1)),
+			"a press spanning popup close is consumed");
+	check(!memo.consume(closed), "popup dismissal memo answers only once");
+	memo.seed(closed);
+	check(memo.consume(closed), "a press at popup close is consumed");
+	memo.seed(closed);
+	check(!memo.consume(closed - TapIntervalAllowed),
+			"a press outside the tap interval is not a dismissal contact");
+	memo.seed(closed);
+	memo.clear();
+	check(!memo.consume(closed), "clearing popup dismissal permits a press");
+}
 
 class ScrollFixture : public ScrollSystem {
 public:
@@ -381,6 +408,7 @@ int main(int argc, const char *argv[]) {
 			sprt::cout << (value ? "[ OK ] " : "[FAIL] ") << name << '\n';
 		};
 		checkVariableCache(check);
+		checkPopupDismissal(check);
 		checkPendingCache(check);
 		checkScrollContinuity(check);
 		BuildContext context;
