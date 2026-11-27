@@ -375,6 +375,19 @@ struct __sprt_tau_display2_plane_state {
 	unsigned dst_x, dst_y, dst_w, dst_h;
 };
 
+#define __SPRT_TAU_DISPLAY2_BLANK_SUPPORTED 1
+#define __SPRT_TAU_DISPLAY2_BLANK_VALID 2
+#define __SPRT_TAU_DISPLAY2_BLANKED 4
+// Negative blanked queries state; otherwise stops or restores physical video output.
+int __sprt_tau_display2_power(int blanked, unsigned *flags);
+struct __sprt_tau_wm_screen_state {
+	unsigned state, flags;
+	int error;
+	unsigned long long frames, vblanks;
+};
+typedef int (*__sprt_tau_wm_screen_fn)(unsigned op, unsigned value, struct __sprt_tau_wm_screen_state *);
+void __sprt_tau_wm_screen_handler(__sprt_tau_wm_screen_fn);
+
 int __sprt_tau_display2_open(int wait, struct __sprt_tau_display2_info *info);
 int __sprt_tau_display2_query(struct __sprt_tau_display2_info *info,
 		unsigned long long *generation);

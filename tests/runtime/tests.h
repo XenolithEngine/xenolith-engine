@@ -72,6 +72,7 @@ void performMallocListTests();
 void performThreadTests();
 void performMallocForwardListTests();
 void performSortTests();
+void performMallocVectorTests();
 void performConstexprTest();
 void performSharedMutexStressTests();
 void performBitsetTests();
