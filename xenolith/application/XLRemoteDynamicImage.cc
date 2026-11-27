@@ -28,11 +28,11 @@
 #include "XLCoreDynamicImage.h"
 #include "XLCoreLoop.h"
 #include "XLCoreMaterial.h"
+#include "XLApplicationConfig.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
 static constexpr uint64_t s_imageSessionBytes = 32 * 1'024 * 1'024;
-static constexpr uint64_t s_imageReplyTimeout = 10'000'000;
 
 void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<void(bool)> &&cb) {
 	if (!cb) {
@@ -89,13 +89,13 @@ void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<vo
 			release.setInteger(id, "image");
 			self->_thread->sendMessageWithReply(remote::Domain::Window,
 					toInt(remote::WindowCode::ReleaseImage), release,
-					[](const remote::MessageHeader &, BytesView) { }, s_imageReplyTimeout);
+					[](const remote::MessageHeader &, BytesView) { }, config::RemoteImageReplyTimeout);
 		}
 		cb(ok);
 	};
 	if (!_thread->sendMessageWithReply(remote::Domain::Window,
 				toInt(remote::WindowCode::CompileImage), request, sp::move(answer),
-				s_imageReplyTimeout)) {
+				config::RemoteImageReplyTimeout)) {
 		_images.erase(image.get());
 		cb(false);
 	}
@@ -132,7 +132,7 @@ void RemoteWindow::updateImage(const Rc<core::DynamicImage> &image, BytesView pi
 		auto it = self->_images.find(state->image.get());
 		cb(!remote::isError(h) && it != self->_images.end() && it->second == state);
 	},
-				s_imageReplyTimeout)) {
+				config::RemoteImageReplyTimeout)) {
 		state->busy = false;
 		cb(false);
 	}
@@ -154,7 +154,7 @@ void RemoteWindow::releaseImage(const Rc<core::DynamicImage> &image) {
 	request.setInteger(int64_t(_id), "window");
 	request.setInteger(int64_t(state->id), "image");
 	_thread->sendMessageWithReply(remote::Domain::Window, toInt(remote::WindowCode::ReleaseImage),
-			request, [](const remote::MessageHeader &, BytesView) { }, s_imageReplyTimeout);
+			request, [](const remote::MessageHeader &, BytesView) { }, config::RemoteImageReplyTimeout);
 }
 
 void RemoteSession::retireImage(uint64_t id) {
