@@ -1,6 +1,7 @@
 #include "SPCommon.h"
 #include "SPData.h"
 #include "XLRemoteSerialize.h"
+#include "XLRemoteProtocol.h"
 #include "../tests.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
@@ -59,6 +60,41 @@ void performResourceUploadTests() {
 	large.setInteger(4'096, "width");
 	large.setInteger(4'096, "height");
 	refused(bad, 64 * 1'024 * 1'024, "resource upload: request ceiling precedes pixel allocation");
+
+	Bytes texture(1'024 * 600 * 4);
+	uint32_t random = 7331;
+	for (auto &byte : texture) {
+		random ^= random << 13;
+		random ^= random >> 17;
+		random ^= random << 5;
+		byte = uint8_t(random);
+	}
+	auto &largeImage = request.getValue("images").getValue(size_t(0));
+	largeImage.setInteger(1'024, "width");
+	largeImage.setInteger(600, "height");
+	largeImage.setBytes(texture, "pixels");
+	auto payload = data::write(request, data::EncodeFormat::Cbor);
+	Bytes wire;
+	encodeFrame(wire, BytesView(), MessageType::Client, Domain::Window,
+			toInt(WindowCode::CompileResource), 42, payload);
+	MessageReader reader;
+	bool accepted = true;
+	for (size_t at = 0; at < wire.size(); at += 4'096) {
+		accepted &= reader.append(BytesView(wire.data() + at,
+				sprt::min(size_t(4'096), wire.size() - at)), BytesView());
+	}
+	unsigned received = 0;
+	reader.dispatch([&](const MessageHeader &h, BytesView bytes) {
+		++received;
+		auto decoded = readMessagePayload<Interface>(bytes);
+		auto uploaded = QueueCodec::decodeResourceUpload(decoded, texture.size(), used);
+		Bytes actual(texture.size());
+		check(h.serial == 42 && uploaded && used == texture.size()
+				&& uploaded->getImage("image")->writeData(actual.data(), actual.size()) == actual.size()
+				&& actual == texture, "resource upload: full backdrop survives fragmented CBOR transport");
+		return true;
+	});
+	check(accepted && received == 1, "resource upload: one large fragmented request");
 }
 
 } // namespace stappler::xenolith::remote
