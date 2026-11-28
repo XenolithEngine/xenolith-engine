@@ -167,7 +167,9 @@ bool ServerAppThread::sendAppRequest(NotNull<RemoteSession> session, const Value
 			toInt(remote::GlobalCode::AppRequest), val,
 			[cb = sp::move(cb)](const remote::MessageHeader &h, BytesView payload) {
 		auto st = getAppReplyStatus(h);
-		cb(st, sprt::status::isSuccessful(st) ? remote::readMessagePayload<Interface>(payload) : Value());
+		cb(st,
+				sprt::status::isSuccessful(st) ? remote::readMessagePayload<Interface>(payload)
+											   : Value());
 	}, timeoutUs, false);
 }
 
@@ -402,6 +404,8 @@ void ServerAppThread::handleMatrialsUpdated(NotNull<core::MaterialSet> set) {
 		if (auto fontServer = it->getFontServer()) {
 			fontServer->pinAtlasImage();
 		}
+		it->pinDynamicImages();
+		it->pinDynamicImageViews(*set);
 		it->getRenderClient()->handleMaterialsUpdated(v, set, _sharedObjects);
 	}
 }
@@ -595,6 +599,9 @@ void ServerAppThread::handleAppWindowDestroyed(NotNull<AppWindow> w, Rc<Director
 	dropClientWindow(w->getSceneInfo());
 
 	if (_sharedObjects) {
+		for (auto &session : _sessions) {
+			session->releaseWindowImages(_sharedObjects->get(w));
+		}
 		_sharedObjects->drop(w);
 		// Withdraw it from a connected client too: the announce is a snapshot, so a window missing
 		// from the new one is how the client learns it went away (handleWindowDisconnected).
@@ -1010,7 +1017,8 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			if (isRequest) {
 				reply = Rc<AppReply>::create(session, session, h.serial);
 			}
-			_appMessageHandler(session, remote::readMessagePayload<Interface>(payload), sp::move(reply));
+			_appMessageHandler(session, remote::readMessagePayload<Interface>(payload),
+					sp::move(reply));
 			return true;
 		}
 		default:
@@ -1024,8 +1032,15 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 		}
 	} else if (remote::Domain(h.domain) == remote::Domain::Window) {
 		switch (remote::WindowCode(h.code)) {
+		case remote::WindowCode::CompileImage:
+		case remote::WindowCode::UpdateImage:
+		case remote::WindowCode::ReleaseImage:
+			if (conn) { session->handleDynamicImage(h, payload); }
+			return true;
 		case remote::WindowCode::CompileResource: {
-			if (conn) { session->compileResource(h, payload); }
+			if (conn) {
+				session->compileResource(h, payload);
+			}
 			return true;
 		}
 		case remote::WindowCode::CompileQueue: {
@@ -1069,7 +1084,7 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 				Vector<StringView> keys;
 				for (auto &k : val.getValue(1).asArray()) { keys.emplace_back(k.getString()); }
 				client->handleFrameInput(uint64_t(val.getInteger(0)), keys, val.getBytes(2),
-						val.getValue(3), payload.size());
+						val.getValue(3), payload.size(), val.getValue(4));
 			}
 			return true;
 		};
@@ -1086,8 +1101,8 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			// compile.
 			// Compiled into the window's queue, so only for a window this session owns.
 			if (client
-					&& resolveOwnedWindow(
-							uint64_t(remote::readMessagePayload<Interface>(payload).getInteger("window")))) {
+					&& resolveOwnedWindow(uint64_t(
+							remote::readMessagePayload<Interface>(payload).getInteger("window")))) {
 				client->handleCompileMaterials(payload);
 			}
 			return true;
@@ -1162,7 +1177,8 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			// Domain::Data as a Screenshot transfer; `reason` references this request so the client
 			// can match it. No reply.
 			if (_sharedObjects) {
-				auto windowId = uint64_t(remote::readMessagePayload<Interface>(payload).getInteger());
+				auto windowId =
+						uint64_t(remote::readMessagePayload<Interface>(payload).getInteger());
 				auto reqSerial = h.serial;
 				if (auto w = resolveOwnedWindow(windowId)) {
 					w->captureScreenshot(
@@ -1235,17 +1251,7 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 						" bytes)");
 				return true;
 			}
-			for (size_t i = 0; i < layers.size(); ++i) {
-				auto &layer = layers[i];
-				log::source().debug("AppThread", "UpdateLayers: layer[", i, "] rect{",
-						layer.rect.origin.x, ",", layer.rect.origin.y, " ", layer.rect.size.width,
-						"x", layer.rect.size.height, "} cursor=", uint32_t(toInt(layer.cursor)),
-						" flags=", uint32_t(toInt(layer.flags)));
-			}
-
 			if (auto w = resolveOwnedWindow(windowId)) {
-				log::source().info("AppThread", "UpdateLayers: applying ", layers.size(),
-						" layer(s) to window ", windowId);
 				w->updateLayers(sp::move(layers));
 			} else {
 				log::source().warn("AppThread", "UpdateLayers for unknown shared window ",
@@ -1253,6 +1259,21 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			}
 			return true;
 		};
+		case remote::WindowCode::TextInputHints: {
+			if (!session->getPeerInfo().supportsTextInputHints()
+					|| payload.size() > remote::kTextInputHintsMaxBytes) {
+				return true;
+			}
+			auto val = remote::readMessagePayload<Interface>(payload);
+			uint64_t windowId = 0, serial = 0;
+			core::TextInputHints hints;
+			if (remote::deserializeTextInputHints(val, windowId, serial, hints)) {
+				if (auto window = resolveOwnedWindow(windowId)) {
+					window->setTextInputHints(serial, hints);
+				}
+			}
+			return true;
+		}
 		case remote::WindowCode::TextInputControl: {
 			// Fire-and-forget: the answer travels back as a TextInputState echo, not as a reply.
 			if (!_sharedObjects) {
@@ -1672,6 +1693,8 @@ void ServerAppThread::handleClientInfo(RemoteSession *session, const remote::Mes
 
 		session->setPeerInfo(sp::move(info));
 	}
+
+	session->getRenderClient()->flushTextInputOcclusion(true);
 
 	// Do not take the windows over yet: each is handed over when the client sends
 	// WindowCode::AttachQueue, so AcquireFrame never reaches a client not ready to serve it.

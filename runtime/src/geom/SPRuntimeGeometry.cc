@@ -414,7 +414,7 @@ bool Metric::readStyleValue(StringView &r, bool resolutionMetric, bool allowEmpt
 	}
 
 	auto fvalue = fRes.get();
-	if (fvalue == 0.0f) {
+	if (fvalue == 0.0f && (r.empty() || r.is<StringView::WhiteSpace>())) {
 		this->value = fvalue;
 		this->metric = Metric::Units::Px;
 		return true;

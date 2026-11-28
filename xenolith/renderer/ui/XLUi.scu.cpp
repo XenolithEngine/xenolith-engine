@@ -22,6 +22,7 @@
 
 #include "XLCommon.h" // IWYU pragma: keep
 
+#include "style/XLUiSourceStyle.cc"
 #include "style/XLUiStyleSheet.cc"
 #include "style/XLUiStyleSystem.cc"
 #include "style/XLUiStyleResolver.cc"
@@ -112,3 +113,6 @@
 #include "markdown/XLUiMarkdownBuilder.cc" // after Registry: it dispatches every block through one
 #include "markdown/XLUiMarkdownView.cc" // last: it composes the builder, the style system and the
 // scroll the sheet asks for
+
+#include "generated/XLUiGenerated.cc"
+#include "generated/XLUiNavigationHost.cc"

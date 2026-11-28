@@ -105,6 +105,10 @@ BUILD = os.environ.get("XL_CHECK_BUILD", "debug")
 # `tesstest` is two goldens and neither alone is the check - geometry can move without the digest
 # moving and the other way round (docs/agents/test-projects.md) - so both are listed.
 CLI = [
+    ("tests/uigen/navigation", "uigen-navigation-check", [], True),
+    ("tests/uigen/render", "uigen-render-check", [], True),
+    ("tests/uigen/controls", "uigen-controls-check", [], True),
+    ("tests/uigen", "uigen-parse-check", [os.path.join(ROOT, "utils/xluigen/fixtures/minimal")], True),
     ("tests/tau-wsi", "tauwsitest", [], False),
     ("tests/runtime", "runtimetest", [], True),
     ("tests/libc", "libctest", [], True),
@@ -160,6 +164,9 @@ GENERATED = [
 
 # Which console harnesses a directory owes. First match wins, so the specific paths lead.
 OWES = [
+    ("xenolith/tools/uigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check"]),
+    ("utils/xluigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check"]),
+    ("tests/uigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check"]),
     ("runtime/toolchains/replacements/mesa/26.2.3-tau", ["tauwsitest"]),
     ("tests/tau-wsi", ["tauwsitest"]),
     ("stappler/tess", ["tesstest"]),
@@ -196,6 +203,9 @@ WINDOW_SMOKE = ["style-check.py", "geometry-check.py", "scale9-check.py", "canva
 # Measured at -j1 (2026-09-13). ORDER ONLY - longest first, so the tail of a parallel run is not one
 # 66-second script everybody else waits for. A name missing from it is scheduled as an average one.
 COST = {
+    "uigen-navigation-check": 1, "uigen-preview-check": 2, "window/uigen-navigation-check.py": 15,
+    "uigen-parse-check": 1, "uigen-render-check": 1, "uigen-controls-check": 1,
+    "uigen-cli-check": 1, "uigen-generate-check": 2, "window/uigen-render-check.py": 8,
     "window/slider-check.py": 66, "window/menu-check.py": 66, "window/inline-edit-check.py": 61,
     "window/chip-check.py": 58, "window/picker-check.py": 51, "window/scrollbar-check.py": 40,
     "window/context-menu-check.py": 36, "window/vector-check.py": 34, "window/color-check.py": 34,
@@ -207,7 +217,7 @@ COST = {
     "window/drag-check.py": 12, "window/canvas-check.py": 11, "window/text-undo-check.py": 11,
     "window/hotkey-check.py": 9, "window/style-check.py": 8, "window/geometry-check.py": 8,
     "window/panel-check.py": 4, "window/clipboard-check.py": 4, "window/scale9-check.py": 3,
-    "window/render-level-check.py": 4, "window/overflow-check.py": 3,
+    "window/render-level-check.py": 4, "window/overflow-check.py": 8,
     "window/particles-check.py": 42, "window/filesystem-explorer-check.py": 15,
     "window/remote-example-check.py": 24,
     "window/remote-window-check.py": 20, "window/virtual-window-check.py": 88,
@@ -224,9 +234,10 @@ COST = {
     "xlkdl gpu basic3d-test": 1,
 }
 
-# Window checks that start a binary other than tests/window's testapp: (project, binary). The runner
+# Window checks with a dedicated binary: (project, binary, optional output directory). The runner
 # passes the binary as the script's argument and skips the script when it is not built.
 WINDOW_BINARIES = {
+    "uigen-navigation-check.py": ("tests/window", "testapp", "stappler-build-navigation"),
     "particles-check.py": ("examples/window/particles", "particles"),
     "filesystem-explorer-check.py": ("examples/window/fileexplorer", "fileexplorer"),
     "wm-compositor-check.py": ("examples/os/server", "wmserver"),
@@ -267,8 +278,8 @@ def window_scripts():
                   if f.endswith("-check.py") and f not in NOT_CHECKS and f not in MANUAL)
 
 
-def binary(proj, name):
-    return os.path.join(ROOT, proj, "stappler-build", TARGET, BUILD, "cc", name)
+def binary(proj, name, output="stappler-build"):
+    return os.path.join(ROOT, proj, output, TARGET, BUILD, "cc", name)
 
 
 def changed_paths(rev=None):
@@ -284,6 +295,9 @@ def changed_paths(rev=None):
 # Files a name can not lead to: the wire of a remote client's frame is written in a 2d command list
 # and a frame request proxy, and read against a client's frame data cache. (stem, scripts)
 WINDOW_ALSO = [
+    ("UiNavigationHost", ["uigen-navigation-check.py"]),
+    ("UiGenerated", ["uigen-render-check.py", "uigen-navigation-check.py"]),
+    ("UiSourceStyle", ["uigen-render-check.py", "style-check.py"]),
     ("XL2dCommandList", ["remote-cache-check.py", "remote-render-check.py"]),
     ("XLCoreFrameRequestProxy", ["remote-cache-check.py"]),
     ("XLClientAppThread", ["remote-cache-check.py", "remote-check.py"]),
@@ -350,6 +364,8 @@ class Job:
         # a generator check says which file is stale, and nothing else
         fail = r"\bFAIL\b|\[ FAIL|Traceback|SystemExit|TIMEOUT|: not what .* generates$"
         self.fails = [l.rstrip() for l in text.splitlines() if re.search(fail, l)][:20]
+        if self.rc != 0 and "Traceback (most recent call last):" in text:
+            self.fails = [line.rstrip() for line in text.splitlines()[-30:]]
         if self.rc != 0 and not self.fails:
             # A job can fail without a line that says FAIL - a harness that exits on a signal, a
             # script that raises where nothing prints. The tail is then the only evidence there is.
@@ -372,6 +388,11 @@ def cli_jobs(names=None, console_only=False, gate=False):
             args = args + GATE_ARGS.get(name, [])
         label = name + (" " + " ".join(args) if args else "")
         jobs.append(Job(label, [binary(proj, name)] + args, cwd=os.path.join(ROOT, proj)))
+    if names is None or any(name in names for name in ("uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check")):
+        tool = binary("utils/xluigen", "xluigen")
+        jobs.append(Job("uigen-cli-check", [sys.executable, os.path.join(ROOT, "tests/uigen/cli-check.py"), tool], requires=tool))
+        jobs.append(Job("uigen-generate-check", [sys.executable, os.path.join(ROOT, "tests/uigen/generate-check.py"), tool], requires=tool))
+        jobs.append(Job("uigen-preview-check", [sys.executable, os.path.join(ROOT, "tests/uigen/preview-check.py"), tool], requires=tool))
     return jobs
 
 
@@ -462,7 +483,7 @@ def stale(kill):
     # This checkout's binaries only, by full path: another checkout on the same machine runs its own
     # checks, and a bare "cc/testapp" would kill them in the middle.
     apps = [binary("tests/window", "testapp")] + \
-        [binary(proj, name) for proj, name in WINDOW_BINARIES.values()]
+        [binary(*item) for item in WINDOW_BINARIES.values()]
     clients = [binary(proj, name) for proj, name in CLIENT_BINARIES]
     found = [l for l in out.splitlines() if ("--headless" in l and any(a in l for a in apps))
              or any(c in l for c in clients)]

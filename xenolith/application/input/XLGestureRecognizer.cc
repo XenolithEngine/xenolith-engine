@@ -456,11 +456,14 @@ void GesturePressRecognizer::cancel() {
 }
 
 void GesturePressRecognizer::update(uint64_t dt) {
+	GestureRecognizer::update(dt);
+	updateElapsed(Time::now() - _lastTime);
+}
+
+void GesturePressRecognizer::updateElapsed(TimeInterval time) {
 	if ((!_notified || hasFlag(_info.flags, InputPressFlags::Continuous)) && _lastTime
 			&& _events.size() > 0) {
-		auto time = Time::now() - _lastTime;
-		if (_gesture.time.mksec() / _info.interval.mksec()
-				!= time.mksec() / _info.interval.mksec()) {
+		if (time >= _gesture.time + _info.interval) {
 			_gesture.time = time;
 			++_gesture.tickCount;
 			_gesture.event = GestureEvent::Activated;
@@ -577,6 +580,10 @@ InputEventState GestureSwipeRecognizer::removeEvent(const InputEvent &event, boo
 			_lastTime = Time::now();
 		} else {
 			if (_swipeBegin) {
+				// A stationary hold must not replay the velocity of an earlier move.
+				if ((Time::now() - _lastTime).toMicros() > 100'000) {
+					_gesture.velocity = Vec2::ZERO;
+				}
 				_gesture.event = successful ? GestureEvent::Ended : GestureEvent::Cancelled;
 				_gesture.input = &event;
 				_callback(_gesture);

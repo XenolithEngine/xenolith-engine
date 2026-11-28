@@ -122,6 +122,8 @@ public:
 
 	virtual ~Label();
 
+	font::FontController *getFontController() const { return _source; }
+
 	virtual bool init() override;
 	virtual bool init(StringView) override;
 	virtual bool init(StringView, float w, TextAlign = TextAlign::Left);

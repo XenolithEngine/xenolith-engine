@@ -160,7 +160,8 @@ static void drawIcon_Stappler_CursorIcon(vg::VectorImage &image, float pr) {
 	image.addPath()->openForWriting([](vg::PathWriter &writer) {
 		writer.moveTo(12.0f, 24.0f)
 				.lineTo(5.0f, 17.0f)
-				.arcTo(7.0f * sqrt(2.0f), 7.0f * sqrt(2.0f), 0.0f, true, true, 19.0f, 17.0f)
+				.arcTo(7.0f * sprt::sqrt(2.0f), 7.0f * sprt::sqrt(2.0f), 0.0f, true, true, 19.0f,
+						17.0f)
 				.closePath();
 	});
 }

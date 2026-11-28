@@ -541,9 +541,10 @@ bool RenderQueuePassHandle::prepare(FrameQueue &frame, Function<void(bool)> &&cb
 				return true;
 			});
 
-			if (buf) {
-				_buffers.emplace_back(buf);
+			if (!buf) {
+				return false;
 			}
+			_buffers.emplace_back(buf);
 			return true;
 		}, [this, cb = sp::move(cb)](FrameHandle &frame, bool success) {
 			if (success) {
@@ -604,6 +605,9 @@ bool RenderQueuePassHandle::prepareMaterials(FrameHandle &iframe, CommandBuffer 
 
 	auto buffers = updateMaterials(iframe, data.get(), initial, SpanView<core::MaterialId>(),
 			SpanView<core::MaterialId>());
+	if (_materialsRefused) {
+		return false;
+	}
 
 	core::QueueFlags ops = core::QueueFlags::None;
 	for (auto &it : attachment->getRenderPasses()) {

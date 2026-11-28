@@ -90,6 +90,7 @@ static sprt::__malloc_unordered_map<sprt::StringView, void (*)()> s_testList{
 	{"libcxx_malloc_forward_list", &sprt::performMallocForwardListTests},
 	{"libcxx_thread", &sprt::performThreadTests},
 	{"libcxx_sort", &sprt::performSortTests},
+	{"libcxx_malloc_vector", &sprt::performMallocVectorTests},
 	{"libcxx_constexpr", &sprt::performConstexprTest},
 	{"libcxx_shared_mutex", &sprt::performSharedMutexStressTests},
 	{"libcxx_bitset", &sprt::performBitsetTests},

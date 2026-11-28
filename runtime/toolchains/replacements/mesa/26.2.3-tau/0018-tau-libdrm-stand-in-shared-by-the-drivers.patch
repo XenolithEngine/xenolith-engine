@@ -1,0 +1,1267 @@
+Subject: [PATCH] tau: one libdrm stand-in for the drivers, v3dv over it
+
+diff --git a/meson.build b/meson.build
+index 3437338..faecf44 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1939,7 +1939,7 @@ allow_fallback_for_libdrm = get_option('allow-fallback-for').contains('libdrm')
+ 
+ with_gallium_drisw_kms = false
+ if host_machine.system() == 'tau' and with_broadcom_vk
+-  dep_libdrm = declare_dependency(include_directories : include_directories('src/broadcom/tau'))
++  dep_libdrm = declare_dependency(include_directories : include_directories('src/tau'))
+ elif system_has_kms_drm
+   dep_libdrm = dependency(
+     'libdrm', version : '>=' + _drm_ver,
+diff --git a/src/broadcom/tau/drm.h b/src/broadcom/tau/drm.h
+deleted file mode 100644
+index 891373c..0000000
+--- a/src/broadcom/tau/drm.h
++++ /dev/null
+@@ -1,4 +0,0 @@
+-/* Copyright 2026 Xenolith Team
+- * SPDX-License-Identifier: MIT
+- */
+-#include "drm-uapi/drm.h"
+diff --git a/src/broadcom/tau/v3d_tau.c b/src/broadcom/tau/v3d_tau.c
+index c3c9912..5c11577 100644
+--- a/src/broadcom/tau/v3d_tau.c
++++ b/src/broadcom/tau/v3d_tau.c
+@@ -1,356 +1,74 @@
+ /* Copyright 2026 Xenolith Team
+  * SPDX-License-Identifier: MIT
+  */
+-#include <dlfcn.h>
+ #include <errno.h>
+-#include <fcntl.h>
+ #include <string.h>
+-#include <stdbool.h>
+-#include <threads.h>
+-#include <time.h>
+-#include <unistd.h>
+-#include <sprt/c/cross/tau_sprt/sprt_tau.h>
+-#include <sprt/c/cross/tau_sprt/gpufd.h>
+ #include "xf86drm.h"
++#include "tau_drm.h"
+ #include "v3d_tau.h"
+ #include "drm-uapi/v3d_drm.h"
+-#include "util/os_time.h"
+ 
+-#define MAX_BOS 1025
+ #define MAX_SYNCS 1024
+-#define MAX_POINTS 64
+-#define TAU_FD 0x563344
+ #define PTR(v) ((void *)(uintptr_t)(v))
+ 
+-struct gpu_calls {
+-   int (*open)(int, struct __sprt_tau_gpu_info *);
+-   int (*heap)(unsigned, void **, unsigned long long *, unsigned *);
+-   int (*query)(unsigned, unsigned, unsigned, void *, unsigned, unsigned *);
+-   int (*ctx_create)(unsigned, unsigned, unsigned *);
+-   int (*ctx_destroy)(unsigned);
+-   int (*bo_create)(unsigned, unsigned, unsigned long long, unsigned,
+-                    unsigned long long, unsigned *, void **);
+-   int (*bo_destroy)(unsigned);
+-   int (*bo_export)(const struct __sprt_tau_gpu_bo_desc *, struct __sprt_tau_gpu_buf **);
+-   int (*buf_import)(struct __sprt_tau_gpu_buf *, unsigned, struct __sprt_tau_gpu_bo_desc *);
+-   void (*buf_release)(struct __sprt_tau_gpu_buf *);
+-   int (*submit)(unsigned, unsigned, unsigned, const void *, unsigned,
+-                 const struct __sprt_tau_gpu_ref *, unsigned,
+-                 const struct __sprt_tau_gpu_point *, unsigned, unsigned long long *);
+-   int (*wait)(const struct __sprt_tau_gpu_point *, unsigned, int, unsigned long long);
+-   void (*close)(void);
+-   unsigned long long (*session)(void);
+-};
+-static struct gpu_calls gpu;
+-static once_flag once = ONCE_FLAG_INIT;
+-static mtx_t lock;
+-static cnd_t changed;
+-static unsigned ctx, users;
+-static unsigned long long session, heap_size;
+-static void *heap_data;
+ static struct {
+    uint32_t heap_va, cpu_ops;
+    uint64_t resets, values[12];
+ } params;
+-static struct bo {
+-   struct __sprt_tau_gpu_bo_desc desc;
+-   struct __sprt_tau_gpu_point last;
+-} bos[MAX_BOS];
+-static struct sync {
+-   bool used, available;
+-   unsigned count;
+-   struct __sprt_tau_gpu_point points[MAX_POINTS];
+-} syncs[MAX_SYNCS];
+-
+-static int error(int e) { errno = e; return -1; }
+-static int status(int s) { return s ? error(-s) : 0; }
+-static void init(void)
+-{
+-   mtx_init(&lock, mtx_plain);
+-   cnd_init(&changed);
+-#define LOAD(name, symbol) gpu.name = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_" symbol)
+-   LOAD(open, "open"); LOAD(heap, "heap"); LOAD(query, "query");
+-   LOAD(ctx_create, "ctx_create"); LOAD(ctx_destroy, "ctx_destroy");
+-   LOAD(bo_create, "bo_create"); LOAD(bo_destroy, "bo_destroy");
+-   LOAD(bo_export, "bo_export"); LOAD(buf_import, "buf_import");
+-   LOAD(buf_release, "buf_release"); LOAD(submit, "submit_job");
+-   LOAD(wait, "wait"); LOAD(close, "close"); LOAD(session, "session");
+-#undef LOAD
+-}
+-static bool live(void) { return users && gpu.session() == session; }
+-static struct bo *bo(uint32_t h) { return h && h < MAX_BOS && bos[h].desc.bo ? &bos[h] : NULL; }
+-static struct sync *syncobj(uint32_t h) { return h && h < MAX_SYNCS && syncs[h].used ? &syncs[h] : NULL; }
+-
+-int v3d_tau_open(void)
+-{
+-   call_once(&once, init);
+-   mtx_lock(&lock);
+-   if (users) {
+-      int ret = live() ? (++users, TAU_FD) : error(ECONNRESET);
+-      mtx_unlock(&lock);
+-      return ret;
+-   }
+-   struct __sprt_tau_gpu_info info;
+-   unsigned flags, written;
+-   int st = -ENOENT;
+-   if (!gpu.open || !gpu.heap || !gpu.query || !gpu.ctx_create || !gpu.ctx_destroy ||
+-       !gpu.bo_create || !gpu.bo_destroy || !gpu.bo_export || !gpu.buf_import ||
+-       !gpu.buf_release || !gpu.submit || !gpu.wait || !gpu.close || !gpu.session)
+-      goto fail;
+-   st = gpu.open(1, &info);
+-   if (st) goto fail;
+-   if (info.kind != 2 || info.params_bytes != sizeof(params)) { st = -ENODEV; goto close; }
+-   st = gpu.heap(0, &heap_data, &heap_size, &flags);
+-   if (st) goto close;
+-   st = gpu.query(1, 0, 0, &params, sizeof(params), &written);
+-   if (st || written != sizeof(params)) { st = st ? st : -EIO; goto close; }
+-   st = gpu.ctx_create(0, 4, &ctx);
+-   if (st) goto close;
+-   session = gpu.session();
+-   users = 1;
+-   mtx_unlock(&lock);
+-   return TAU_FD;
+-close:
+-   gpu.close();
+-fail:
+-   mtx_unlock(&lock);
+-   return error(-st);
+-}
+-void v3d_tau_close(void)
+-{
+-   mtx_lock(&lock);
+-   if (users && !--users) {
+-      gpu.ctx_destroy(ctx);
+-      for (unsigned i = 1; i < MAX_BOS; ++i)
+-         if (bo(i)) gpu.bo_destroy(i);
+-      gpu.close();
+-      memset(bos, 0, sizeof(bos));
+-      memset(syncs, 0, sizeof(syncs));
+-      session = 0;
+-      cnd_broadcast(&changed);
+-   }
+-   mtx_unlock(&lock);
+-}
+-uint64_t v3d_tau_heap_size(void) { return heap_size > (4u << 20) ? heap_size - (4u << 20) : 0; }
+-
+-static bool add_point(struct __sprt_tau_gpu_point *points, unsigned *count,
+-                      struct __sprt_tau_gpu_point point)
+-{
+-   if (!point.value) return true;
+-   for (unsigned i = 0; i < *count; ++i) {
+-      if (points[i].ctx == point.ctx && points[i].ring == point.ring) {
+-         if (points[i].value < point.value) points[i].value = point.value;
+-         return true;
+-      }
+-   }
+-   if (*count == MAX_POINTS) return false;
+-   points[(*count)++] = point;
+-   return true;
+-}
+-static int create_sync(uint32_t flags, uint32_t *handle)
+-{
+-   if (flags & ~DRM_SYNCOBJ_CREATE_SIGNALED) return error(EINVAL);
+-   for (unsigned i = 1; i < MAX_SYNCS; ++i) {
+-      if (!syncs[i].used) {
+-         syncs[i] = (struct sync){.used = true, .available = !!(flags & DRM_SYNCOBJ_CREATE_SIGNALED)};
+-         *handle = i;
+-         return 0;
+-      }
+-   }
+-   return error(ENOMEM);
+-}
+-int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *h)
+-{
+-   mtx_lock(&lock); int ret = live() ? create_sync(flags, h) : error(ECONNRESET);
+-   mtx_unlock(&lock); return ret;
+-}
+-int drmSyncobjDestroy(int fd, uint32_t h)
+-{
+-   mtx_lock(&lock); struct sync *s = syncobj(h); int ret = s ? 0 : error(EINVAL);
+-   if (s) { memset(s, 0, sizeof(*s)); cnd_broadcast(&changed); }
+-   mtx_unlock(&lock); return ret;
+-}
+-static int set_syncs(const uint32_t *handles, unsigned count, bool signal)
+-{
+-   for (unsigned i = 0; i < count; ++i) if (!syncobj(handles[i])) return error(EINVAL);
+-   for (unsigned i = 0; i < count; ++i) {
+-      struct sync *s = syncobj(handles[i]); s->available = signal; s->count = 0;
+-   }
+-   cnd_broadcast(&changed); return 0;
+-}
+-int drmSyncobjReset(int fd, const uint32_t *h, uint32_t n)
+-{ mtx_lock(&lock); int r = set_syncs(h, n, false); mtx_unlock(&lock); return r; }
+-int drmSyncobjSignal(int fd, const uint32_t *h, uint32_t n)
+-{ mtx_lock(&lock); int r = set_syncs(h, n, true); mtx_unlock(&lock); return r; }
+-
+-int drmSyncobjWait(int fd, uint32_t *handles, unsigned count, int64_t deadline,
+-                   unsigned flags, uint32_t *first)
+-{
+-   if (!count || count > MAX_SYNCS) return error(EINVAL);
+-   mtx_lock(&lock);
+-   for (;;) {
+-      unsigned ready = 0;
+-      struct __sprt_tau_gpu_point pending[MAX_POINTS]; unsigned n = 0;
+-      if (!live()) { mtx_unlock(&lock); return error(ECONNRESET); }
+-      for (unsigned i = 0; i < count; ++i) {
+-         struct sync *s = syncobj(handles[i]);
+-         if (!s) { mtx_unlock(&lock); return error(EINVAL); }
+-         bool done = s->available;
+-         if (done && !(flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE)) {
+-            int st = gpu.wait(s->points, s->count, 0, 0);
+-            if (st && st != -ETIMEDOUT) { mtx_unlock(&lock); return status(st); }
+-            done = !st;
+-         }
+-         if (done) {
+-            if (first && !ready) *first = i;
+-            ++ready;
+-         } else if (s->available) {
+-            for (unsigned j = 0; j < s->count; ++j)
+-               add_point(pending, &n, s->points[j]);
+-         }
+-      }
+-      if (ready == count || (ready && !(flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL))) {
+-         mtx_unlock(&lock); return 0;
+-      }
+-      uint64_t now = os_time_get_nano();
+-      if (deadline <= 0 || now >= (uint64_t)deadline) { mtx_unlock(&lock); return error(ETIME); }
+-      uint64_t remaining = (uint64_t)deadline - now;
+-      if (remaining > 10000000) remaining = 10000000;
+-      if (n) {
+-         mtx_unlock(&lock);
+-         int st = gpu.wait(pending, n, 0, remaining);
+-         mtx_lock(&lock);
+-         if (st && st != -ETIMEDOUT) { mtx_unlock(&lock); return status(st); }
+-      } else {
+-         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+-         ts.tv_sec += (ts.tv_nsec + remaining) / 1000000000;
+-         ts.tv_nsec = (ts.tv_nsec + remaining) % 1000000000;
+-         cnd_timedwait(&changed, &lock, &ts);
+-      }
+-   }
+-}
+-int drmSyncobjExportSyncFile(int fd, uint32_t h, int *out)
+-{
+-   mtx_lock(&lock); struct sync *s = syncobj(h);
+-   int ret = !s ? error(EINVAL) : !s->available ? error(EAGAIN) : 0;
+-   if (!ret) { *out = __sprt_syncfile_fd(s->points, s->count); ret = *out < 0 ? -1 : 0; }
+-   mtx_unlock(&lock); return ret;
+-}
+-int drmSyncobjImportSyncFile(int fd, uint32_t h, int in)
+-{
+-   mtx_lock(&lock); struct sync *s = syncobj(h);
+-   int n = s ? __sprt_syncfile_points(in, s->points, MAX_POINTS) : -1;
+-   int ret = !s ? error(EINVAL) : n < 0 ? -1 : n > MAX_POINTS ? error(E2BIG) : 0;
+-   if (!ret) { s->count = n; s->available = true; cnd_broadcast(&changed); }
+-   mtx_unlock(&lock); return ret;
+-}
+-int drmSyncobjTransfer(int fd, uint32_t dst, uint64_t dp, uint32_t src, uint64_t sp, uint32_t flags)
+-{
+-   mtx_lock(&lock); struct sync *d = syncobj(dst), *s = syncobj(src);
+-   int ret = !d || !s || dp || sp || flags || !s->available ? error(EINVAL) : 0;
+-   if (!ret) { bool used = d->used; *d = *s; d->used = used; cnd_broadcast(&changed); }
+-   mtx_unlock(&lock); return ret;
+-}
+-int drmSyncobjHandleToFD(int fd, uint32_t h, int *out) { return error(ENOTSUP); }
+-int drmSyncobjFDToHandle(int fd, int in, uint32_t *h) { return error(ENOTSUP); }
+-int drmSyncobjTimelineSignal(int fd, const uint32_t *h, uint64_t *p, uint32_t n) { return error(ENOTSUP); }
+-int drmSyncobjTimelineWait(int fd, uint32_t *h, uint64_t *p, unsigned n, int64_t t, unsigned f, uint32_t *s) { return error(ENOTSUP); }
+-int drmSyncobjQuery2(int fd, uint32_t *h, uint64_t *p, uint32_t n, uint32_t f) { return error(ENOTSUP); }
+-int drmGetCap(int fd, uint64_t cap, uint64_t *value)
+-{ *value = cap == DRM_CAP_SYNCOBJ; return 0; }
++static int v3d_ioctl(unsigned long request, void *arg);
++/* Rings: 0 CL, 1 TFU, 2 CSD, 3 CPU. */
++static const struct tau_drm_driver v3d = {
++   .name = "v3d", .major = 1, .minor = 0, .kind = 2,
++   .params = &params, .params_bytes = sizeof(params), .rings = 4, .ioctl = v3d_ioctl,
++};
+ 
+-int drmPrimeHandleToFD(int fd, uint32_t h, uint32_t flags, int *out)
+-{
+-   mtx_lock(&lock); struct bo *b = bo(h); struct __sprt_tau_gpu_buf *buf = NULL;
+-   int ret = !live() ? error(ECONNRESET) : !b ? error(EINVAL) : status(gpu.bo_export(&b->desc, &buf));
+-   if (!ret) {
+-      *out = __sprt_dmabuf_fd(buf, flags & O_CLOEXEC);
+-      if (*out < 0) gpu.buf_release(buf);
+-      ret = *out < 0 ? -1 : 0;
+-   }
+-   mtx_unlock(&lock); return ret;
+-}
+-int drmPrimeFDToHandle(int fd, int in, uint32_t *h)
+-{
+-   mtx_lock(&lock); struct __sprt_tau_gpu_buf *buf = __sprt_dmabuf_buf(in);
+-   struct __sprt_tau_gpu_bo_desc desc;
+-   int ret = !live() ? error(ECONNRESET) : !buf ? error(EINVAL) : status(gpu.buf_import(buf, 0, &desc));
+-   if (!ret) {
+-      if (!desc.bo || desc.bo >= MAX_BOS) { gpu.bo_destroy(desc.bo); ret = error(EINVAL); }
+-      else {
+-         if (bo(desc.bo)) gpu.bo_destroy(desc.bo);
+-         else bos[desc.bo].desc = desc;
+-         *h = desc.bo;
+-      }
+-   }
+-   mtx_unlock(&lock); return ret;
+-}
++int v3d_tau_open(void) { return tau_drm_open(&v3d); }
++void v3d_tau_close(void) { tau_drm_close(); }
++uint64_t v3d_tau_heap_size(void) { return tau_drm_heap_size(); }
+ 
+ struct submission {
+-   struct __sprt_tau_gpu_ref refs[64]; unsigned count;
+-   struct __sprt_tau_gpu_point needs[MAX_POINTS]; unsigned need_count;
++   struct tau_drm_submit s;
+    struct drm_v3d_multi_sync *ms;
+ };
+ static int prepare(struct submission *s, uint64_t handles, unsigned count, uint64_t extensions)
+ {
+-   if (count > 64 || (count && !handles)) return error(EINVAL);
+-   for (unsigned i = 0; i < count; ++i) {
+-      uint32_t h = ((uint32_t *)PTR(handles))[i];
+-      if (!bo(h)) return error(EINVAL);
+-      s->refs[s->count++] = (struct __sprt_tau_gpu_ref){h, 1};
+-   }
++   if (count > TAU_DRM_MAX_REFS || (count && !handles)) return tau_drm_error(EINVAL);
++   for (unsigned i = 0; i < count; ++i)
++      if (tau_drm_ref(&s->s, ((uint32_t *)PTR(handles))[i], 1)) return -1;
+    unsigned depth = 0;
+    for (struct drm_v3d_extension *e = PTR(extensions); e; e = PTR(e->next)) {
+-      if (++depth > 8) return error(EINVAL);
++      if (++depth > 8) return tau_drm_error(EINVAL);
+       if (e->id != DRM_V3D_EXT_ID_MULTI_SYNC) continue;
+-      if (s->ms) return error(EINVAL);
++      if (s->ms) return tau_drm_error(EINVAL);
+       s->ms = (void *)e;
+       struct drm_v3d_sem *in = PTR(s->ms->in_syncs), *out = PTR(s->ms->out_syncs);
+-      if (s->ms->in_sync_count > MAX_SYNCS || s->ms->out_sync_count > MAX_SYNCS) return error(EINVAL);
++      if (s->ms->in_sync_count > MAX_SYNCS || s->ms->out_sync_count > MAX_SYNCS) return tau_drm_error(EINVAL);
+       for (unsigned i = 0; i < s->ms->in_sync_count; ++i) {
+-         struct sync *sync = syncobj(in[i].handle);
+-         if (!sync || !sync->available || in[i].point || in[i].flags) return error(EINVAL);
+-         for (unsigned j = 0; j < sync->count; ++j)
+-            if (!add_point(s->needs, &s->need_count, sync->points[j])) return error(E2BIG);
++         if (in[i].point || in[i].flags) return tau_drm_error(EINVAL);
++         if (tau_drm_need(&s->s, in[i].handle)) return -1;
+       }
+       for (unsigned i = 0; i < s->ms->out_sync_count; ++i)
+-         if (!syncobj(out[i].handle) || out[i].point || out[i].flags) return error(EINVAL);
++         if (!tau_drm_sync(out[i].handle) || out[i].point || out[i].flags) return tau_drm_error(EINVAL);
+    }
+    return 0;
+ }
+ static int submit(struct submission *s, unsigned kind, const void *body, unsigned bytes, unsigned ring)
+ {
+-   unsigned long long value;
+-   int ret = gpu.submit(ctx, ring, kind, body, bytes, s->refs, s->count,
+-                         s->needs, s->need_count, &value);
+-   if (ret) return status(ret);
+-   struct __sprt_tau_gpu_point point = {ctx, ring, value};
+-   for (unsigned i = 0; i < s->count; ++i) bos[s->refs[i].bo].last = point;
++   struct __sprt_tau_gpu_point point;
++   if (tau_drm_submit(&s->s, kind, body, bytes, ring, &point)) return -1;
+    if (s->ms) {
+       struct drm_v3d_sem *out = PTR(s->ms->out_syncs);
+-      for (unsigned i = 0; i < s->ms->out_sync_count; ++i) {
+-         struct sync *sync = syncobj(out[i].handle);
+-         sync->available = true; sync->count = 1; sync->points[0] = point;
+-      }
++      for (unsigned i = 0; i < s->ms->out_sync_count; ++i) tau_drm_signal(out[i].handle, &point);
+    }
+-   cnd_broadcast(&changed);
+    return 0;
+ }
+-static void *bo_bytes(struct bo *b, uint64_t offset, uint64_t bytes)
+-{
+-   return b && offset <= b->desc.size && bytes <= b->desc.size - offset ?
+-          (char *)b->desc.data + offset : NULL;
+-}
+ static void finish_cpu(struct submission *s)
+ {
+    if (s->ms) {
+       struct drm_v3d_sem *out = PTR(s->ms->out_syncs);
+-      for (unsigned i = 0; i < s->ms->out_sync_count; ++i) {
+-         struct sync *sync = syncobj(out[i].handle);
+-         sync->available = true; sync->count = 0;
+-      }
++      for (unsigned i = 0; i < s->ms->out_sync_count; ++i) tau_drm_signal(out[i].handle, NULL);
+    }
+-   cnd_broadcast(&changed);
++   tau_drm_changed();
+ }
+ static int cpu_job(struct drm_v3d_submit_cpu *p)
+ {
+@@ -358,30 +76,30 @@ static int cpu_job(struct drm_v3d_submit_cpu *p)
+    if (prepare(&s, p->bo_handles, p->bo_handle_count, p->extensions)) return -1;
+    struct drm_v3d_extension *op = NULL; unsigned depth = 0;
+    for (struct drm_v3d_extension *e = PTR(p->extensions); e; e = PTR(e->next)) {
+-      if (++depth > 8) return error(EINVAL);
++      if (++depth > 8) return tau_drm_error(EINVAL);
+       if (e->id != DRM_V3D_EXT_ID_MULTI_SYNC) {
+-         if (op) return error(EINVAL);
++         if (op) return tau_drm_error(EINVAL);
+          op = e;
+       }
+    }
+-   if (!op || !s.count) return error(EINVAL);
++   if (!op || !s.s.count) return tau_drm_error(EINVAL);
+    /* CPU mappings are coherent WC; dependencies must complete before host access. */
+-   int st = gpu.wait(s.needs, s.need_count, 0, ~0ull);
+-   if (st) return status(st);
+-   struct bo *first = bo(s.refs[0].bo);
++   int st = tau_drm_wait(s.s.needs, s.s.need_count, ~0ull);
++   if (st) return tau_drm_status(st);
++   struct tau_drm_bo *first = tau_drm_bo(s.s.refs[0].bo);
+    uint32_t body[14] = {0};
+    switch (op->id) {
+    case DRM_V3D_EXT_ID_CPU_INDIRECT_CSD: {
+       struct drm_v3d_indirect_csd *ind = (void *)op;
+-      uint32_t *counts = bo_bytes(first, ind->offset, 12);
+-      if (!counts || !ind->wg_size || ind->wg_size > 1024) return error(EINVAL);
++      uint32_t *counts = tau_drm_bo_bytes(first, ind->offset, 12);
++      if (!counts || !ind->wg_size || ind->wg_size > 1024) return tau_drm_error(EINVAL);
+       uint32_t wg[3]; memcpy(wg, counts, sizeof(wg));
+       uint64_t batches = (ind->wg_size + 15) / 16;
+       bool empty = !wg[0] || !wg[1] || !wg[2];
+       for (unsigned i = 0; i < 3; ++i) {
+-         if (wg[i] > 65535) return error(EINVAL);
++         if (wg[i] > 65535) return tau_drm_error(EINVAL);
+          if (!empty) {
+-            if (batches > 0x100000000ull / wg[i]) return error(EINVAL);
++            if (batches > 0x100000000ull / wg[i]) return tau_drm_error(EINVAL);
+             batches *= wg[i];
+          }
+       }
+@@ -389,58 +107,55 @@ static int cpu_job(struct drm_v3d_submit_cpu *p)
+       for (unsigned i = 0; i < 3; ++i) {
+          cfg[i] = wg[i] << 16;
+          if (ind->wg_uniform_offsets[i] != UINT32_MAX) {
+-            void *dst = bo_bytes(bo(ind->indirect), (uint64_t)ind->wg_uniform_offsets[i] * 4, 4);
+-            if (!dst) return error(EINVAL);
++            void *dst = tau_drm_bo_bytes(tau_drm_bo(ind->indirect), (uint64_t)ind->wg_uniform_offsets[i] * 4, 4);
++            if (!dst) return tau_drm_error(EINVAL);
+             memcpy(dst, &wg[i], 4);
+          }
+       }
+       if (empty) { finish_cpu(&s); return 0; }
+       cfg[4] = batches - 1;
+       uint32_t *handles = PTR(ind->submit.bo_handles);
+-      if (ind->submit.bo_handle_count > 64 - s.count) return error(E2BIG);
+-      for (unsigned i = 0; i < ind->submit.bo_handle_count; ++i) {
+-         if (!bo(handles[i])) return error(EINVAL);
+-         s.refs[s.count++] = (struct __sprt_tau_gpu_ref){handles[i], 1};
+-      }
++      for (unsigned i = 0; i < ind->submit.bo_handle_count; ++i)
++         if (tau_drm_ref(&s.s, handles[i], 1)) return -1;
+       return submit(&s, 4, cfg, sizeof(cfg), 2);
+    }
+    case DRM_V3D_EXT_ID_CPU_TIMESTAMP_QUERY: {
+       struct drm_v3d_timestamp_query *q = (void *)op;
+       uint32_t *offsets = PTR(q->offsets), *handles = PTR(q->syncs);
+       for (unsigned i = 0; i < q->count; ++i) {
+-         struct sync *sync = syncobj(handles[i]);
+-         if (!sync || !bo_bytes(first, offsets[i], 8)) return error(EINVAL);
++         struct tau_drm_sync *sync = tau_drm_sync(handles[i]);
++         if (!sync || !tau_drm_bo_bytes(first, offsets[i], 8)) return tau_drm_error(EINVAL);
+          body[0] = 1; body[3] = first->desc.bo; body[4] = offsets[i];
+          if (submit(&s, 5, body, sizeof(body), 3)) return -1;
+-         sync->available = true; sync->count = 1; sync->points[0] = first->last;
++         tau_drm_signal(handles[i], &first->last);
+       }
+       return 0;
+    }
+    case DRM_V3D_EXT_ID_CPU_RESET_TIMESTAMP_QUERY: {
+       struct drm_v3d_reset_timestamp_query *q = (void *)op;
+       uint32_t *handles = PTR(q->syncs);
+-      if (!bo_bytes(first, q->offset, (uint64_t)q->count * 8)) return error(EINVAL);
+-      for (unsigned i = 0; i < q->count; ++i) if (!syncobj(handles[i])) return error(EINVAL);
++      if (!tau_drm_bo_bytes(first, q->offset, (uint64_t)q->count * 8)) return tau_drm_error(EINVAL);
++      for (unsigned i = 0; i < q->count; ++i) if (!tau_drm_sync(handles[i])) return tau_drm_error(EINVAL);
+       if (!q->count) { finish_cpu(&s); return 0; }
+       body[0] = 2; body[3] = first->desc.bo; body[4] = q->offset;
+       body[5] = q->count * 8;
+       if (submit(&s, 5, body, sizeof(body), 3)) return -1;
+-      return set_syncs(handles, q->count, false);
++      return tau_drm_set_syncs(handles, q->count, false);
+    }
+    case DRM_V3D_EXT_ID_CPU_COPY_TIMESTAMP_QUERY: {
+       struct drm_v3d_copy_timestamp_query *q = (void *)op;
+-      if (s.count != 2) return error(EINVAL);
+-      struct bo *src = bo(s.refs[1].bo);
++      if (s.s.count != 2) return tau_drm_error(EINVAL);
++      struct tau_drm_bo *src = tau_drm_bo(s.s.refs[1].bo);
+       uint32_t *offsets = PTR(q->offsets), *handles = PTR(q->syncs);
+       unsigned width = q->do_64bit ? 8 : 4;
+       for (unsigned i = 0; i < q->count; ++i) {
+-         struct sync *sync = syncobj(handles[i]);
+-         void *in = bo_bytes(src, offsets[i], 8);
+-         void *out = bo_bytes(first, (uint64_t)q->offset + (uint64_t)i * q->stride,
++         struct tau_drm_sync *sync = tau_drm_sync(handles[i]);
++         void *in = tau_drm_bo_bytes(src, offsets[i], 8);
++         void *out = tau_drm_bo_bytes(first, (uint64_t)q->offset + (uint64_t)i * q->stride,
+                               width * (1 + !!q->availability_bit));
+-         if (!sync || !in || !out) return error(EINVAL);
+-         int st = sync->available ? gpu.wait(sync->points, sync->count, 0, 0) : -ETIMEDOUT;
+-         if (st && st != -ETIMEDOUT) return status(st);
++         if (!sync || !in || !out) return tau_drm_error(EINVAL);
++         int st = sync->available ? tau_drm_wait(sync->points, sync->count, 0) : -ETIMEDOUT;
++         if (st && st != -ETIMEDOUT) return tau_drm_status(st);
+          if (!st || q->do_partial) memcpy(out, in, width);
+          if (q->availability_bit) {
+             uint64_t available = !st; memcpy((char *)out + width, &available, width);
+@@ -448,12 +163,11 @@ static int cpu_job(struct drm_v3d_submit_cpu *p)
+       }
+       finish_cpu(&s); return 0;
+    }
+-   default: return error(ENOTSUP);
++   default: return tau_drm_error(ENOTSUP);
+    }
+ }
+-static int ioctl_locked(unsigned long request, void *arg)
++static int v3d_ioctl(unsigned long request, void *arg)
+ {
+-   if (!live()) return error(ECONNRESET);
+    switch (request) {
+    case DRM_IOCTL_V3D_GET_PARAM: {
+       struct drm_v3d_get_param *p = arg;
+@@ -461,48 +175,37 @@ static int ioctl_locked(unsigned long request, void *arg)
+       else if (p->param == DRM_V3D_PARAM_SUPPORTS_MULTISYNC_EXT || p->param == DRM_V3D_PARAM_SUPPORTS_CPU_QUEUE) p->value = 1;
+       else if (p->param == DRM_V3D_PARAM_MAX_PERF_COUNTERS) p->value = params.values[11];
+       else if (p->param == DRM_V3D_PARAM_GLOBAL_RESET_COUNTER || p->param == DRM_V3D_PARAM_CONTEXT_RESET_COUNTER) {
+-         unsigned written; int ret = gpu.query(1, 0, 0, &params, sizeof(params), &written);
+-         if (ret) return status(ret);
++         if (tau_drm_query()) return -1;
+          p->value = params.resets;
+-      } else return error(EINVAL);
++      } else return tau_drm_error(EINVAL);
+       return 0;
+    }
+    case DRM_IOCTL_V3D_CREATE_BO: {
+-      struct drm_v3d_create_bo *p = arg; unsigned h; void *data;
+-      if (p->flags) return error(EINVAL);
++      struct drm_v3d_create_bo *p = arg; uint32_t h;
++      if (p->flags) return tau_drm_error(EINVAL);
+       uint64_t size = ((uint64_t)p->size + 4095) & ~4095ull;
+-      int ret = gpu.bo_create(0, 3, size, 0, 0, &h, &data);
+-      if (ret) return status(ret);
+-      if (!h || h >= MAX_BOS) { gpu.bo_destroy(h); return error(ENOMEM); }
+-      bos[h] = (struct bo){.desc = {h, 0, 0, 3, size, data}};
+-      p->handle = h; p->offset = params.heap_va + (uintptr_t)data - (uintptr_t)heap_data;
++      if (tau_drm_bo_create(3, size, &h)) return -1;
++      p->handle = h; p->offset = tau_drm_bo_va(tau_drm_bo(h), params.heap_va);
+       return 0;
+    }
+-   case DRM_IOCTL_GEM_CLOSE: {
+-      struct drm_gem_close *p = arg;
+-      if (!bo(p->handle)) return error(EINVAL);
+-      int ret = gpu.bo_destroy(p->handle);
+-      if (!ret) memset(&bos[p->handle], 0, sizeof(struct bo));
+-      return status(ret);
+-   }
+    case DRM_IOCTL_V3D_MMAP_BO: {
+-      struct drm_v3d_mmap_bo *p = arg; struct bo *b = bo(p->handle);
+-      if (!b) return error(EINVAL);
++      struct drm_v3d_mmap_bo *p = arg; struct tau_drm_bo *b = tau_drm_bo(p->handle);
++      if (!b) return tau_drm_error(EINVAL);
+       p->offset = (uintptr_t)b->desc.data; return 0;
+    }
+    case DRM_IOCTL_V3D_GET_BO_OFFSET: {
+-      struct drm_v3d_get_bo_offset *p = arg; struct bo *b = bo(p->handle);
+-      if (!b) return error(EINVAL);
+-      p->offset = params.heap_va + (uintptr_t)b->desc.data - (uintptr_t)heap_data; return 0;
++      struct drm_v3d_get_bo_offset *p = arg; struct tau_drm_bo *b = tau_drm_bo(p->handle);
++      if (!b) return tau_drm_error(EINVAL);
++      p->offset = tau_drm_bo_va(b, params.heap_va); return 0;
+    }
+    case DRM_IOCTL_V3D_WAIT_BO: {
+-      struct drm_v3d_wait_bo *p = arg; struct bo *b = bo(p->handle);
+-      if (!b) return error(EINVAL);
+-      return status(gpu.wait(&b->last, b->last.value ? 1 : 0, 0, p->timeout_ns));
++      struct drm_v3d_wait_bo *p = arg; struct tau_drm_bo *b = tau_drm_bo(p->handle);
++      if (!b) return tau_drm_error(EINVAL);
++      return tau_drm_bo_wait(b, p->timeout_ns);
+    }
+    case DRM_IOCTL_V3D_SUBMIT_CL: {
+       struct drm_v3d_submit_cl *p = arg; struct submission s = {0};
+-      if (p->perfmon_id || p->in_sync_bcl || p->in_sync_rcl || p->out_sync) return error(ENOTSUP);
++      if (p->perfmon_id || p->in_sync_bcl || p->in_sync_rcl || p->out_sync) return tau_drm_error(ENOTSUP);
+       if (prepare(&s, p->bo_handles, p->bo_handle_count, p->extensions)) return -1;
+       uint32_t body[] = {p->bcl_start,p->bcl_end,p->rcl_start,p->rcl_end,p->qma,p->qms,p->qts,
+                          !!(p->flags & DRM_V3D_SUBMIT_CL_FLUSH_CACHE)};
+@@ -511,7 +214,7 @@ static int ioctl_locked(unsigned long request, void *arg)
+    case DRM_IOCTL_V3D_SUBMIT_TFU: {
+       struct drm_v3d_submit_tfu *p = arg; struct submission s = {0}; uint32_t handles[4]; unsigned n = 0;
+       for (unsigned i = 0; i < 4; ++i) if (p->bo_handles[i]) handles[n++] = p->bo_handles[i];
+-      if (p->in_sync || p->out_sync) return error(ENOTSUP);
++      if (p->in_sync || p->out_sync) return tau_drm_error(ENOTSUP);
+       if (prepare(&s, (uintptr_t)handles, n, p->extensions)) return -1;
+       uint32_t body[] = {p->iia,p->iis,p->ica,p->iua,p->ioa,p->ios,p->coef[0],p->coef[1],p->coef[2],p->coef[3],p->icfg};
+       return submit(&s, 3, body, sizeof(body), 1);
+@@ -519,15 +222,10 @@ static int ioctl_locked(unsigned long request, void *arg)
+    case DRM_IOCTL_V3D_SUBMIT_CPU: return cpu_job(arg);
+    case DRM_IOCTL_V3D_SUBMIT_CSD: {
+       struct drm_v3d_submit_csd *p = arg; struct submission s = {0};
+-      if (p->perfmon_id || p->in_sync || p->out_sync) return error(ENOTSUP);
++      if (p->perfmon_id || p->in_sync || p->out_sync) return tau_drm_error(ENOTSUP);
+       if (prepare(&s, p->bo_handles, p->bo_handle_count, p->extensions)) return -1;
+       return submit(&s, 4, p->cfg, 7 * sizeof(uint32_t), 2);
+    }
+-   default: return error(ENOTSUP);
++   default: return tau_drm_error(ENOTSUP);
+    }
+ }
+-int drmIoctl(int fd, unsigned long request, void *arg)
+-{
+-   if (fd != TAU_FD || !arg) return error(EINVAL);
+-   mtx_lock(&lock); int ret = ioctl_locked(request, arg); mtx_unlock(&lock); return ret;
+-}
+diff --git a/src/broadcom/tau/xf86drm.h b/src/broadcom/tau/xf86drm.h
+deleted file mode 100644
+index aa3fbe3..0000000
+--- a/src/broadcom/tau/xf86drm.h
++++ /dev/null
+@@ -1,28 +0,0 @@
+-/* Copyright 2026 Xenolith Team
+- * SPDX-License-Identifier: MIT
+- */
+-#ifndef V3D_TAU_XF86DRM_H
+-#define V3D_TAU_XF86DRM_H
+-#include <stdint.h>
+-#include "drm-uapi/drm.h"
+-#include "drm-uapi/drm_mode.h"
+-#define DRM_CLOEXEC O_CLOEXEC
+-#define DRM_RDWR O_RDWR
+-int drmIoctl(int, unsigned long, void *);
+-int drmGetCap(int, uint64_t, uint64_t *);
+-int drmPrimeFDToHandle(int, int, uint32_t *);
+-int drmPrimeHandleToFD(int, uint32_t, uint32_t, int *);
+-int drmSyncobjCreate(int, uint32_t, uint32_t *);
+-int drmSyncobjDestroy(int, uint32_t);
+-int drmSyncobjHandleToFD(int, uint32_t, int *);
+-int drmSyncobjFDToHandle(int, int, uint32_t *);
+-int drmSyncobjExportSyncFile(int, uint32_t, int *);
+-int drmSyncobjImportSyncFile(int, uint32_t, int);
+-int drmSyncobjWait(int, uint32_t *, unsigned, int64_t, unsigned, uint32_t *);
+-int drmSyncobjReset(int, const uint32_t *, uint32_t);
+-int drmSyncobjSignal(int, const uint32_t *, uint32_t);
+-int drmSyncobjTimelineSignal(int, const uint32_t *, uint64_t *, uint32_t);
+-int drmSyncobjTimelineWait(int, uint32_t *, uint64_t *, unsigned, int64_t, unsigned, uint32_t *);
+-int drmSyncobjQuery2(int, uint32_t *, uint64_t *, uint32_t, uint32_t);
+-int drmSyncobjTransfer(int, uint32_t, uint64_t, uint32_t, uint64_t, uint32_t);
+-#endif
+diff --git a/src/broadcom/vulkan/meson.build b/src/broadcom/vulkan/meson.build
+index fea6d3d..ede5aae 100644
+--- a/src/broadcom/vulkan/meson.build
++++ b/src/broadcom/vulkan/meson.build
+@@ -78,7 +78,7 @@ v3d_versions = ['42', '71']
+ 
+ v3dv_flags = [v3d_simulator_arg]
+ if host_machine.system() == 'tau'
+-  libv3dv_files += files('../tau/v3d_tau.c')
++  libv3dv_files += files('../tau/v3d_tau.c', '../../tau/tau_drm.c')
+ endif
+ 
+ v3dv_deps = [
+diff --git a/src/tau/drm.h b/src/tau/drm.h
+new file mode 100644
+index 0000000..891373c
+--- /dev/null
++++ b/src/tau/drm.h
+@@ -0,0 +1,4 @@
++/* Copyright 2026 Xenolith Team
++ * SPDX-License-Identifier: MIT
++ */
++#include "drm-uapi/drm.h"
+diff --git a/src/tau/tau_drm.c b/src/tau/tau_drm.c
+new file mode 100644
+index 0000000..c37d96c
+--- /dev/null
++++ b/src/tau/tau_drm.c
+@@ -0,0 +1,426 @@
++/* Copyright 2026 Xenolith Team
++ * SPDX-License-Identifier: MIT
++ */
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdlib.h>
++#include <string.h>
++#include <threads.h>
++#include <time.h>
++#include <unistd.h>
++#include <sprt/c/cross/tau_sprt/gpufd.h>
++#include "xf86drm.h"
++#include "tau_drm.h"
++#include "util/os_time.h"
++
++#define MAX_BOS 1025
++#define MAX_SYNCS 1024
++#define TAU_FD 0x563344
++#define PTR(v) ((void *)(uintptr_t)(v))
++
++struct gpu_calls {
++   int (*open)(int, struct __sprt_tau_gpu_info *);
++   int (*heap)(unsigned, void **, unsigned long long *, unsigned *);
++   int (*query)(unsigned, unsigned, unsigned, void *, unsigned, unsigned *);
++   int (*ctx_create)(unsigned, unsigned, unsigned *);
++   int (*ctx_destroy)(unsigned);
++   int (*bo_create)(unsigned, unsigned, unsigned long long, unsigned,
++                    unsigned long long, unsigned *, void **);
++   int (*bo_destroy)(unsigned);
++   int (*bo_export)(const struct __sprt_tau_gpu_bo_desc *, struct __sprt_tau_gpu_buf **);
++   int (*buf_import)(struct __sprt_tau_gpu_buf *, unsigned, struct __sprt_tau_gpu_bo_desc *);
++   void (*buf_release)(struct __sprt_tau_gpu_buf *);
++   int (*submit)(unsigned, unsigned, unsigned, const void *, unsigned,
++                 const struct __sprt_tau_gpu_ref *, unsigned,
++                 const struct __sprt_tau_gpu_point *, unsigned, unsigned long long *);
++   int (*wait)(const struct __sprt_tau_gpu_point *, unsigned, int, unsigned long long);
++   void (*close)(void);
++   unsigned long long (*session)(void);
++};
++static struct gpu_calls gpu;
++static once_flag once = ONCE_FLAG_INIT;
++static mtx_t lock;
++static cnd_t changed;
++static unsigned ctx, users;
++static unsigned long long session, heap_size;
++static void *heap_data;
++static const struct tau_drm_driver *driver;
++static struct tau_drm_bo bos[MAX_BOS];
++static struct tau_drm_sync syncs[MAX_SYNCS];
++
++int tau_drm_error(int e) { errno = e; return -1; }
++int tau_drm_status(int s) { return s ? tau_drm_error(-s) : 0; }
++static void init(void)
++{
++   mtx_init(&lock, mtx_plain);
++   cnd_init(&changed);
++#define LOAD(name, symbol) gpu.name = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_" symbol)
++   LOAD(open, "open"); LOAD(heap, "heap"); LOAD(query, "query");
++   LOAD(ctx_create, "ctx_create"); LOAD(ctx_destroy, "ctx_destroy");
++   LOAD(bo_create, "bo_create"); LOAD(bo_destroy, "bo_destroy");
++   LOAD(bo_export, "bo_export"); LOAD(buf_import, "buf_import");
++   LOAD(buf_release, "buf_release"); LOAD(submit, "submit_job");
++   LOAD(wait, "wait"); LOAD(close, "close"); LOAD(session, "session");
++#undef LOAD
++}
++static bool live(void) { return users && gpu.session() == session; }
++struct tau_drm_bo *tau_drm_bo(uint32_t h) { return h && h < MAX_BOS && bos[h].desc.bo ? &bos[h] : NULL; }
++struct tau_drm_sync *tau_drm_sync(uint32_t h) { return h && h < MAX_SYNCS && syncs[h].used ? &syncs[h] : NULL; }
++unsigned tau_drm_ctx(void) { return ctx; }
++void tau_drm_changed(void) { cnd_broadcast(&changed); }
++
++int tau_drm_open(const struct tau_drm_driver *d)
++{
++   call_once(&once, init);
++   mtx_lock(&lock);
++   if (users) {
++      int ret = !live() ? tau_drm_error(ECONNRESET) : driver != d ? tau_drm_error(EBUSY) : (++users, TAU_FD);
++      mtx_unlock(&lock);
++      return ret;
++   }
++   struct __sprt_tau_gpu_info info;
++   unsigned flags, written;
++   int st = -ENOENT;
++   if (!gpu.open || !gpu.heap || !gpu.query || !gpu.ctx_create || !gpu.ctx_destroy ||
++       !gpu.bo_create || !gpu.bo_destroy || !gpu.bo_export || !gpu.buf_import ||
++       !gpu.buf_release || !gpu.submit || !gpu.wait || !gpu.close || !gpu.session)
++      goto fail;
++   st = gpu.open(1, &info);
++   if (st) goto fail;
++   if (info.kind != d->kind || info.params_bytes != d->params_bytes) { st = -ENODEV; goto close; }
++   st = gpu.heap(0, &heap_data, &heap_size, &flags);
++   if (st) goto close;
++   st = gpu.query(1, 0, 0, d->params, d->params_bytes, &written);
++   if (st || written != d->params_bytes) { st = st ? st : -EIO; goto close; }
++   st = gpu.ctx_create(0, d->rings, &ctx);
++   if (st) goto close;
++   session = gpu.session();
++   driver = d;
++   users = 1;
++   mtx_unlock(&lock);
++   return TAU_FD;
++close:
++   gpu.close();
++fail:
++   mtx_unlock(&lock);
++   return tau_drm_error(-st);
++}
++void tau_drm_close(void)
++{
++   mtx_lock(&lock);
++   if (users && !--users) {
++      gpu.ctx_destroy(ctx);
++      for (unsigned i = 1; i < MAX_BOS; ++i)
++         if (tau_drm_bo(i)) gpu.bo_destroy(i);
++      gpu.close();
++      memset(bos, 0, sizeof(bos));
++      memset(syncs, 0, sizeof(syncs));
++      session = 0;
++      driver = NULL;
++      cnd_broadcast(&changed);
++   }
++   mtx_unlock(&lock);
++}
++uint64_t tau_drm_heap_size(void) { return heap_size > (4u << 20) ? heap_size - (4u << 20) : 0; }
++
++int tau_drm_bo_create(unsigned flags, uint64_t size, uint32_t *handle)
++{
++   unsigned h; void *data;
++   int ret = gpu.bo_create(0, flags, size, 0, 0, &h, &data);
++   if (ret) return tau_drm_status(ret);
++   if (!h || h >= MAX_BOS) { gpu.bo_destroy(h); return tau_drm_error(ENOMEM); }
++   bos[h] = (struct tau_drm_bo){.desc = {h, 0, 0, flags, size, data}};
++   *handle = h;
++   return 0;
++}
++uint64_t tau_drm_bo_va(const struct tau_drm_bo *b, uint64_t heap_va)
++{
++   return heap_va + (uintptr_t)b->desc.data - (uintptr_t)heap_data;
++}
++void *tau_drm_bo_bytes(struct tau_drm_bo *b, uint64_t offset, uint64_t bytes)
++{
++   return b && offset <= b->desc.size && bytes <= b->desc.size - offset ?
++          (char *)b->desc.data + offset : NULL;
++}
++int tau_drm_bo_wait(struct tau_drm_bo *b, uint64_t timeout_ns)
++{
++   return tau_drm_status(gpu.wait(&b->last, b->last.value ? 1 : 0, 0, timeout_ns));
++}
++int tau_drm_query(void)
++{
++   unsigned written;
++   return tau_drm_status(gpu.query(1, 0, 0, driver->params, driver->params_bytes, &written));
++}
++int tau_drm_wait(const struct __sprt_tau_gpu_point *points, unsigned count, uint64_t timeout_ns)
++{
++   return gpu.wait(points, count, 0, timeout_ns);
++}
++
++static bool add_point(struct __sprt_tau_gpu_point *points, unsigned *count,
++                      struct __sprt_tau_gpu_point point)
++{
++   if (!point.value) return true;
++   for (unsigned i = 0; i < *count; ++i) {
++      if (points[i].ctx == point.ctx && points[i].ring == point.ring) {
++         if (points[i].value < point.value) points[i].value = point.value;
++         return true;
++      }
++   }
++   if (*count == TAU_DRM_MAX_POINTS) return false;
++   points[(*count)++] = point;
++   return true;
++}
++int tau_drm_ref(struct tau_drm_submit *s, uint32_t h, unsigned flags)
++{
++   if (!tau_drm_bo(h)) return tau_drm_error(EINVAL);
++   if (s->count == TAU_DRM_MAX_REFS) return tau_drm_error(E2BIG);
++   s->refs[s->count++] = (struct __sprt_tau_gpu_ref){h, flags};
++   return 0;
++}
++int tau_drm_need(struct tau_drm_submit *s, uint32_t h)
++{
++   struct tau_drm_sync *sync = tau_drm_sync(h);
++   if (!sync || !sync->available) return tau_drm_error(EINVAL);
++   for (unsigned j = 0; j < sync->count; ++j)
++      if (!add_point(s->needs, &s->need_count, sync->points[j])) return tau_drm_error(E2BIG);
++   return 0;
++}
++int tau_drm_submit(struct tau_drm_submit *s, unsigned kind, const void *body, unsigned bytes,
++                   unsigned ring, struct __sprt_tau_gpu_point *point)
++{
++   unsigned long long value;
++   int ret = gpu.submit(ctx, ring, kind, body, bytes, s->refs, s->count,
++                        s->needs, s->need_count, &value);
++   if (ret) return tau_drm_status(ret);
++   *point = (struct __sprt_tau_gpu_point){ctx, ring, value};
++   for (unsigned i = 0; i < s->count; ++i) bos[s->refs[i].bo].last = *point;
++   cnd_broadcast(&changed);
++   return 0;
++}
++void tau_drm_signal(uint32_t h, const struct __sprt_tau_gpu_point *point)
++{
++   struct tau_drm_sync *sync = tau_drm_sync(h);
++   sync->available = true;
++   sync->count = point ? 1 : 0;
++   if (point) sync->points[0] = *point;
++   cnd_broadcast(&changed);
++}
++
++static int create_sync(uint32_t flags, uint32_t *handle)
++{
++   if (flags & ~DRM_SYNCOBJ_CREATE_SIGNALED) return tau_drm_error(EINVAL);
++   for (unsigned i = 1; i < MAX_SYNCS; ++i) {
++      if (!syncs[i].used) {
++         syncs[i] = (struct tau_drm_sync){.used = true, .available = !!(flags & DRM_SYNCOBJ_CREATE_SIGNALED)};
++         *handle = i;
++         return 0;
++      }
++   }
++   return tau_drm_error(ENOMEM);
++}
++static int destroy_sync(uint32_t h)
++{
++   struct tau_drm_sync *s = tau_drm_sync(h);
++   if (!s) return tau_drm_error(EINVAL);
++   memset(s, 0, sizeof(*s));
++   cnd_broadcast(&changed);
++   return 0;
++}
++int tau_drm_set_syncs(const uint32_t *handles, unsigned count, bool signal)
++{
++   for (unsigned i = 0; i < count; ++i) if (!tau_drm_sync(handles[i])) return tau_drm_error(EINVAL);
++   for (unsigned i = 0; i < count; ++i) {
++      struct tau_drm_sync *s = tau_drm_sync(handles[i]); s->available = signal; s->count = 0;
++   }
++   cnd_broadcast(&changed); return 0;
++}
++int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *h)
++{
++   mtx_lock(&lock); int ret = live() ? create_sync(flags, h) : tau_drm_error(ECONNRESET);
++   mtx_unlock(&lock); return ret;
++}
++int drmSyncobjDestroy(int fd, uint32_t h)
++{ mtx_lock(&lock); int r = destroy_sync(h); mtx_unlock(&lock); return r; }
++int drmSyncobjReset(int fd, const uint32_t *h, uint32_t n)
++{ mtx_lock(&lock); int r = tau_drm_set_syncs(h, n, false); mtx_unlock(&lock); return r; }
++int drmSyncobjSignal(int fd, const uint32_t *h, uint32_t n)
++{ mtx_lock(&lock); int r = tau_drm_set_syncs(h, n, true); mtx_unlock(&lock); return r; }
++
++/* With the lock held; it is let go while the GPU or another thread is waited for. */
++static int wait_locked(uint32_t *handles, unsigned count, int64_t deadline,
++                       unsigned flags, uint32_t *first)
++{
++   if (!count || count > MAX_SYNCS) return tau_drm_error(EINVAL);
++   for (;;) {
++      unsigned ready = 0;
++      struct __sprt_tau_gpu_point pending[TAU_DRM_MAX_POINTS]; unsigned n = 0;
++      if (!live()) return tau_drm_error(ECONNRESET);
++      for (unsigned i = 0; i < count; ++i) {
++         struct tau_drm_sync *s = tau_drm_sync(handles[i]);
++         if (!s) return tau_drm_error(EINVAL);
++         bool done = s->available;
++         if (done && !(flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE)) {
++            int st = gpu.wait(s->points, s->count, 0, 0);
++            if (st && st != -ETIMEDOUT) return tau_drm_status(st);
++            done = !st;
++         }
++         if (done) {
++            if (first && !ready) *first = i;
++            ++ready;
++         } else if (s->available) {
++            for (unsigned j = 0; j < s->count; ++j)
++               add_point(pending, &n, s->points[j]);
++         }
++      }
++      if (ready == count || (ready && !(flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL))) return 0;
++      uint64_t now = os_time_get_nano();
++      if (deadline <= 0 || now >= (uint64_t)deadline) return tau_drm_error(ETIME);
++      uint64_t remaining = (uint64_t)deadline - now;
++      if (remaining > 10000000) remaining = 10000000;
++      if (n) {
++         mtx_unlock(&lock);
++         int st = gpu.wait(pending, n, 0, remaining);
++         mtx_lock(&lock);
++         if (st && st != -ETIMEDOUT) return tau_drm_status(st);
++      } else {
++         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
++         ts.tv_sec += (ts.tv_nsec + remaining) / 1000000000;
++         ts.tv_nsec = (ts.tv_nsec + remaining) % 1000000000;
++         cnd_timedwait(&changed, &lock, &ts);
++      }
++   }
++}
++int drmSyncobjWait(int fd, uint32_t *handles, unsigned count, int64_t deadline,
++                   unsigned flags, uint32_t *first)
++{
++   mtx_lock(&lock); int r = wait_locked(handles, count, deadline, flags, first);
++   mtx_unlock(&lock); return r;
++}
++static int export_sync_file(uint32_t h, int *out)
++{
++   struct tau_drm_sync *s = tau_drm_sync(h);
++   int ret = !s ? tau_drm_error(EINVAL) : !s->available ? tau_drm_error(EAGAIN) : 0;
++   if (!ret) { *out = __sprt_syncfile_fd(s->points, s->count); ret = *out < 0 ? -1 : 0; }
++   return ret;
++}
++static int import_sync_file(uint32_t h, int in)
++{
++   struct tau_drm_sync *s = tau_drm_sync(h);
++   int n = s ? __sprt_syncfile_points(in, s->points, TAU_DRM_MAX_POINTS) : -1;
++   int ret = !s ? tau_drm_error(EINVAL) : n < 0 ? -1 : n > TAU_DRM_MAX_POINTS ? tau_drm_error(E2BIG) : 0;
++   if (!ret) { s->count = n; s->available = true; cnd_broadcast(&changed); }
++   return ret;
++}
++int drmSyncobjExportSyncFile(int fd, uint32_t h, int *out)
++{ mtx_lock(&lock); int r = export_sync_file(h, out); mtx_unlock(&lock); return r; }
++int drmSyncobjImportSyncFile(int fd, uint32_t h, int in)
++{ mtx_lock(&lock); int r = import_sync_file(h, in); mtx_unlock(&lock); return r; }
++int drmSyncobjTransfer(int fd, uint32_t dst, uint64_t dp, uint32_t src, uint64_t sp, uint32_t flags)
++{
++   mtx_lock(&lock); struct tau_drm_sync *d = tau_drm_sync(dst), *s = tau_drm_sync(src);
++   int ret = !d || !s || dp || sp || flags || !s->available ? tau_drm_error(EINVAL) : 0;
++   if (!ret) { bool used = d->used; *d = *s; d->used = used; cnd_broadcast(&changed); }
++   mtx_unlock(&lock); return ret;
++}
++int drmSyncobjHandleToFD(int fd, uint32_t h, int *out) { return tau_drm_error(ENOTSUP); }
++int drmSyncobjFDToHandle(int fd, int in, uint32_t *h) { return tau_drm_error(ENOTSUP); }
++int drmSyncobjTimelineSignal(int fd, const uint32_t *h, uint64_t *p, uint32_t n) { return tau_drm_error(ENOTSUP); }
++int drmSyncobjTimelineWait(int fd, uint32_t *h, uint64_t *p, unsigned n, int64_t t, unsigned f, uint32_t *s) { return tau_drm_error(ENOTSUP); }
++int drmSyncobjQuery2(int fd, uint32_t *h, uint64_t *p, uint32_t n, uint32_t f) { return tau_drm_error(ENOTSUP); }
++int drmGetCap(int fd, uint64_t cap, uint64_t *value)
++{ *value = cap == DRM_CAP_SYNCOBJ; return 0; }
++
++drmVersionPtr drmGetVersion(int fd)
++{
++   if (fd != TAU_FD || !driver) return NULL;
++   drmVersionPtr v = calloc(1, sizeof(*v));
++   if (!v) return NULL;
++   v->version_major = driver->major;
++   v->version_minor = driver->minor;
++   v->name = strdup(driver->name);
++   v->name_len = v->name ? strlen(v->name) : 0;
++   return v;
++}
++void drmFreeVersion(drmVersionPtr v)
++{
++   if (v) free(v->name);
++   free(v);
++}
++
++int drmPrimeHandleToFD(int fd, uint32_t h, uint32_t flags, int *out)
++{
++   mtx_lock(&lock); struct tau_drm_bo *b = tau_drm_bo(h); struct __sprt_tau_gpu_buf *buf = NULL;
++   int ret = !live() ? tau_drm_error(ECONNRESET) : !b ? tau_drm_error(EINVAL) : tau_drm_status(gpu.bo_export(&b->desc, &buf));
++   if (!ret) {
++      *out = __sprt_dmabuf_fd(buf, flags & O_CLOEXEC);
++      if (*out < 0) gpu.buf_release(buf);
++      ret = *out < 0 ? -1 : 0;
++   }
++   mtx_unlock(&lock); return ret;
++}
++int drmPrimeFDToHandle(int fd, int in, uint32_t *h)
++{
++   mtx_lock(&lock); struct __sprt_tau_gpu_buf *buf = __sprt_dmabuf_buf(in);
++   struct __sprt_tau_gpu_bo_desc desc;
++   int ret = !live() ? tau_drm_error(ECONNRESET) : !buf ? tau_drm_error(EINVAL) : tau_drm_status(gpu.buf_import(buf, 0, &desc));
++   if (!ret) {
++      if (!desc.bo || desc.bo >= MAX_BOS) { gpu.bo_destroy(desc.bo); ret = tau_drm_error(EINVAL); }
++      else {
++         if (tau_drm_bo(desc.bo)) gpu.bo_destroy(desc.bo);
++         else bos[desc.bo].desc = desc;
++         *h = desc.bo;
++      }
++   }
++   mtx_unlock(&lock); return ret;
++}
++
++static int close_bo(uint32_t h)
++{
++   if (!tau_drm_bo(h)) return tau_drm_error(EINVAL);
++   int ret = gpu.bo_destroy(h);
++   if (!ret) memset(&bos[h], 0, sizeof(struct tau_drm_bo));
++   return tau_drm_status(ret);
++}
++int drmCloseBufferHandle(int fd, uint32_t h)
++{ mtx_lock(&lock); int r = !live() ? tau_drm_error(ECONNRESET) : close_bo(h); mtx_unlock(&lock); return r; }
++
++/* The DRM core's ioctls a driver issues itself; the rest are the driver's. */
++static int ioctl_locked(unsigned long request, void *arg)
++{
++   if (!live()) return tau_drm_error(ECONNRESET);
++   switch (request) {
++   case DRM_IOCTL_GEM_CLOSE: return close_bo(((struct drm_gem_close *)arg)->handle);
++   case DRM_IOCTL_SYNCOBJ_CREATE: {
++      struct drm_syncobj_create *p = arg;
++      return create_sync(p->flags, &p->handle);
++   }
++   case DRM_IOCTL_SYNCOBJ_DESTROY: return destroy_sync(((struct drm_syncobj_destroy *)arg)->handle);
++   case DRM_IOCTL_SYNCOBJ_WAIT: {
++      struct drm_syncobj_wait *p = arg;
++      return wait_locked(PTR(p->handles), p->count_handles, p->timeout_nsec, p->flags, &p->first_signaled);
++   }
++   case DRM_IOCTL_SYNCOBJ_RESET:
++   case DRM_IOCTL_SYNCOBJ_SIGNAL: {
++      struct drm_syncobj_array *p = arg;
++      if (p->pad) return tau_drm_error(EINVAL);
++      return tau_drm_set_syncs(PTR(p->handles), p->count_handles, request == DRM_IOCTL_SYNCOBJ_SIGNAL);
++   }
++   case DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD: {
++      struct drm_syncobj_handle *p = arg;
++      if (p->flags != DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE) return tau_drm_error(ENOTSUP);
++      return export_sync_file(p->handle, &p->fd);
++   }
++   case DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE: {
++      struct drm_syncobj_handle *p = arg;
++      if (p->flags != DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE) return tau_drm_error(ENOTSUP);
++      return import_sync_file(p->handle, p->fd);
++   }
++   default: return driver->ioctl(request, arg);
++   }
++}
++int drmIoctl(int fd, unsigned long request, void *arg)
++{
++   if (fd != TAU_FD || !arg) return tau_drm_error(EINVAL);
++   mtx_lock(&lock); int ret = ioctl_locked(request, arg); mtx_unlock(&lock); return ret;
++}
+diff --git a/src/tau/tau_drm.h b/src/tau/tau_drm.h
+new file mode 100644
+index 0000000..987c4f5
+--- /dev/null
++++ b/src/tau/tau_drm.h
+@@ -0,0 +1,73 @@
++/* Copyright 2026 Xenolith Team
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef TAU_DRM_H
++#define TAU_DRM_H
++#include <stdbool.h>
++#include <stdint.h>
++#include <sprt/c/cross/tau_sprt/sprt_tau.h>
++
++/* libdrm of a Mesa driver on Tau: one session of dev.gpu@1 through libtau's __sprt_tau_gpu_*
++ * calls behind a fake fd, BOs by libtau's ids, syncobjs as sets of fence points (ctx, ring,
++ * value). The driver gives its device kind, parameters, rings and its own ioctls. */
++
++#define TAU_DRM_MAX_REFS 64
++#define TAU_DRM_MAX_POINTS 64
++
++struct tau_drm_driver {
++   const char *name;              /* drmGetVersion */
++   int major, minor;
++   unsigned kind;                 /* gpu_kind of dev.gpu@1 */
++   void *params;                  /* GPU_QUERY_PARAMS, filled at open */
++   unsigned params_bytes;
++   unsigned rings;                /* of the session's context */
++   /* An ioctl the common part does not know, with the lock held and the session live. */
++   int (*ioctl)(unsigned long request, void *arg);
++};
++
++struct tau_drm_bo {
++   struct __sprt_tau_gpu_bo_desc desc;
++   struct __sprt_tau_gpu_point last; /* the last submit that used it */
++};
++
++struct tau_drm_sync {
++   bool used, available;
++   unsigned count;
++   struct __sprt_tau_gpu_point points[TAU_DRM_MAX_POINTS];
++};
++
++struct tau_drm_submit {
++   struct __sprt_tau_gpu_ref refs[TAU_DRM_MAX_REFS];
++   unsigned count;
++   struct __sprt_tau_gpu_point needs[TAU_DRM_MAX_POINTS];
++   unsigned need_count;
++};
++
++int tau_drm_open(const struct tau_drm_driver *driver);
++void tau_drm_close(void);
++/* The heap less libtau's staging BO. */
++uint64_t tau_drm_heap_size(void);
++
++/* With the lock held, from the driver's ioctl. */
++int tau_drm_error(int e);
++int tau_drm_status(int st);
++struct tau_drm_bo *tau_drm_bo(uint32_t handle);
++struct tau_drm_sync *tau_drm_sync(uint32_t handle);
++int tau_drm_bo_create(unsigned flags, uint64_t size, uint32_t *handle);
++/* GPU address of a BO whose addresses are heap_va + its offset in the heap. */
++uint64_t tau_drm_bo_va(const struct tau_drm_bo *bo, uint64_t heap_va);
++void *tau_drm_bo_bytes(struct tau_drm_bo *bo, uint64_t offset, uint64_t bytes);
++int tau_drm_bo_wait(struct tau_drm_bo *bo, uint64_t timeout_ns);
++int tau_drm_query(void);
++int tau_drm_wait(const struct __sprt_tau_gpu_point *points, unsigned count, uint64_t timeout_ns);
++unsigned tau_drm_ctx(void);
++int tau_drm_ref(struct tau_drm_submit *s, uint32_t handle, unsigned flags);
++/* The points of an available syncobj join the submit's dependencies. */
++int tau_drm_need(struct tau_drm_submit *s, uint32_t syncobj);
++int tau_drm_submit(struct tau_drm_submit *s, unsigned kind, const void *body, unsigned bytes,
++                   unsigned ring, struct __sprt_tau_gpu_point *point);
++/* A syncobj becomes available with one point, or none (already signaled) for NULL. */
++void tau_drm_signal(uint32_t syncobj, const struct __sprt_tau_gpu_point *point);
++int tau_drm_set_syncs(const uint32_t *handles, unsigned count, bool signal);
++void tau_drm_changed(void);
++#endif
+diff --git a/src/tau/xf86drm.h b/src/tau/xf86drm.h
+new file mode 100644
+index 0000000..809fb53
+--- /dev/null
++++ b/src/tau/xf86drm.h
+@@ -0,0 +1,58 @@
++/* Copyright 2026 Xenolith Team
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef TAU_XF86DRM_H
++#define TAU_XF86DRM_H
++#include <stdint.h>
++#include "drm-uapi/drm.h"
++#include "drm-uapi/drm_mode.h"
++/* Tau has no ioctl numbering (no ioccom): the Linux encoding, for the ioctls of uAPI headers
++ * a driver passes to drmIoctl or to a dma-buf. */
++#ifndef _IOW
++#define _IOC_TAU(dir, type, nr, size) (((dir) << 30) | ((size) << 16) | ((type) << 8) | (nr))
++#define _IO(type, nr) _IOC_TAU(0u, (type), (nr), 0u)
++#define _IOR(type, nr, t) _IOC_TAU(2u, (type), (nr), sizeof(t))
++#define _IOW(type, nr, t) _IOC_TAU(1u, (type), (nr), sizeof(t))
++#define _IOWR(type, nr, t) _IOC_TAU(3u, (type), (nr), sizeof(t))
++#endif
++#define DRM_CLOEXEC O_CLOEXEC
++#define DRM_RDWR O_RDWR
++typedef struct _drmVersion {
++   int version_major, version_minor, version_patchlevel;
++   int name_len;
++   char *name;
++   int date_len;
++   char *date;
++   int desc_len;
++   char *desc;
++} drmVersion, *drmVersionPtr;
++/* Only drivers' DRM enumeration names it; Tau has no DRM nodes. */
++#define DRM_NODE_PRIMARY 0
++#define DRM_NODE_RENDER 2
++#define DRM_BUS_PLATFORM 2
++typedef struct _drmDevice {
++   char **nodes;
++   int available_nodes;
++   int bustype;
++} drmDevice, *drmDevicePtr;
++int drmIoctl(int, unsigned long, void *);
++int drmGetCap(int, uint64_t, uint64_t *);
++drmVersionPtr drmGetVersion(int);
++void drmFreeVersion(drmVersionPtr);
++int drmCloseBufferHandle(int, uint32_t);
++int drmPrimeFDToHandle(int, int, uint32_t *);
++int drmPrimeHandleToFD(int, uint32_t, uint32_t, int *);
++int drmSyncobjCreate(int, uint32_t, uint32_t *);
++int drmSyncobjDestroy(int, uint32_t);
++int drmSyncobjHandleToFD(int, uint32_t, int *);
++int drmSyncobjFDToHandle(int, int, uint32_t *);
++int drmSyncobjExportSyncFile(int, uint32_t, int *);
++int drmSyncobjImportSyncFile(int, uint32_t, int);
++int drmSyncobjWait(int, uint32_t *, unsigned, int64_t, unsigned, uint32_t *);
++int drmSyncobjReset(int, const uint32_t *, uint32_t);
++int drmSyncobjSignal(int, const uint32_t *, uint32_t);
++int drmSyncobjTimelineSignal(int, const uint32_t *, uint64_t *, uint32_t);
++int drmSyncobjTimelineWait(int, uint32_t *, uint64_t *, unsigned, int64_t, unsigned, uint32_t *);
++int drmSyncobjQuery2(int, uint32_t *, uint64_t *, uint32_t, uint32_t);
++int drmSyncobjTransfer(int, uint32_t, uint64_t, uint32_t, uint64_t, uint32_t);
++#endif

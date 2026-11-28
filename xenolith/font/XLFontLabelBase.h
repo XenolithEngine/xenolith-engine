@@ -94,6 +94,10 @@ public:
 	using FontFamily = ValueWrapper<uint32_t, class FontFamilyTag>;
 	using Opacity = OpacityValue;
 
+	struct LineHeight {
+		float value;
+	};
+
 	struct Style {
 		enum class Name : uint16_t {
 			TextTransform,
@@ -108,6 +112,9 @@ public:
 			FontStretch,
 			FontFamily,
 			FontGrade,
+			LineHeight,
+			WhiteSpace,
+			FontVariant,
 		};
 
 		union Value {
@@ -123,6 +130,9 @@ public:
 			FontStretch fontStretch;
 			FontGrade fontGrade;
 			uint32_t fontFamily;
+			float lineHeight;
+			WhiteSpace whiteSpace;
+			FontVariant fontVariant;
 
 			Value();
 		};
@@ -149,6 +159,11 @@ public:
 			Param(const FontWeight &val) : name(Name::FontWeight) { value.fontWeight = val; }
 			Param(const FontStretch &val) : name(Name::FontStretch) { value.fontStretch = val; }
 			Param(const FontFamily &val) : name(Name::FontFamily) { value.fontFamily = val.get(); }
+			Param(WhiteSpace val) : name(Name::WhiteSpace) { value.whiteSpace = val; }
+			Param(FontVariant val) : name(Name::FontVariant) { value.fontVariant = val; }
+
+			Param(LineHeight val) : name(Name::LineHeight) { value.lineHeight = val.value; }
+
 			Param(const FontGrade &val) : name(Name::FontGrade) { value.fontGrade = val; }
 		};
 
@@ -191,6 +206,7 @@ public:
 	struct DescriptionStyle {
 		FontParameters font;
 		TextParameters text;
+		float inlineLineHeight = 0.0f;
 
 		bool colorDirty = false;
 		bool opacityDirty = false;

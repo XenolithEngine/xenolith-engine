@@ -26,6 +26,7 @@ XENOLITH_VERSION_REV := 1
 XENOLITH_VERSION_BUILD := $(firstword $(call sp_detect_build_number,$(abspath $(XENOLITH_MODULE_DIR)/..)))
 
 TOOLKIT_MODULE_LIST += \
+	$(XENOLITH_MODULE_DIR)/tools/uigen/uigen.mk \
 	$(XENOLITH_MODULE_DIR)/core/core.mk \
 	$(XENOLITH_MODULE_DIR)/application/application.mk \
 	$(XENOLITH_MODULE_DIR)/remote/remote.mk \

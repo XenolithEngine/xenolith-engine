@@ -124,6 +124,7 @@ Rc<MenuSourceItem> MenuSourceButton::copy() const {
 	auto ret = Rc<MenuSourceButton>::create();
 	copyTo(ret);
 	ret->_title = _title;
+	ret->_titleStyle = _titleStyle;
 	ret->_subtitle = _subtitle;
 	ret->_shortcutText = _shortcutText;
 	ret->_leadingIcon = _leadingIcon;

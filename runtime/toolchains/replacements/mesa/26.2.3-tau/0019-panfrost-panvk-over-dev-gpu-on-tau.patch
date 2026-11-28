@@ -1,0 +1,652 @@
+Subject: [PATCH] panfrost: panvk over dev.gpu on Tau
+
+diff --git a/meson.build b/meson.build
+index faecf44..1a6bee4 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1938,7 +1938,7 @@ endif
+ allow_fallback_for_libdrm = get_option('allow-fallback-for').contains('libdrm')
+ 
+ with_gallium_drisw_kms = false
+-if host_machine.system() == 'tau' and with_broadcom_vk
++if host_machine.system() == 'tau' and (with_broadcom_vk or with_panfrost_vk)
+   dep_libdrm = declare_dependency(include_directories : include_directories('src/tau'))
+ elif system_has_kms_drm
+   dep_libdrm = dependency(
+diff --git a/src/panfrost/compiler/midgard/midgard_compile.c b/src/panfrost/compiler/midgard/midgard_compile.c
+index a338a76..8120a0d 100644
+--- a/src/panfrost/compiler/midgard/midgard_compile.c
++++ b/src/panfrost/compiler/midgard/midgard_compile.c
+@@ -4,7 +4,6 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
+-#include <err.h>
+ #include <fcntl.h>
+ #include <stdint.h>
+ #include <stdio.h>
+diff --git a/src/panfrost/genxml/decode.c b/src/panfrost/genxml/decode.c
+index 9e0b3ba..4f93494 100644
+--- a/src/panfrost/genxml/decode.c
++++ b/src/panfrost/genxml/decode.c
+@@ -8,7 +8,7 @@
+ #include "decode.h"
+ #include <ctype.h>
+ #include <errno.h>
+-#include <memory.h>
++#include <string.h>
+ #include <stdarg.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+diff --git a/src/panfrost/lib/kmod/pan_kmod.h b/src/panfrost/lib/kmod/pan_kmod.h
+index 0be278d..c0bb0a5 100644
+--- a/src/panfrost/lib/kmod/pan_kmod.h
++++ b/src/panfrost/lib/kmod/pan_kmod.h
+@@ -27,6 +27,7 @@
+ #include "drm-uapi/drm.h"
+ 
+ #include "util/bitset.h"
++#include "util/detect_os.h"
+ #include "util/cache_ops.h"
+ #include "util/log.h"
+ #include "util/macros.h"
+@@ -761,6 +762,11 @@ pan_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
+    if (mmap_offset < 0)
+       return MAP_FAILED;
+ 
++#if DETECT_OS_TAU
++   /* A BO lies in the GPU heap's one mapping: the offset is its address there. */
++   return (void *)(uintptr_t)mmap_offset;
++#endif
++
+    host_addr =
+       os_mmap(host_addr, bo->size, prot, flags, bo->dev->fd, mmap_offset);
+    if (host_addr == MAP_FAILED)
+@@ -770,6 +776,13 @@ pan_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
+    return host_addr;
+ }
+ 
++#if DETECT_OS_TAU
++/* The heap's mapping stays whole: a BO's part of it is not unmapped. */
++#include "util/os_mman.h"
++#undef os_munmap
++#define os_munmap(addr, size) ((void)(addr), (void)(size), 0)
++#endif
++
+ static inline bool
+ pan_kmod_can_sync_bo_map_from_userland(struct pan_kmod_dev *dev)
+ {
+@@ -1030,6 +1043,8 @@ pan_kmod_timestamp_cycles_to_ns(const struct pan_kmod_dev *dev,
+ static inline struct pan_kmod_perf_session *
+ pan_kmod_perf_create(struct pan_kmod_dev *dev)
+ {
++   if (!dev->ops->perf_create)
++      return NULL;
+    return dev->ops->perf_create(dev);
+ }
+ 
+diff --git a/src/panfrost/lib/kmod/panfrost_kmod.c b/src/panfrost/lib/kmod/panfrost_kmod.c
+index 2a33283..ae1223c 100644
+--- a/src/panfrost/lib/kmod/panfrost_kmod.c
++++ b/src/panfrost/lib/kmod/panfrost_kmod.c
+@@ -3,14 +3,17 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/detect_os.h"
+ #include <errno.h>
+ #include <fcntl.h>
+-#include <poll.h>
+ #include <pthread.h>
+ #include <string.h>
+ #include <xf86drm.h>
++#if !DETECT_OS_TAU
++#include <poll.h>
+ #include <sys/eventfd.h>
+ #include <sys/timerfd.h>
++#endif
+ 
+ #include "util/hash_table.h"
+ #include "util/macros.h"
+@@ -654,6 +657,8 @@ panfrost_kmod_bo_label(struct pan_kmod_dev *dev, struct pan_kmod_bo *bo, const c
+       mesa_loge("DRM_IOCTL_PANFROST_SET_LABEL_BO failed (err=%d)", errno);
+ }
+ 
++/* Tau has no performance counters (TAU-P-RadxaGpu). */
++#if !DETECT_OS_TAU
+ static uint32_t
+ panthor_kmod_perf_hw_sample_size(struct pan_kmod_dev *dev)
+ {
+@@ -966,6 +971,8 @@ panfrost_kmod_perf_dump(struct pan_kmod_perf_session *session,
+    pthread_mutex_unlock(&panfrost_session->lock);
+ }
+ 
++#endif
++
+ const struct pan_kmod_ops panfrost_kmod_ops = {
+    .dev_create = panfrost_kmod_dev_create,
+    .dev_destroy = panfrost_kmod_dev_destroy,
+@@ -983,9 +990,11 @@ const struct pan_kmod_ops panfrost_kmod_ops = {
+    .vm_bind = panfrost_kmod_vm_bind,
+    .query_timestamp = panfrost_kmod_query_timestamp,
+    .bo_set_label = panfrost_kmod_bo_label,
++#if !DETECT_OS_TAU
+    .perf_create = panfrost_kmod_perf_create,
+    .perf_destroy = panfrost_kmod_perf_destroy,
+    .perf_enable = panfrost_kmod_perf_enable,
+    .perf_disable = panfrost_kmod_perf_disable,
+    .perf_dump = panfrost_kmod_perf_dump,
++#endif
+ };
+diff --git a/src/panfrost/tau/panfrost_tau.c b/src/panfrost/tau/panfrost_tau.c
+new file mode 100644
+index 0000000..29aeb0f
+--- /dev/null
++++ b/src/panfrost/tau/panfrost_tau.c
+@@ -0,0 +1,149 @@
++/* Copyright 2026 Xenolith Team
++ * SPDX-License-Identifier: MIT
++ */
++#include <errno.h>
++#include <string.h>
++#include "xf86drm.h"
++#include "tau_drm.h"
++#include "panfrost_tau.h"
++#include "drm-uapi/panfrost_drm.h"
++#include "util/os_time.h"
++
++#define PTR(v) ((void *)(uintptr_t)(v))
++/* dev.gpu@1 of a Mali: the kind, its job, the flags of a heap BO and of a job. */
++#define KIND_MALI 3
++#define SUBMIT_MALI_JOB 6
++#define BO_MAPPABLE_SHAREABLE 3
++#define BO_HEAP 8
++#define JOB_FRAGMENT 1
++#define JOB_CYCLES 2
++#define HEAP_PIECE (2u << 20)
++
++/* gpu_mali_params: values in the order of the Mali core's parameters. */
++enum {
++   P_GPU_ID, P_L2_FEATURES, P_CORE_FEATURES, P_TILER_FEATURES, P_MEM_FEATURES, P_MMU_FEATURES,
++   P_AS_PRESENT, P_JS_PRESENT, P_MAX_THREADS, P_MAX_WORKGROUP, P_MAX_BARRIER, P_THREAD_FEATURES,
++   P_TLS_ALLOC, P_COHERENCY, P_AFBC, P_TEXTURE0, P_JS0 = P_TEXTURE0 + 4, P_SHADER_PRESENT = P_JS0 + 3,
++   P_TILER_PRESENT, P_L2_PRESENT, P_STACK_PRESENT, P_COUNT,
++};
++static struct {
++   uint64_t heap_va, resets, values[P_COUNT];
++} params;
++static int panfrost_ioctl(unsigned long request, void *arg);
++/* Rings: 0 vertex, tiler and compute (job slot 1), 1 fragment (job slot 0). Version 1.1: no
++ * labels, timestamps, cached mappings or JM contexts. */
++static const struct tau_drm_driver panfrost = {
++   .name = "panfrost", .major = 1, .minor = 1, .kind = KIND_MALI,
++   .params = &params, .params_bytes = sizeof(params), .rings = 2, .ioctl = panfrost_ioctl,
++};
++
++int panfrost_tau_open(void) { return tau_drm_open(&panfrost); }
++void panfrost_tau_close(void) { tau_drm_close(); }
++uint64_t panfrost_tau_heap_size(void) { return tau_drm_heap_size(); }
++
++static int get_param(struct drm_panfrost_get_param *p)
++{
++   const uint64_t *v = params.values;
++   switch (p->param) {
++   case DRM_PANFROST_PARAM_GPU_PROD_ID: p->value = v[P_GPU_ID] >> 16; break;
++   case DRM_PANFROST_PARAM_GPU_REVISION: p->value = v[P_GPU_ID] & 0xffff; break;
++   case DRM_PANFROST_PARAM_SHADER_PRESENT: p->value = v[P_SHADER_PRESENT]; break;
++   case DRM_PANFROST_PARAM_TILER_PRESENT: p->value = v[P_TILER_PRESENT]; break;
++   case DRM_PANFROST_PARAM_L2_PRESENT: p->value = v[P_L2_PRESENT]; break;
++   case DRM_PANFROST_PARAM_STACK_PRESENT: p->value = v[P_STACK_PRESENT]; break;
++   case DRM_PANFROST_PARAM_AS_PRESENT: p->value = v[P_AS_PRESENT]; break;
++   case DRM_PANFROST_PARAM_JS_PRESENT: p->value = v[P_JS_PRESENT]; break;
++   case DRM_PANFROST_PARAM_L2_FEATURES: p->value = v[P_L2_FEATURES]; break;
++   case DRM_PANFROST_PARAM_CORE_FEATURES: p->value = v[P_CORE_FEATURES]; break;
++   case DRM_PANFROST_PARAM_TILER_FEATURES: p->value = v[P_TILER_FEATURES]; break;
++   case DRM_PANFROST_PARAM_MEM_FEATURES: p->value = v[P_MEM_FEATURES]; break;
++   case DRM_PANFROST_PARAM_MMU_FEATURES: p->value = v[P_MMU_FEATURES]; break;
++   case DRM_PANFROST_PARAM_THREAD_FEATURES: p->value = v[P_THREAD_FEATURES]; break;
++   case DRM_PANFROST_PARAM_MAX_THREADS: p->value = v[P_MAX_THREADS]; break;
++   case DRM_PANFROST_PARAM_THREAD_MAX_WORKGROUP_SZ: p->value = v[P_MAX_WORKGROUP]; break;
++   case DRM_PANFROST_PARAM_THREAD_MAX_BARRIER_SZ: p->value = v[P_MAX_BARRIER]; break;
++   case DRM_PANFROST_PARAM_COHERENCY_FEATURES: p->value = v[P_COHERENCY]; break;
++   case DRM_PANFROST_PARAM_THREAD_TLS_ALLOC: p->value = v[P_TLS_ALLOC]; break;
++   case DRM_PANFROST_PARAM_AFBC_FEATURES: p->value = v[P_AFBC]; break;
++   case DRM_PANFROST_PARAM_TEXTURE_FEATURES0:
++   case DRM_PANFROST_PARAM_TEXTURE_FEATURES1:
++   case DRM_PANFROST_PARAM_TEXTURE_FEATURES2:
++   case DRM_PANFROST_PARAM_TEXTURE_FEATURES3:
++      p->value = v[P_TEXTURE0 + p->param - DRM_PANFROST_PARAM_TEXTURE_FEATURES0];
++      break;
++   case DRM_PANFROST_PARAM_JS_FEATURES0:
++   case DRM_PANFROST_PARAM_JS_FEATURES1:
++   case DRM_PANFROST_PARAM_JS_FEATURES2:
++      p->value = v[P_JS0 + p->param - DRM_PANFROST_PARAM_JS_FEATURES0];
++      break;
++   case DRM_PANFROST_PARAM_NR_CORE_GROUPS: p->value = 1; break;
++   default: return tau_drm_error(EINVAL);
++   }
++   return 0;
++}
++
++static int submit(struct drm_panfrost_submit *p)
++{
++   struct tau_drm_submit s = {0};
++   if (p->requirements & ~(PANFROST_JD_REQ_FS | PANFROST_JD_REQ_CYCLE_COUNT) || p->jm_ctx_handle ||
++       p->bo_handle_count > TAU_DRM_MAX_REFS || (p->bo_handle_count && !p->bo_handles) ||
++       (p->in_sync_count && !p->in_syncs) || (p->out_sync && !tau_drm_sync(p->out_sync)))
++      return tau_drm_error(EINVAL);
++   for (unsigned i = 0; i < p->bo_handle_count; ++i)
++      if (tau_drm_ref(&s, ((uint32_t *)PTR(p->bo_handles))[i], 1)) return -1;
++   for (unsigned i = 0; i < p->in_sync_count; ++i)
++      if (tau_drm_need(&s, ((uint32_t *)PTR(p->in_syncs))[i])) return -1;
++   struct { uint64_t jc; uint32_t reqs, pad; } body = {
++      p->jc, ((p->requirements & PANFROST_JD_REQ_FS) ? JOB_FRAGMENT : 0) |
++             ((p->requirements & PANFROST_JD_REQ_CYCLE_COUNT) ? JOB_CYCLES : 0), 0};
++   struct __sprt_tau_gpu_point point;
++   if (tau_drm_submit(&s, SUBMIT_MALI_JOB, &body, sizeof(body),
++                      (p->requirements & PANFROST_JD_REQ_FS) ? 1 : 0, &point))
++      return -1;
++   if (p->out_sync) tau_drm_signal(p->out_sync, &point);
++   return 0;
++}
++
++static int panfrost_ioctl(unsigned long request, void *arg)
++{
++   switch (request) {
++   case DRM_IOCTL_PANFROST_GET_PARAM: return get_param(arg);
++   case DRM_IOCTL_PANFROST_CREATE_BO: {
++      struct drm_panfrost_create_bo *p = arg; uint32_t h;
++      if (p->flags & ~(PANFROST_BO_NOEXEC | PANFROST_BO_HEAP) || p->pad) return tau_drm_error(EINVAL);
++      bool heap = p->flags & PANFROST_BO_HEAP;
++      uint64_t align = heap ? HEAP_PIECE : 4096;
++      uint64_t size = ((uint64_t)p->size + align - 1) & ~(align - 1);
++      if (tau_drm_bo_create(heap ? BO_HEAP : BO_MAPPABLE_SHAREABLE, size, &h)) return -1;
++      p->handle = h; p->offset = tau_drm_bo_va(tau_drm_bo(h), params.heap_va);
++      return 0;
++   }
++   case DRM_IOCTL_PANFROST_MMAP_BO: {
++      struct drm_panfrost_mmap_bo *p = arg; struct tau_drm_bo *b = tau_drm_bo(p->handle);
++      if (!b || (b->desc.flags & BO_HEAP)) return tau_drm_error(EINVAL);
++      p->offset = (uintptr_t)b->desc.data; return 0;
++   }
++   case DRM_IOCTL_PANFROST_GET_BO_OFFSET: {
++      struct drm_panfrost_get_bo_offset *p = arg; struct tau_drm_bo *b = tau_drm_bo(p->handle);
++      if (!b) return tau_drm_error(EINVAL);
++      p->offset = tau_drm_bo_va(b, params.heap_va); return 0;
++   }
++   case DRM_IOCTL_PANFROST_WAIT_BO: {
++      struct drm_panfrost_wait_bo *p = arg; struct tau_drm_bo *b = tau_drm_bo(p->handle);
++      if (!b || p->pad) return tau_drm_error(EINVAL);
++      /* The timeout is an absolute time of the monotonic clock. */
++      int64_t now = os_time_get_nano();
++      uint64_t left = p->timeout_ns == INT64_MAX ? ~0ull : p->timeout_ns > now ? p->timeout_ns - now : 0;
++      int ret = tau_drm_bo_wait(b, left);
++      if (ret && errno == ETIMEDOUT) errno = EBUSY;
++      return ret;
++   }
++   case DRM_IOCTL_PANFROST_MADVISE: {
++      struct drm_panfrost_madvise *p = arg;
++      if (!tau_drm_bo(p->handle)) return tau_drm_error(EINVAL);
++      p->retained = 1; return 0;
++   }
++   case DRM_IOCTL_PANFROST_SUBMIT: return submit(arg);
++   default: return tau_drm_error(ENOTSUP);
++   }
++}
+diff --git a/src/panfrost/tau/panfrost_tau.h b/src/panfrost/tau/panfrost_tau.h
+new file mode 100644
+index 0000000..6a38094
+--- /dev/null
++++ b/src/panfrost/tau/panfrost_tau.h
+@@ -0,0 +1,10 @@
++/* Copyright 2026 Xenolith Team
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef PANFROST_TAU_H
++#define PANFROST_TAU_H
++#include <stdint.h>
++int panfrost_tau_open(void);
++void panfrost_tau_close(void);
++uint64_t panfrost_tau_heap_size(void);
++#endif
+diff --git a/src/panfrost/vulkan/meson.build b/src/panfrost/vulkan/meson.build
+index 9885d52..7affa3e 100644
+--- a/src/panfrost/vulkan/meson.build
++++ b/src/panfrost/vulkan/meson.build
+@@ -64,6 +64,9 @@ libpanvk_files = files(
+   'panvk_wsi.c',
+ )
+ libpanvk_files += [sha1_h]
++if host_machine.system() == 'tau'
++  libpanvk_files += files('../tau/panfrost_tau.c', '../../tau/tau_drm.c')
++endif
+ 
+ panvk_deps = []
+ panvk_flags = []
+diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
+index 00a4410..c57bc2a 100644
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include "util/build_id.h"
++#include "util/detect_os.h"
+ #include "panvk_drirc.h"
+ #include "util/mesa-blake3.h"
+ #include "util/os_misc.h"
+@@ -26,6 +27,10 @@
+ #include "panvk_macros.h"
+ #include "panvk_physical_device.h"
+ 
++#if DETECT_OS_TAU
++#include "tau-mesa-build-id.h"
++#endif
++
+ #ifdef HAVE_VALGRIND
+ #include <memcheck.h>
+ #include <valgrind.h>
+@@ -158,6 +163,30 @@ panvk_physical_device_try_create(struct vk_instance *vk_instance,
+    return VK_SUCCESS;
+ }
+ 
++#if DETECT_OS_TAU
++/* The one GPU of dev.gpu@1; none when no provider runs or it is not a Mali. */
++static VkResult
++panvk_tau_enumerate(struct vk_instance *vk_instance)
++{
++   struct panvk_instance *instance =
++      container_of(vk_instance, struct panvk_instance, vk);
++   struct panvk_physical_device *device =
++      vk_zalloc(&instance->vk.alloc, sizeof(*device), 8,
++                VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
++   if (!device)
++      return panvk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   VkResult result = panvk_physical_device_init(device, instance, NULL);
++   if (result != VK_SUCCESS) {
++      vk_free(&instance->vk.alloc, device);
++      return result == VK_ERROR_INCOMPATIBLE_DRIVER ? VK_SUCCESS : result;
++   }
++
++   list_addtail(&device->vk.link, &instance->vk.physical_devices.list);
++   return VK_SUCCESS;
++}
++#endif
++
+ static void
+ panvk_destroy_physical_device(struct vk_physical_device *device)
+ {
+@@ -217,6 +246,7 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+    panvk_debug_init();
+    pan_trace_init();
+ 
++#if !DETECT_OS_TAU
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(panvk_CreateInstance);
+    if (!note) {
+@@ -229,6 +259,7 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+       return panvk_errorf(NULL, VK_ERROR_INITIALIZATION_FAILED,
+                           "build-id too short.  It needs to be a SHA");
+    }
++#endif
+ 
+    pAllocator = pAllocator ?: vk_default_allocator();
+    instance = vk_zalloc(pAllocator, sizeof(*instance), 8,
+@@ -257,8 +288,12 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+       .priv = &instance->vk.alloc,
+    };
+ 
++#if DETECT_OS_TAU
++   instance->vk.physical_devices.enumerate = panvk_tau_enumerate;
++#else
+    instance->vk.physical_devices.try_create_for_drm =
+       panvk_physical_device_try_create;
++#endif
+    instance->vk.physical_devices.destroy = panvk_destroy_physical_device;
+ 
+    if (PANVK_DEBUG(STARTUP))
+@@ -267,7 +302,12 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+    VG(VALGRIND_CREATE_MEMPOOL(instance, 0, false));
+ 
+    STATIC_ASSERT(sizeof(instance->driver_build_sha) == BLAKE3_KEY_LEN);
++#if DETECT_OS_TAU
++   _mesa_blake3_compute(MESA_TAU_BUILD_ID, strlen(MESA_TAU_BUILD_ID),
++                        instance->driver_build_sha);
++#else
+    copy_build_id_to_sha1(instance->driver_build_sha, note);
++#endif
+ 
+    *pInstance = panvk_instance_to_handle(instance);
+ 
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 3f25829..cadad43 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -13,6 +13,7 @@
+ 
+ #include <sys/stat.h>
+ 
++#include "util/detect_os.h"
+ #include "util/disk_cache.h"
+ #include "util/os_misc.h"
+ #include "util/u_atomic.h"
+@@ -39,6 +40,10 @@
+ 
+ #include "genxml/gen_macros.h"
+ 
++#if DETECT_OS_TAU
++#include "tau/panfrost_tau.h"
++#endif
++
+ #define PER_ARCH_FUNCS(_ver)                                                   \
+    void panvk_v##_ver##_get_physical_device_extensions(                        \
+       const struct panvk_physical_device *device,                              \
+@@ -74,6 +79,21 @@ static VkResult
+ create_kmod_dev(struct panvk_physical_device *device,
+                 const struct panvk_instance *instance, drmDevicePtr drm_device)
+ {
++#if DETECT_OS_TAU
++   /* The GPU of dev.gpu@1, through libdrm's stand-in; the stand-in keeps the fd. */
++   int tau_fd = panfrost_tau_open();
++   if (tau_fd < 0)
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++
++   device->kmod.dev = pan_kmod_dev_create(
++      tau_fd, PANVK_DEBUG(NO_USER_MMAP_SYNC) ? PAN_KMOD_DEV_FLAG_MMAP_SYNC_THROUGH_KERNEL : 0,
++      &instance->kmod.allocator);
++   if (!device->kmod.dev) {
++      panfrost_tau_close();
++      return panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER, "cannot create device");
++   }
++   return VK_SUCCESS;
++#else
+    const char *path = drm_device->nodes[DRM_NODE_RENDER];
+    drmVersionPtr version;
+    int fd;
+@@ -117,6 +137,7 @@ create_kmod_dev(struct panvk_physical_device *device,
+    }
+ 
+    return VK_SUCCESS;
++#endif
+ }
+ 
+ static VkResult
+@@ -124,6 +145,9 @@ get_drm_device_ids(struct panvk_physical_device *device,
+                    const struct panvk_instance *instance,
+                    drmDevicePtr drm_device)
+ {
++#if DETECT_OS_TAU
++   return VK_SUCCESS;
++#else
+    struct stat st;
+ 
+    if (stat(drm_device->nodes[DRM_NODE_RENDER], &st)) {
+@@ -143,6 +167,7 @@ get_drm_device_ids(struct panvk_physical_device *device,
+    }
+ 
+    return VK_SUCCESS;
++#endif
+ }
+ 
+ static void
+@@ -234,9 +259,13 @@ get_device_heaps(struct panvk_physical_device *device,
+    int host_coherent_not_cached_idx = -1;
+    int host_cached_not_coherent_idx = -1;
+ 
++#if DETECT_OS_TAU
++   const uint64_t heap_size = panfrost_tau_heap_size();
++#else
+    const uint64_t heap_size =
+       os_get_gpu_heap_size(instance->drirc.misc.heap_memory_percent,
+                            &instance->drirc.misc.heap_memory_percent);
++#endif
+ 
+    device->memory.heap_count = 1;
+    device->memory.heaps[0] = (VkMemoryHeap){
+@@ -330,6 +359,11 @@ get_device_sync_types(struct panvk_physical_device *device,
+       return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                        "failed to query syncobj features");
+    }
++#if DETECT_OS_TAU
++   /* Fences and semaphores cross processes as sync files only. */
++   device->drm_syncobj_type.import_opaque_fd = NULL;
++   device->drm_syncobj_type.export_opaque_fd = NULL;
++#endif
+ 
+    device->sync_types[sync_type_count++] = &device->drm_syncobj_type;
+ 
+@@ -371,6 +405,9 @@ panvk_physical_device_finish(struct panvk_physical_device *device)
+    free_disk_cache(device);
+ 
+    pan_kmod_dev_destroy(device->kmod.dev);
++#if DETECT_OS_TAU
++   panfrost_tau_close();
++#endif
+ 
+    vk_physical_device_finish(&device->vk);
+ }
+@@ -402,6 +439,10 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+    switch (arch) {
+    case 6:
+    case 7:
++#if DETECT_OS_TAU
++      /* Tau chooses panvk for its Mali on purpose (TAU-P-RadxaGpu). */
++      break;
++#endif
+    case 14:
+       if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
+          result = panvk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,
+@@ -501,6 +542,9 @@ fail:
+       vk_physical_device_finish(&device->vk);
+ 
+    pan_kmod_dev_destroy(device->kmod.dev);
++#if DETECT_OS_TAU
++   panfrost_tau_close();
++#endif
+ 
+    return result;
+ }
+diff --git a/src/panfrost/vulkan/panvk_vX_device.c b/src/panfrost/vulkan/panvk_vX_device.c
+index 5e54c68..7a840ab 100644
+--- a/src/panfrost/vulkan/panvk_vX_device.c
++++ b/src/panfrost/vulkan/panvk_vX_device.c
+@@ -10,6 +10,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/detect_os.h"
+ #include "drm-uapi/panthor_drm.h"
+ 
+ #include "vk_cmd_enqueue_entrypoints.h"
+@@ -393,8 +394,13 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
+       .free = panvk_kmod_free,
+       .priv = &device->vk.alloc,
+    };
++   /* On Tau the stand-in's fd is shared and stays the physical device's. */
+    device->kmod.dev = pan_kmod_dev_create(
++#if DETECT_OS_TAU
++      physical_device->kmod.dev->fd,
++#else
+       os_dupfd_cloexec(physical_device->kmod.dev->fd),
++#endif
+       physical_device->kmod.dev->flags, &device->kmod.allocator);
+ 
+    if (!device->kmod.dev) {
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index 9281c39..5c954d8 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -9,7 +9,10 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/detect_os.h"
++#if !DETECT_OS_TAU
+ #include <sys/sysmacros.h>
++#endif
+ 
+ #include "git_sha1.h"
+ 
+@@ -180,13 +183,13 @@ panvk_per_arch(get_physical_device_extensions)(
+       .EXT_legacy_dithering = true,
+       .EXT_line_rasterization = true,
+       .EXT_load_store_op_none = true,
+-      .EXT_map_memory_placed = true,
++      .EXT_map_memory_placed = !DETECT_OS_TAU,
+       .EXT_nested_command_buffer = PAN_ARCH >= 10,
+       .EXT_memory_budget = true,
+       .EXT_non_seamless_cube_map = true,
+       .EXT_mutable_descriptor_type = PAN_ARCH >= 9,
+       .EXT_multisampled_render_to_single_sampled = true,
+-      .EXT_physical_device_drm = true,
++      .EXT_physical_device_drm = !DETECT_OS_TAU,
+       .EXT_pipeline_creation_cache_control = true,
+       .EXT_pipeline_creation_feedback = true,
+       .EXT_pipeline_robustness = true,
+@@ -1319,6 +1322,7 @@ panvk_per_arch(get_physical_device_properties)(
+    snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+             "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
+ 
++#if !DETECT_OS_TAU
+    /* VK_EXT_physical_device_drm */
+    if (device->drm.primary_rdev) {
+       properties->drmHasPrimary = true;
+@@ -1330,6 +1334,7 @@ panvk_per_arch(get_physical_device_properties)(
+       properties->drmRenderMajor = major(device->drm.render_rdev);
+       properties->drmRenderMinor = minor(device->drm.render_rdev);
+    }
++#endif
+ 
+    /* VK_EXT_shader_module_identifier */
+    STATIC_ASSERT(sizeof(vk_shaderModuleIdentifierAlgorithmUUID) ==
+diff --git a/src/panfrost/vulkan/panvk_wsi.c b/src/panfrost/vulkan/panvk_wsi.c
+index 1b4acc0..41d3506 100644
+--- a/src/panfrost/vulkan/panvk_wsi.c
++++ b/src/panfrost/vulkan/panvk_wsi.c
+@@ -9,6 +9,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/detect_os.h"
+ #include "panvk_wsi.h"
+ #include "panvk_instance.h"
+ #include "panvk_physical_device.h"
+@@ -28,6 +29,9 @@ panvk_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+ static bool
+ panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
+ {
++#if DETECT_OS_TAU
++   return false;
++#else
+    drmDevicePtr device;
+    if (drmGetDevice2(fd, 0, &device) != 0)
+       return false;
+@@ -38,6 +42,7 @@ panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
+    drmFreeDevice(&device);
+ 
+    return match;
++#endif
+ }
+ 
+ VkResult

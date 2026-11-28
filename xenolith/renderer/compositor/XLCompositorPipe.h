@@ -161,6 +161,8 @@ public:
 	void setPlanePublishedCallback(PublishedCallback &&);
 
 	// The shortest time between two vblanks, microseconds; 0 follows the host.
+	void setOutputSuspended(bool);
+	bool isOutputSuspended() const { return _outputSuspended; }
 	void setMinFrameInterval(uint64_t);
 	uint64_t getMinFrameInterval() const { return _minInterval; }
 
@@ -225,6 +227,7 @@ protected:
 
 	// A host frame was asked for and has not been shown yet.
 	bool _hostFrameOwed = false;
+	bool _outputSuspended = false;
 	Rc<sprt::dispatch::Handle> _vblankTimer;
 	Rc<sprt::dispatch::Handle> _watchdog;
 };

@@ -21,6 +21,7 @@
  **/
 
 #include "XLCoreRenderSession.h"
+#include "XLCoreDynamicImage.h"
 
 #include <sprt/cxx/atomic>
 
@@ -177,6 +178,10 @@ void RenderClientChannel::handleDropEvent(uint64_t, DropEvent &&ev) {
 }
 
 RenderServerChannel::~RenderServerChannel() = default;
+
+void RenderServerChannel::releaseImage(const Rc<DynamicImage> &image) {
+	if (image) { image->finalize(); }
+}
 
 __SPRT_POP_ALLOW_CXXABI_ALLOC
 

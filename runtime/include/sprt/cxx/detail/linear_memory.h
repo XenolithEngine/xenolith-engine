@@ -299,8 +299,16 @@ public:
 		if (size_t(pos) < _used) { // shift the trailing tail (pos/_used are unsigned)
 			__allocator_move_within(_allocator, _ptr + pos + size, _ptr + pos, _used - pos);
 		}
-		auto i = pos;
-		for (auto it = first; it != last; ++it, ++i) { _allocator.construct(_ptr + i, *it); }
+		if constexpr (is_pointer_v<InputIt> && is_convertible_v<InputIt, const_pointer>
+				&& is_same_v<remove_cv_t<remove_pointer_t<InputIt>>, Type>
+				&& is_trivially_copyable_v<Type>) {
+			if (size) {
+				__allocator_copy(_allocator, _ptr + pos, static_cast<const_pointer>(first), size);
+			}
+		} else {
+			auto i = pos;
+			for (auto it = first; it != last; ++it, ++i) { _allocator.construct(_ptr + i, *it); }
+		}
 		modify_size(size);
 		return iterator(_ptr + pos);
 	}

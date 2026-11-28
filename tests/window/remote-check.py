@@ -55,7 +55,11 @@ class Session:
         self.s.sendall(b"xenolith/1 json\n")
         line = b""
         while not line.endswith(b"\n"):
-            line += self.s.recv(1)
+            chunk = self.s.recv(1)
+            if not chunk:
+                self.s.close()
+                raise OSError("the inspector closed during handshake")
+            line += chunk
         assert line.startswith(b"# xenolith/1 ok"), line
         self.serial = 0
         self.buf = b""
@@ -666,13 +670,14 @@ def main():
 
         # Composition, which no keystroke can express -- and the codec's hard case: non-ASCII text
         # whose UTF-16 length differs from its UTF-8 length, with a marked range indexing it.
-        c.ok("text", op="marked", text="にほ", markedStart=4, markedLength=2)
+        c.ok("text", op="marked", text="にほ", markedStart=0, markedLength=2)
         for _ in range(6):
             s.ok("frame", count=1)
             time.sleep(0.15)
         st = c.invoke("client-text") or {}
         check("composition survives the round trip, cursors included",
-                st.get("text") == "Hiabにほ" and st.get("markedLength") == 2, str(st))
+                st.get("text") == "Hiabにほ" and st.get("markedStart") == 4
+                        and st.get("markedLength") == 2, str(st))
 
         c.ok("text", op="unmark")
         for _ in range(6):

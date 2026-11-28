@@ -82,11 +82,13 @@ static constexpr uint64_t RemoteKeepalivePingTimeout = 120'000'000;
 static constexpr uint64_t RemoteKeepalivePongTimeout = 120'000'000;
 static constexpr uint64_t RemoteAcquireFrameReplyTimeout = 120'000'000;
 static constexpr uint64_t RemoteFontSourcesReplyTimeout = 120'000'000;
+static constexpr uint64_t RemoteImageReplyTimeout = 120'000'000;
 #else
 static constexpr uint64_t RemoteKeepalivePingTimeout = 5'000'000;
 static constexpr uint64_t RemoteKeepalivePongTimeout = 5'000'000;
 static constexpr uint64_t RemoteAcquireFrameReplyTimeout = 2'000'000;
 static constexpr uint64_t RemoteFontSourcesReplyTimeout = 10'000'000;
+static constexpr uint64_t RemoteImageReplyTimeout = 10'000'000;
 #endif
 
 } // namespace stappler::xenolith::config

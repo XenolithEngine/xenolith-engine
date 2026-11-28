@@ -11,11 +11,17 @@ public:
 	bool init() override;
 	void handleEnter(Scene *) override;
 	void handleContentSizeDirty() override;
+	void handleExit() override;
 
 protected:
 	void registerCommands() override;
 	basic2d::Sprite *_sprite = nullptr;
 	Rc<Texture> _texture;
+	Rc<core::DynamicImage> _dynamic;
+	bool _dynamicMode = false, _busy = false, _ok = false;
+	uint64_t _updates = 0;
+	Value _rawReply;
+	void uploadDynamic(unsigned width, unsigned height, unsigned variant);
 };
 
 } // namespace stappler::xenolith::app

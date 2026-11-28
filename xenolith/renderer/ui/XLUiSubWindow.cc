@@ -33,7 +33,7 @@
 #include "XLDirector.h"
 #include "XLScene.h"
 
-#include <cmath>
+#include <math.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
@@ -107,9 +107,8 @@ IRect placementAnchorRect(NotNull<Node> anchor) {
 	// then scale: the scale is uniform about the same top-left origin.
 	const float topYDown = content->getContentSize().height - high.y;
 
-	return IRect(int32_t(std::lround(low.x * k)), int32_t(std::lround(topYDown * k)),
-			uint32_t(std::lround((high.x - low.x) * k)),
-			uint32_t(std::lround((high.y - low.y) * k)));
+	return IRect(int32_t(::lround(low.x * k)), int32_t(::lround(topYDown * k)),
+			uint32_t(::lround((high.x - low.x) * k)), uint32_t(::lround((high.y - low.y) * k)));
 }
 
 IRect placementAnchorPoint(NotNull<Node> inScene, const Vec2 &worldLocation) {
@@ -124,8 +123,8 @@ IRect placementAnchorPoint(NotNull<Node> inScene, const Vec2 &worldLocation) {
 	const auto at = content->convertToNodeSpace(worldLocation);
 	const auto k = placementPointScale(inScene);
 
-	return IRect(int32_t(std::lround(at.x * k)),
-			int32_t(std::lround((content->getContentSize().height - at.y) * k)), 0, 0);
+	return IRect(int32_t(::lround(at.x * k)),
+			int32_t(::lround((content->getContentSize().height - at.y) * k)), 0, 0);
 }
 
 core::RenderServerChannel *getSubWindowParent(const Node *node) {
@@ -275,12 +274,12 @@ bool SubWindow::openOverlay(NotNull<core::RenderServerChannel> parent, Config &&
 	}
 
 	const auto contentSize = content->getContentSize();
-	const auto workArea = IRect(0, 0, int32_t(std::lround(contentSize.width)),
-			int32_t(std::lround(contentSize.height)));
+	const auto workArea = IRect(0, 0, int32_t(::lround(contentSize.width)),
+			int32_t(::lround(contentSize.height)));
 
 	auto placement = config.placement;
 	if (const auto k = placementPointScale(content); k > 0.0f && k != 1.0f) {
-		const auto toContent = [k](int32_t v) { return int32_t(std::lround(float(v) / k)); };
+		const auto toContent = [k](int32_t v) { return int32_t(::lround(float(v) / k)); };
 		placement.anchorRect =
 				IRect(toContent(placement.anchorRect.x), toContent(placement.anchorRect.y),
 						uint32_t(toContent(int32_t(placement.anchorRect.width))),
@@ -356,6 +355,13 @@ bool SubWindow::openOverlay(NotNull<core::RenderServerChannel> parent, Config &&
 	}
 
 	_layout = sp::move(layout);
+	if (!_overlayIsTip) {
+		_layout->setBackButtonCallback([this] {
+			auto guard = Rc<SubWindow>(this);
+			dismiss();
+			return true;
+		});
+	}
 	return true;
 }
 
@@ -366,8 +372,8 @@ IRect SubWindow::placeOverlay(const Size2 &layoutSize, const Size2 &parentSize) 
 	const float ky = (parentSize.height > 0.0f && layoutSize.height > 0.0f)
 			? layoutSize.height / parentSize.height
 			: 1.0f;
-	const auto toX = [kx](int32_t v) { return int32_t(std::lround(float(v) * kx)); };
-	const auto toY = [ky](int32_t v) { return int32_t(std::lround(float(v) * ky)); };
+	const auto toX = [kx](int32_t v) { return int32_t(::lround(float(v) * kx)); };
+	const auto toY = [ky](int32_t v) { return int32_t(::lround(float(v) * ky)); };
 
 	auto placement = _overlayPlacement;
 	const auto &a = placement.anchorRect;
@@ -375,15 +381,14 @@ IRect SubWindow::placeOverlay(const Size2 &layoutSize, const Size2 &parentSize) 
 			uint32_t(toY(int32_t(a.height))));
 	placement.offset = IVec2(toX(placement.offset.x), toY(placement.offset.y));
 
-	const auto workArea = IRect(0, 0, toX(int32_t(std::lround(parentSize.width))),
-			toY(int32_t(std::lround(parentSize.height))));
+	const auto workArea = IRect(0, 0, toX(int32_t(::lround(parentSize.width))),
+			toY(int32_t(::lround(parentSize.height))));
 	const auto placed =
 			sprt::window::computeWindowPlacement(placement, _overlaySize, workArea, workArea);
 
-	_overlayRect = IRect(int32_t(std::lround(float(placed.x) / kx)),
-			int32_t(std::lround(float(placed.y) / ky)),
-			uint32_t(std::lround(float(placed.width) / kx)),
-			uint32_t(std::lround(float(placed.height) / ky)));
+	_overlayRect = IRect(int32_t(::lround(float(placed.x) / kx)),
+			int32_t(::lround(float(placed.y) / ky)), uint32_t(::lround(float(placed.width) / kx)),
+			uint32_t(::lround(float(placed.height) / ky)));
 	return placed;
 }
 
@@ -413,7 +418,11 @@ void SubWindow::dismiss() {
 		auto layout = sp::move(_layout);
 		_layout = nullptr;
 		_panel = nullptr;
-		layout->removeFromParent();
+		layout->setBackButtonCallback(nullptr);
+		auto content = dynamic_cast<basic2d::SceneContent2d *>(layout->getParent());
+		if (_overlayIsTip || !content || !content->popOverlay(layout)) {
+			layout->removeFromParent();
+		}
 	}
 	handleClosed();
 }
@@ -505,10 +514,9 @@ bool PopupDismissMemo::consume(Time began) {
 	if (!_at) {
 		return false;
 	}
-	// Either may be seen first: the close and the press arrive together, in either order.
-	const auto apart = began < _at ? _at - began : began - _at;
+	const auto closed = _at;
 	_at.clear();
-	return apart < TapIntervalAllowed;
+	return began <= closed && closed - began < TapIntervalAllowed;
 }
 
 bool PopupDismissMemo::consume(const InputEvent &released) {

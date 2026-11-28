@@ -30,14 +30,7 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith {
 class Director;
 class TextInputManager;
 
-// TextInputHandler used to capture text input
-// - Only one handler can be active for one view, new running handler will displace old one
-// - Owner is responsible for handler's existence and callback's correctness when handler
-// is active (attached to manager)
-// - setString/setCursor has no meaning if handler is not active
-// - Whole input string from handler will be transferred to device input manager, so, try to
-// keep it small (e.g. when working with paragraphs, send only current paragraph). Large
-// strings can significantly reduce performance
+// One active handler per window; its owner keeps it alive while attached to the manager.
 struct SP_PUBLIC TextInputHandler {
 	Function<void(const TextInputState &)> onData;
 
@@ -47,6 +40,8 @@ struct SP_PUBLIC TextInputHandler {
 
 	bool run(TextInputManager *, TextInputRequest &&);
 	void cancel();
+	void setInputHints(const TextInputHints &);
+	TextInputHints hints;
 
 	// only if this handler is active
 	bool update(TextInputRequest &&);
@@ -66,6 +61,7 @@ public:
 
 	bool run(TextInputHandler *, TextInputRequest &&);
 	bool update(TextInputHandler *, TextInputRequest &&);
+	void updateHints(TextInputHandler *);
 
 	WideStringView getStringByRange(TextCursor);
 	WideStringView getString() const;
@@ -78,17 +74,29 @@ public:
 
 	TextInputHandler *getHandler() const { return _handler; }
 
+	uint64_t getRequestSerial() const { return _requestSerial; }
+
 	// The last state the platform reported. Read-only by design: the IME owns it, the application
 	// only ever requests a new one through run()/update().
 	const TextInputState &getState() const { return _state; }
 
 	void handleInputUpdate(const TextInputState &);
+	void handleOcclusion(uint64_t serial, const core::TextInputOcclusion &);
+	const core::TextInputOcclusion &getOcclusion() const { return _occlusion; }
+	void setOcclusionCallback(Function<void(const core::TextInputOcclusion &)> &&callback) {
+		_onOcclusion = sp::move(callback);
+	}
 
 protected:
 	Director *_director = nullptr;
 	TextInputHandler *_handler = nullptr;
 
+	// Wire tags identify requests across handlers; callbacks retain the handler's original serial.
+	uint64_t _requestSerial = 0;
+	Map<uint64_t, uint64_t> _requestTags;
 	TextInputState _state;
+	core::TextInputOcclusion _occlusion;
+	Function<void(const core::TextInputOcclusion &)> _onOcclusion;
 };
 
 } // namespace stappler::xenolith

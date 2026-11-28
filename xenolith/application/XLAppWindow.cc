@@ -306,6 +306,11 @@ void AppWindow::handleInputEvents(Vector<InputEventData> &&events) {
 		}
 	}
 
+	for (auto &event : events) {
+		if (event.trace.origin && !event.trace.host) {
+			event.trace.host = sp::platform::nanoclock(ClockType::Monotonic);
+		}
+	}
 	_application->performOnAppThread([this, events = sp::move(events)]() mutable {
 		if (!_client) {
 			return;
@@ -323,7 +328,9 @@ void AppWindow::handleInputEvents(Vector<InputEventData> &&events) {
 			}
 		}
 		_client->handleInputEvents(getSharedWindowId(), sp::move(events));
-		setReadyForNextFrame();
+		if (_client->wantsFrameOnInput()) {
+			setReadyForNextFrame();
+		}
 	}, this, true);
 }
 
@@ -336,6 +343,13 @@ void AppWindow::handleNativeInputEvents(Vector<InputEventData> &&events) {
 			_window->handleInputEvents(sp::move(events));
 		}
 	}, this);
+}
+
+void AppWindow::setTextInputOcclusion(uint64_t serial, const core::TextInputOcclusion &coverage) {
+	if (_client) {
+		_client->handleTextInputOcclusion(getSharedWindowId(), serial, coverage);
+	}
+	setReadyForNextFrame();
 }
 
 void AppWindow::handleTextInput(const TextInputState &state) {
@@ -1106,6 +1120,14 @@ void AppWindow::acquireTextInput(TextInputRequest &&req) {
 	_context->performOnThread([this, data = move(req)]() {
 		if (_window) {
 			_window->acquireTextInput(data);
+		}
+	}, this);
+}
+
+void AppWindow::setTextInputHints(uint64_t serial, const core::TextInputHints &hints) {
+	_context->performOnThread([this, serial, hints] {
+		if (_window) {
+			_window->setTextInputHints(serial, hints);
 		}
 	}, this);
 }

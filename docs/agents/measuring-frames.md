@@ -373,6 +373,23 @@ shell to set an environment variable from, and the only way a number reaches its
 to ask for it itself. `board/nuttx-qemu/apps/hello/hello_main.c` does exactly that, with
 `setenv(…, 0)` so a shell can still override it where there is one.
 
+## Generated view application (`XL_FRAME_ACCOUNT=1`)
+
+`ui::generated::View::getApplyAccount()` returns the last synchronous `apply()` in
+nanoseconds: media/content setup, style resolution, explicit layout passes and geometry
+snapshots. These buckets are disjoint; `passes` counts convergence rounds and `stable`
+records whether the geometry settled before the four-round limit. The initial style
+resolve is included in `style`, before the convergence rounds.
+
+Snapshot the app thread's `getVisitAccount()` before and after an application to inspect
+CSS chain/custom-property/parameter work and label shaping. Those counters can nest;
+they are a breakdown for diagnosis, not additional time to add to the view buckets.
+The director resets them when acquiring a frame, so only take differences across a
+synchronous operation on that same thread. Log after the measured operation to keep
+its output waits outside the buckets. All times are wall times, including scheduling
+and IPC waits; none is thread CPU accounting. Build every module of the consumer with
+the same flag, since it changes the accounted classes' layout.
+
 ## The app account (`XL_APP_ACCOUNT=N`)
 
 The other half of the frame budget, and the answer to a `wait=` that turned out to be the largest
@@ -579,3 +596,34 @@ Read the result back from `threads=` in the `XL_SOFT_PROFILE` line — it report
 actually got, not what it asked for, and a pool that could not supply the workers looks identical
 from the outside otherwise. Verified on qemu-armv8a: `CONFIG_SMP_NCPUS=4` gives `threads=4.0`, the
 same image built without `CONFIG_SMP` gives `threads=1.0`.
+
+## Input provenance and a displayed frame
+
+`InputEventData::trace` is opt-in provenance. Tau populates its USB report timestamp
+and native collection timestamp with `XL_INPUT_TRACE=1`; `XL_INPUT_TRACE_MS` bounds
+source annotation (default 30000 ms, maximum 120000). Host queueing, compositor routing
+and remote forwarding append marks only to traced events. Ordinary wire input records
+retain their 40-byte prefix; traced batches append five clock marks and a capture deadline.
+Older readers skip that suffix using `recordSize`.
+
+The Director retains the latest traced state of each contact, bounded to 64 recent states, and attaches
+an immutable `InputTraceBatch` to frames representing that state. The capture deadline expires dormant state after a 500-ms grace; new contact IDs
+replace the oldest provenance at the bound. A newer input replaces
+its predecessor; an untraced input clears that contact's provenance. The first attachment
+submission closes the command-generation mark (`commandsReady`); remote serialization closes
+`sent`. Optional versioned metadata rides in `FrameInput[4]`, before the input can make the
+server frame renderable. The server validates its shape and count, stamps receipt, and
+forwards the batch through `PresentInfo` to the readable `PlaneFrame`. Invalid annotations
+are counted and discarded without refusing the rendered frame. Metadata never authorizes
+a window operation or changes scene damage.
+
+A compositor can correlate those marks with its actual selected frame and successful
+presentation, binding the token to its routed plane and counting each input state once.
+Keep repeats, overwritten states, rejected commits and missing presentations explicit.
+A frame containing dispatched input is not proof that an asynchronous simulation has
+produced its visual response. Use an explicit color/position probe for the platform path,
+and add application-owned simulation/video marks when measuring a game.
+
+This is independent of `XL_FRAME_ACCOUNT`. The inactive path does not take profiling
+clocks or allocate trace batches, and its wire payload stays unchanged. Rebuild runtime
+window consumers together after changing the in-memory input structure.

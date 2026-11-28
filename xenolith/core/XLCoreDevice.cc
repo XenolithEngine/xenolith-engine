@@ -246,68 +246,39 @@ void Device::releaseQueue(Rc<DeviceQueue> &&queue) {
 
 	queue->reset();
 
-	sprt::unique_lock<sprt::mutex > lock(_resourceMutex);
+	for (;;) {
+		sprt::unique_lock<sprt::mutex > lock(_resourceMutex);
+		if (family->waiters.empty()) {
+			family->queues.emplace_back(move(queue));
+			return;
+		}
 
-	// Проверяем, есть ли асинхронные ожидающие
-	if (family->waiters.empty()) {
-		// XL_VKDEVICE_LOG("releaseQueue ", family->index, " (", family->count, ") ", getQueueFlagsDesc(family->flags));
-		family->queues.emplace_back(move(queue));
-	} else {
-		if (family->waiters.front().handle) {
-			Rc<FrameHandle> handle;
-			Rc<Ref> ref;
-			Function<void(FrameHandle &, const Rc<DeviceQueue> &)> cb;
-			Function<void(FrameHandle &)> invalidate;
+		auto waiter = move(family->waiters.front());
+		family->waiters.erase(family->waiters.begin());
+		lock.unlock();
 
-			cb = sp::move(family->waiters.front().acquireForFrame);
-			invalidate = sp::move(family->waiters.front().releaseForFrame);
-			ref = move(family->waiters.front().ref);
-			handle = move(family->waiters.front().handle);
-			family->waiters.erase(family->waiters.begin());
-
-			lock.unlock();
-
-			if (handle && handle->isValid()) {
-				if (cb) {
-					queue->setOwner(*handle);
-					// XL_VKDEVICE_LOG("release-acquireQueue ", family->index, " (", family->count, ") ", getQueueFlagsDesc(family->flags));
-					cb(*handle, queue);
-				}
-			} else if (invalidate) {
-				// XL_VKDEVICE_LOG("invalidate ", family->index, " (", family->count, ") ", getQueueFlagsDesc(family->flags));
-				invalidate(*handle);
+		// Cancellation ends the waiter, while the queue remains available to its successors.
+		if (waiter.handle) {
+			if (waiter.handle->isValid() && waiter.acquireForFrame) {
+				queue->setOwner(*waiter.handle);
+				waiter.acquireForFrame(*waiter.handle, queue);
+				queue = nullptr;
+				return;
 			}
-
-			handle = nullptr;
-		} else if (family->waiters.front().loop) {
-			Rc<Loop> loop;
-			Rc<Ref> ref;
-			Function<void(Loop &, const Rc<DeviceQueue> &)> cb;
-			Function<void(Loop &)> invalidate;
-
-			cb = sp::move(family->waiters.front().acquireForLoop);
-			invalidate = sp::move(family->waiters.front().releaseForLoop);
-			ref = move(family->waiters.front().ref);
-			loop = move(family->waiters.front().loop);
-			family->waiters.erase(family->waiters.begin());
-
-			lock.unlock();
-
-			if (loop && loop->isRunning()) {
-				if (cb) {
-					// XL_VKDEVICE_LOG("release-acquireQueue ", family->index, " (", family->count, ") ", getQueueFlagsDesc(family->flags));
-					cb(*loop, queue);
-				}
-			} else if (invalidate) {
-				// XL_VKDEVICE_LOG("invalidate ", family->index, " (", family->count, ") ", getQueueFlagsDesc(family->flags));
-				invalidate(*loop);
+			if (waiter.releaseForFrame) {
+				waiter.releaseForFrame(*waiter.handle);
 			}
-
-			loop = nullptr;
+		} else if (waiter.loop) {
+			if (waiter.loop->isRunning() && waiter.acquireForLoop) {
+				waiter.acquireForLoop(*waiter.loop, queue);
+				queue = nullptr;
+				return;
+			}
+			if (waiter.releaseForLoop) {
+				waiter.releaseForLoop(*waiter.loop);
+			}
 		}
 	}
-
-	queue = nullptr;
 }
 
 Rc<CommandPool> Device::acquireCommandPool(QueueFlags c, uint32_t) {

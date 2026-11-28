@@ -32,8 +32,8 @@
 #include <sprt/cxx/atomic>
 #include <sprt/runtime/platform.h>
 
-#include <cmath>
-#include <cstdlib>
+#include <math.h>
+#include <stdlib.h>
 
 #if SPRT_EMBOX_NATIVE_FB
 extern "C" void xenolith_embox_raster_observed(uint64_t, unsigned) __attribute__((weak));
@@ -734,6 +734,10 @@ static core::SwapchainImage *QueuePassHandle_presentedImage(core::FrameQueue &q,
 		break;
 	}
 	return nullptr;
+}
+
+core::SwapchainImage *QueuePassHandle::getPresentedImage(core::FrameQueue &q) const {
+	return QueuePassHandle_presentedImage(q, _data);
 }
 
 bool QueuePassHandle::computeRedrawArea(core::FrameQueue &q, const raster::Target &target,

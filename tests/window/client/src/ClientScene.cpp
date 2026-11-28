@@ -34,6 +34,8 @@
 #include "XLClientContext.h"
 #include "XLSceneInspector.h"
 #include "XLUiTextInput.h"
+#include "XLUiTextView.h"
+#include "XLTextInputManager.h"
 #include "XLUiStyleResolver.h"
 #include "XLUiSelect.h"
 #include "XLUiSubWindow.h"
@@ -96,6 +98,24 @@ bool ClientScene::init(NotNull<AppThread> app, NotNull<core::RenderServerChannel
 	// Мигающая каретка — подбрасывание монеты в неподвижном снимке.
 	_input->setCaretBlink(false);
 	_input->setContentSize(Size2(320.0f, 48.0f));
+
+	if (::getenv("XL_CLIENT_SECOND_FIELD")) {
+		_secondInput = content->addChild(Rc<ui::TextInput>::create(), ZOrder(1));
+		_secondInput->setName("remote-second-input");
+		_secondInput->setCaretBlink(false);
+		_secondInput->setContentSize(Size2(320.0f, 48.0f));
+		_secondInput->setPosition(Vec2(48.0f, 48.0f));
+		_input->setNavigateCallback([this](bool) {
+			_secondInput->focus();
+			return true;
+		});
+		_secondInput->setNavigateCallback([this](bool) {
+			_input->focus();
+			return true;
+		});
+		_input->setEnterCallback([this] { ++_accepts[0]; });
+		_secondInput->setEnterCallback([this] { ++_accepts[1]; });
+	}
 
 	_select = content->addChild(Rc<ui::Select>::create(), ZOrder(2));
 	_select->setName("remote-select");
@@ -548,23 +568,25 @@ void ClientScene::registerCommands() {
 void ClientScene::registerTextCommand() {
 	inspector::addCommand(getContent(), "client-text",
 			"The client's text field: { text, cursor*, marked*, focused }",
-			[this](Value &&, Function<void(Value &&)> &&done) {
+			[this](Value &&args, Function<void(Value &&)> &&done) {
+		auto input = args.getInteger("field") == 2 ? _secondInput : _input;
 		Value result;
-		if (!_input) {
+		if (!input) {
 			result.setBool(false, "ok");
 			result.setString("no text field", "error");
 			done(sp::move(result));
 			return;
 		}
 		result.setBool(true, "ok");
-		result.setString(_input->getText().str<Interface>(), "text");
-		auto cursor = _input->getCursor();
+		result.setString(input->getText().str<Interface>(), "text");
+		auto cursor = input->getCursor();
 		result.setInteger(cursor.start, "cursorStart");
 		result.setInteger(cursor.length, "cursorLength");
-		auto marked = _input->getMarked();
+		auto marked = input->getMarked();
 		result.setInteger(marked.start, "markedStart");
 		result.setInteger(marked.length, "markedLength");
-		result.setBool(_input->isFocused(), "focused");
+		result.setBool(input->isFocused(), "focused");
+		result.setInteger(_accepts[args.getInteger("field") == 2 ? 1 : 0], "accepts");
 		done(sp::move(result));
 	});
 }
@@ -605,25 +627,81 @@ void ClientScene::registerInputCommand() {
 		}
 		done(sp::move(result));
 	});
-	/* The field holds the keyboard while focused: its window's text input takes the keys, and only
-	the focused listener of a focus group gets them. Blurred, the scene's own listener takes the
-	focus, and the keys reach it. */
-	inspector::addCommand(getContent(), "client-field", "Focus or blur the text field: { op }",
+	// The focused field owns text; the scene listener receives ordinary keys after blur.
+	inspector::addCommand(getContent(), "client-field", "Focus, blur or replay an echo: { op, field? }",
 			[this](Value &&args, Function<void(Value &&)> &&done) {
 		const Value &req = args;
+		auto input = req.getInteger("field") == 2 ? _secondInput : _input;
 		Value result;
-		if (_input) {
-			if (req.getString("op") == "blur") {
-				_input->blur();
+		if (input) {
+			if (req.getString("op") == "echo") {
+				auto manager = _director->getTextInputManager();
+				auto state = manager->getState();
+				state.serial = uint64_t(req.getInteger("request"));
+				state.enabled = req.hasValue("enabled") ? req.getBool("enabled") : true;
+				state.string = sprt::window::TextInputString::create(u"stale");
+				manager->handleInputUpdate(state);
+			} else if (req.getString("op") == "set") {
+				if (req.hasValue("type")) {
+					input->setInputType(TextInputType(req.getInteger("type")));
+				}
+				if (req.hasValue("layout")) {
+					input->setInputHints(TextInputHints{TextInputLayout(req.getInteger("layout")),
+						TextInputHintFlags(req.getInteger("flags")),
+						TextInputReturn(req.getInteger("return"))});
+				}
+				if (req.hasValue("limit")) {
+					input->setMaxChars(size_t(req.getInteger("limit")));
+				}
+				if (req.hasValue("text")) {
+					input->setText(req.getString("text"));
+				}
+				if (req.hasValue("cursor")) {
+					input->setCursor(TextCursor(uint32_t(req.getInteger("cursor")),
+							uint32_t(req.getInteger("length"))));
+				}
+				if (req.hasValue("multiline")) {
+					auto view = req.getBool("multiline") ? Rc<ui::TextView>::create() : nullptr;
+					if (view) {
+						input->blur();
+						getContent()->removeChild(input);
+						view->setContentSize(Size2(320, 96));
+						view->setPosition(Vec2(48, 160));
+						view->setCaretBlink(false);
+						const size_t index = req.getInteger("field") == 2 ? 1 : 0;
+						view->setEnterCallback([this, index] { ++_accepts[index]; });
+						view->setNavigateCallback([this, index](bool) {
+							if (auto next = index == 0 ? _secondInput : _input) {
+								next->focus();
+								return true;
+							}
+							return false;
+						});
+						input = getContent()->addChild(view, ZOrder(1));
+						if (req.getInteger("field") == 2) {
+							_secondInput = input;
+						} else {
+							_input = input;
+						}
+						input->focus();
+					}
+				}
+				if (req.hasValue("next")) {
+					input->setInputType(TextInputType::Text
+							| (req.getBool("next") ? TextInputType::ReturnKeyNext
+												   : TextInputType::ReturnKeyDone));
+				}
+			} else if (req.getString("op") == "blur") {
+				input->blur();
 				if (_inputListener) {
 					_inputListener->setFocused();
 				}
 			} else {
-				_input->focus();
+				input->focus();
 			}
 		}
-		result.setBool(_input != nullptr, "ok");
-		result.setBool(_input && _input->isFocused(), "focused");
+		result.setBool(input != nullptr, "ok");
+		result.setBool(input && input->isFocused(), "focused");
 		done(sp::move(result));
 	});
 }

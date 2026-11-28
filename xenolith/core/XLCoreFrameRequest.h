@@ -24,6 +24,7 @@
 #ifndef XENOLITH_CORE_XLCOREFRAMEREQUEST_H_
 #define XENOLITH_CORE_XLCOREFRAMEREQUEST_H_
 
+#include "XLCoreInputTrace.h"
 #include "XLCorePresentationEngine.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::core {
@@ -112,6 +113,24 @@ public:
 	void setRedrawSkipped(bool val) { _redrawSkipped = val; }
 	bool isRedrawSkipped() const { return _redrawSkipped; }
 
+	// From a pass that tracks its damage itself (a compositor): frame `serial` of its own count
+	// differs from frame `base` in `rects`. Used for the present instead of the snapshot diff when
+	// `base` is the frame presented last.
+	struct PresentDamage {
+		uint64_t base = 0;
+		uint64_t serial = 0;
+		Vector<URect> rects;
+		bool full = true;
+	};
+
+	void setPresentDamage(PresentDamage &&val) {
+		_presentDamage = sp::move(val);
+		_hasPresentDamage = true;
+	}
+	const PresentDamage *getPresentDamage() const {
+		return _hasPresentDamage ? &_presentDamage : nullptr;
+	}
+
 	// Absolute monotonic-clock deadline (microseconds) by which this frame must complete; 0 = none.
 	// The PresentationEngine cancels the frame if it is still pending at the deadline (e.g. an input
 	// or dependency that never arrives). It seeds a default if the caller leaves it unset.
@@ -122,6 +141,8 @@ public:
 	// creation, or a remote client's AcquireFrame. An input handled before it may show in the frame.
 	void setContentClock(uint64_t val) { _contentClock = val; }
 	uint64_t getContentClock() const { return _contentClock; }
+	void setInputTrace(Rc<InputTraceBatch> trace) { _inputTrace = sp::move(trace); }
+	const Rc<InputTraceBatch> &getInputTrace() const { return _inputTrace; }
 
 	const Vector<Rc<DependencyEvent>> &getSignalDependencies() const { return _signalDependencies; }
 
@@ -151,8 +172,11 @@ protected:
 	Rc<Ref> _sceneRef;
 	Rc<FrameDamageState> _damage;
 	bool _redrawSkipped = false;
+	bool _hasPresentDamage = false;
+	PresentDamage _presentDamage;
 	uint64_t _deadline = 0; // absolute monotonic-clock deadline (us); 0 = none
 	uint64_t _contentClock = 0;
+	Rc<InputTraceBatch> _inputTrace;
 
 	Map<const ImageAttachment *, ImageInfoData> _imageSpecialization;
 	Map<const AttachmentData *, Rc<FrameOutputBinding>> _output;

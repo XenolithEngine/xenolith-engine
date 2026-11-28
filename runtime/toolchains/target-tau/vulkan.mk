@@ -48,7 +48,10 @@ P := $(SP_INSTALL_PREFIX)/usr
 VK_HEADERS := $(P)/include/vulkan/vulkan.h
 SPIRV_HEADERS := $(P)/include/spirv/unified1/spirv.h
 
-all: $(VK_HEADERS) $(SPIRV_HEADERS) $(P)/lib/libvulkan.so.1 $(P)/lib/libvulkan_lvp.so $(P)/lib/libvulkan_virtio.so $(P)/lib/libvulkan_broadcom.so
+# Host tools of the panfrost variant, one build for every target arch.
+MESA_HOST := $(abspath $(SP_INSTALL_PREFIX)/../host-mesa-tools)
+
+all: $(VK_HEADERS) $(SPIRV_HEADERS) $(P)/lib/libvulkan.so.1 $(P)/lib/libvulkan_lvp.so $(P)/lib/libvulkan_virtio.so $(P)/lib/libvulkan_broadcom.so $(P)/lib/libvulkan_panfrost.so
 
 $(VK_HEADERS): ../common/vulkan-headers.mk
 	$(MAKE) -f $< $(FORWARD_VARS)
@@ -70,5 +73,11 @@ $(P)/lib/libvulkan_virtio.so: mesa.mk lavapipe-options.mk $(wildcard $(MAKE_ROOT
 
 $(P)/lib/libvulkan_broadcom.so: mesa.mk lavapipe-options.mk $(wildcard $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch) $(VK_HEADERS) $(SPIRV_HEADERS)
 	$(MAKE) -f $< $(FORWARD_VARS) MESA_VARIANT=broadcom
+
+$(MESA_HOST)/bin/panfrost_compile: mesa-host.mk $(wildcard $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch)
+	$(MAKE) -f $< LIB_SRC_DIR=$(LIB_SRC_DIR) MAKE_ROOT=$(MAKE_ROOT) MESA_HOST=$(MESA_HOST)
+
+$(P)/lib/libvulkan_panfrost.so: mesa.mk lavapipe-options.mk $(wildcard $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch) $(VK_HEADERS) $(SPIRV_HEADERS) $(MESA_HOST)/bin/panfrost_compile
+	$(MAKE) -f $< $(FORWARD_VARS) MESA_VARIANT=panfrost MESA_HOST=$(MESA_HOST)
 
 .PHONY: all

@@ -53,6 +53,7 @@ protected:
 	ui::TextInput *_readOnly = nullptr;
 	ui::TextInput *_long = nullptr;
 
+	uint32_t _stateCallbacks = 0;
 	uint32_t _changeCallbacks = 0;
 	uint32_t _enterCallbacks = 0;
 	String _lastChange;

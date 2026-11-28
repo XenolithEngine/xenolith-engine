@@ -160,7 +160,7 @@ auto HeadlessSwapchain::acquire(bool lockfree, const Rc<core::Fence> &fence, Sta
 }
 
 Status HeadlessSwapchain::present(core::DeviceQueue *, core::ImageStorage *image,
-		const core::PresentInfo &) {
+		const core::PresentInfo &info) {
 	if (_invalid) {
 		return Status::ErrorCancelled;
 	}
@@ -184,9 +184,22 @@ Status HeadlessSwapchain::present(core::DeviceQueue *, core::ImageStorage *image
 				frame = Rc<core::PlaneFrame>::create(_planeSource->acquireSerial(), index,
 						Rc<core::ImageObject>(_images[index].image), Rc<core::PlaneSlotTable>(_slots),
 						[slots = _slots, index] { slots->unpin(index); });
+				if (frame) {
+					frame->setContentClock(info.contentClock);
+					frame->setInputTrace(info.inputTrace);
+					if (info.inputTrace) {
+						frame->setTracePublished(sp::platform::nanoclock(ClockType::Monotonic));
+					}
+					frame->setRemote(info.remote);
+				}
+				if (frame && _damageKnown) {
+					frame->setDamage(info.unchanged ? SpanView<URect>() : info.damage,
+							!info.unchanged && info.damage.empty());
+				}
 			}
 		}
 	}
+	_damageKnown = frame != nullptr;
 
 	if (_acquiredImages > 0) {
 		--_acquiredImages;

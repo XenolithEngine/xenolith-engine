@@ -25,6 +25,7 @@
 #include "XLInheritedStyle.h" // isInlineRtl: which side the vertical bar sits on
 #include "XLUiPanel.h"
 #include "XLAction.h"
+#include <math.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
@@ -46,6 +47,23 @@ static constexpr float ScrollSystem_indicatorInset = 2.0f;
 // Fling: the velocity is scaled by this factor per second, and dropped once it is this slow.
 static constexpr float ScrollSystem_flingDecay = 0.002f;
 static constexpr float ScrollSystem_flingCutoff = 8.0f;
+
+class ScrollSystem_SwipeRecognizer : public GestureSwipeRecognizer {
+public:
+	bool init(InputCallback &&callback, Function<void()> &&begin) {
+		_begin = sp::move(begin);
+		return GestureSwipeRecognizer::init(sp::move(callback),
+				InputSwipeInfo{makeButtonMask(InputMouseButton::Touch), TapDistanceAllowed, true});
+	}
+
+protected:
+	InputEventState addEvent(const InputEvent &event, float density) override {
+		auto result = GestureSwipeRecognizer::addEvent(event, density);
+		if (result != InputEventState::Declined) { _begin(); }
+		return result;
+	}
+	Function<void()> _begin;
+};
 
 // `auto` indicators hold for this long after the last movement, then fade over this long.
 static constexpr float ScrollSystem_indicatorHold = 0.9f;
@@ -109,8 +127,11 @@ bool ScrollSystem::init(document::Overflow x, document::Overflow y) {
 	setSystemFlags(getSystemFlags() | SystemFlags::HandleLayoutChildren);
 
 	addScrollRecognizer([this](const GestureScroll &s) { return handleScrollGesture(s); });
-	addSwipeRecognizer([this](const GestureSwipe &s) { return handleSwipeGesture(s); },
-			InputSwipeInfo{makeButtonMask(InputMouseButton::Touch), TapDistanceAllowed, true});
+	addRecognizer(Rc<ScrollSystem_SwipeRecognizer>::create(
+			[this](const GestureSwipe &s) { return handleSwipeGesture(s); }, [this] {
+		_velocity = Vec2::ZERO;
+		_owner->stopAllActionsByTag(WheelActionTag);
+	}));
 	return true;
 }
 
@@ -225,7 +246,7 @@ void ScrollSystem::commitOffset() {
 }
 
 void ScrollSystem::setScrollPosition(Vec2 value) {
-	// An explicit destination overrules a wheel still easing toward its own.
+	_velocity = Vec2::ZERO;
 	_owner->stopAllActionsByTag(WheelActionTag);
 	applyScrollPosition(value);
 }
@@ -256,26 +277,25 @@ void ScrollSystem::scrollBy(Vec2 delta) {
 // precise ones (macOS trackpad, wasm Chrome) emit pixel distances, often many per frame, which must
 // be applied as distance, not eased as notches.
 static bool ScrollSystem_isNotchComponent(float v) {
-	const float a = std::fabs(v);
+	const float a = ::fabs(v);
 	if (a < 1.0e-4f) {
 		return false;
 	}
-	if (std::fabs(a - 1.0f) < 1.0e-3f) {
+	if (::fabs(a - 1.0f) < 1.0e-3f) {
 		return true;
 	}
 	const float notches = a / sprt::window::InputScrollNotch;
-	const float nearest = std::round(notches);
-	return nearest >= 1.0f && nearest <= 3.0f && std::fabs(notches - nearest) < 1.0e-3f;
+	const float nearest = ::round(notches);
+	return nearest >= 1.0f && nearest <= 3.0f && ::fabs(notches - nearest) < 1.0e-3f;
 }
 
 static float ScrollSystem_notchDelta(float amount, float scale) {
 	if (amount == 0.0f) {
 		return 0.0f;
 	}
-	const float a = std::fabs(amount);
-	const float notches = (std::fabs(a - 1.0f) < 1.0e-3f)
-			? amount
-			: amount / sprt::window::InputScrollNotch;
+	const float a = ::fabs(amount);
+	const float notches =
+			(::fabs(a - 1.0f) < 1.0e-3f) ? amount : amount / sprt::window::InputScrollNotch;
 	return -notches * ScrollSystem_wheelStep / scale;
 }
 
@@ -392,16 +412,16 @@ bool ScrollSystem::handleSwipeGesture(const GestureSwipe &s) {
 		_owner->stopAllActionsByTag(WheelActionTag);
 		break;
 	case GestureEvent::Activated:
-		// The pointer drags the content, so the offset runs opposite to the pointer on both axes
-		// (a positive y offset moves content up, see LayoutSystem::setScrollOffset).
+		// Pointer coordinates are y-up; layout offsets move content by (-x, +y).
 		scrollBy(Vec2(canX ? -s.delta.x / _worldScale.x : 0.0f,
-				canY ? -s.delta.y / _worldScale.y : 0.0f));
+				canY ? s.delta.y / _worldScale.y : 0.0f));
 		break;
 	case GestureEvent::Ended:
-		// Same sign rule as the drag: opposite to the pointer's velocity.
+		// Inertia follows the same axis mapping as the drag.
 		if (fromTouch) {
 			_velocity = Vec2(canX ? -s.velocity.x / _worldScale.x : 0.0f,
-					canY ? -s.velocity.y / _worldScale.y : 0.0f);
+					canY ? s.velocity.y / _worldScale.y : 0.0f);
+			_flingTime = sp::platform::clock(ClockType::Monotonic);
 		}
 		break;
 	case GestureEvent::Cancelled: _velocity = Vec2::ZERO; break;
@@ -418,11 +438,16 @@ void ScrollSystem::update(const UpdateTime &time) {
 	}
 
 	if (_velocity != Vec2::ZERO) {
+		// Only time after release belongs to the fling, including its first frame.
+		const float elapsed = time.global > _flingTime
+				? sprt::min(dt, float(time.global - _flingTime) / 1'000'000.0f) : 0.0f;
+		_flingTime = sprt::max(_flingTime, time.global);
 		const auto before = getScrollPosition();
-		scrollBy(_velocity * dt);
-		// Exponential decay, framerate-independent. Reaching a bound stops the fling.
-		_velocity *= std::pow(ScrollSystem_flingDecay, dt);
-		if (_velocity.length() < ScrollSystem_flingCutoff || getScrollPosition() == before) {
+		const float decay = ::pow(ScrollSystem_flingDecay, elapsed);
+		scrollBy(_velocity * ((decay - 1.0f) / ::log(ScrollSystem_flingDecay)));
+		_velocity *= decay;
+		if (_velocity.length() < ScrollSystem_flingCutoff
+				|| (elapsed > 0.0f && getScrollPosition() == before)) {
 			_velocity = Vec2::ZERO;
 		}
 	}

@@ -484,6 +484,28 @@ void performMallocUnorderedMapTests() {
 		}
 	}
 
+	{
+		struct CollisionHash {
+			size_t operator()(int) const { return 0; }
+		};
+		__malloc_unordered_map<int, int, CollisionHash> map;
+		map.reserve(16);
+		map.emplace(0, 10);
+		map.emplace(1, 11);
+		map.emplace(2, 12);
+		map.clear();
+		map.emplace(3, 13);
+		map.emplace(4, 14);
+		const bool clean = map.size() == 2 && map.find(2) == map.end() && map.count(2) == 0
+				&& map.at(3).get() == 13 && map.at(4).get() == 14;
+		sprt::cout << "Clear and reuse a collision chain: ";
+		if (clean) {
+			sprt::cout << "PASS\n";
+		} else {
+			sprt::cout << sprt::test::failed("FAIL\n");
+		}
+	}
+
 	sprt::cout << "\nUnordered map tests completed.\n";
 }
 

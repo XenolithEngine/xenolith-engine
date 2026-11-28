@@ -471,7 +471,9 @@ void WindowManager::handleProcessExit(App *app, int exitCode, Status status) {
 		}
 	}
 
-	if (!_started || _mode != Mode::Shell || app->role == Role::Application) {
+	// Cancellation ends supervision, including when the app looper is being torn down.
+	if (!_started || status == Status::ErrorCancelled || _mode != Mode::Shell
+			|| app->role == Role::Application) {
 		sendApps();
 		return;
 	}
@@ -944,6 +946,7 @@ Value WindowManager::encodeState() const {
 	ret.setValue(Value({Value(int64_t(extent.width)), Value(int64_t(extent.height))}), "extent");
 	ret.setString(_address, "address");
 	ret.setInteger(_pipe->getMinFrameInterval(), "minFrameInterval");
+	ret.setBool(_pipe->isOutputSuspended(), "outputSuspended");
 	ret.setInteger(_pipe->getHostFrames(), "hostFrames");
 	ret.setInteger(_pipe->getVblanks(), "vblanks");
 	ret.setInteger(_pipe->getSnapshot() ? _pipe->getSnapshot()->serial : 0, "snapshot");
@@ -984,6 +987,11 @@ Value WindowManager::encodeState() const {
 }
 
 void WindowManager::registerCommands(Node *root) {
+	inspector::addCommand(root, "wm-output", "Suspend output pacing without changing planes: { suspended }",
+			[this](Value &&args, Function<void(Value &&)> &&done) {
+		_pipe->setOutputSuspended(args.getBool("suspended"));
+		done(encodeState());
+	});
 	inspector::addCommand(root, "wm-state", "The compositor, its planes and the applications",
 			[this](Value &&, Function<void(Value &&)> &&done) { done(encodeState()); });
 

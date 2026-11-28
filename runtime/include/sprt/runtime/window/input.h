@@ -428,6 +428,10 @@ division wrong is not a small error: at a tenth per notch, treating the amount a
 compounds it ten times and one click of the wheel becomes two and a half times the scale. */
 constexpr float InputScrollNotch = 10.0f;
 
+struct SPRT_API InputEventTrace {
+	uint64_t origin = 0, native = 0, host = 0, routed = 0, forwarded = 0, until = 0;
+};
+
 struct SPRT_API InputEventData {
 	static InputEventData BoolEvent(InputEventName event, bool value) {
 		return InputEventData{
@@ -506,6 +510,8 @@ struct SPRT_API InputEventData {
 
 	bool operator==(const uint32_t &i) const { return id == i; }
 	bool operator!=(const uint32_t &i) const { return id != i; }
+
+	InputEventTrace trace;
 
 	bool hasLocation() const {
 		if (hasInput()) {

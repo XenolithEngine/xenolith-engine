@@ -227,11 +227,8 @@ SP_PUBLIC Director *getWindowDirector(core::RenderServerChannel *window);
 // Whether `window` is being closed; only a local window answers this.
 SP_PUBLIC bool isWindowClosing(core::RenderServerChannel *window);
 
-/* What a control that opens a surface remembers of the surface going away without being asked to:
-a press outside it, the window losing focus, a row chosen. On the native path the press that takes
-a popup down is still delivered to the window under it, so a press on the very control that opened
-the popup would open it again. The control notes such a close in the surface's close callback, and
-asks before opening whether the press in hand is the one that closed it. */
+// Suppress the contact spanning popup dismissal when its release reaches the opener.
+// A contact beginning after dismissal remains eligible to open the popup.
 class SP_PUBLIC PopupDismissMemo {
 public:
 	void note();

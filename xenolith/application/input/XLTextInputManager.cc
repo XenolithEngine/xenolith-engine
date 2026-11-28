@@ -43,6 +43,13 @@ bool TextInputHandler::run(TextInputManager *manager, TextInputRequest &&req) {
 	return false;
 }
 
+void TextInputHandler::setInputHints(const TextInputHints &value) {
+	hints = value;
+	if (isActive()) {
+		manager->updateHints(this);
+	}
+}
+
 void TextInputHandler::cancel() {
 	if (isActive()) {
 		this->manager->cancel();
@@ -73,6 +80,8 @@ bool TextInputManager::init(NotNull<Director> d) {
 }
 
 bool TextInputManager::run(TextInputHandler *h, TextInputRequest &&req) {
+	// Coverage belongs to the window until the platform publishes replacement geometry.
+	_requestTags.clear();
 	auto oldH = _handler;
 	_handler = h;
 
@@ -90,7 +99,10 @@ bool TextInputManager::run(TextInputHandler *h, TextInputRequest &&req) {
 
 	_state = req.getState();
 
+	_requestTags.emplace(++_requestSerial, req.serial);
+	req.serial = _requestSerial;
 	_director->getRenderServer()->acquireTextInput(move(req));
+	updateHints(h);
 	return true;
 }
 
@@ -111,8 +123,17 @@ bool TextInputManager::update(TextInputHandler *h, TextInputRequest &&req) {
 	}
 
 	_state = move(newState);
+	_requestTags.emplace(++_requestSerial, req.serial);
+	req.serial = _requestSerial;
 	_director->getRenderServer()->acquireTextInput(move(req));
+	updateHints(h);
 	return true;
+}
+
+void TextInputManager::updateHints(TextInputHandler *handler) {
+	if (_handler == handler) {
+		_director->getRenderServer()->setTextInputHints(_requestSerial, handler->hints);
+	}
 }
 
 WideStringView TextInputManager::getString() const { return _state.getStringView(); }
@@ -136,6 +157,8 @@ TextCursor TextInputManager::getCursor() const { return _state.cursor; }
 TextCursor TextInputManager::getMarked() const { return _state.marked; }
 
 void TextInputManager::cancel() {
+	handleOcclusion(_requestSerial, {});
+	_requestTags.clear();
 	if (_handler) {
 		auto copy = _state;
 		copy.enabled = false;
@@ -152,8 +175,24 @@ void TextInputManager::cancel() {
 
 bool TextInputManager::isEnabled() const { return _state.enabled; }
 
+void TextInputManager::handleOcclusion(uint64_t serial, const core::TextInputOcclusion &coverage) {
+	if (!_handler || serial != _requestSerial || _occlusion == coverage) {
+		return;
+	}
+	_occlusion = coverage;
+	if (_onOcclusion) {
+		_onOcclusion(_occlusion);
+	}
+}
+
 void TextInputManager::handleInputUpdate(const TextInputState &state) {
+	auto tag = _requestTags.find(state.serial);
+	if (!_handler || tag == _requestTags.end()) {
+		return;
+	}
 	_state = state;
+	_state.serial = tag->second;
+	_requestTags.erase(_requestTags.begin(), tag);
 
 	if (!_state.enabled) {
 		cancel();

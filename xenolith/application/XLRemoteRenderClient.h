@@ -63,6 +63,9 @@ public:
 			const sprt::window::WindowGeometry &) override;
 	virtual void handleInputEvents(uint64_t windowId, Vector<core::InputEventData> &&) override;
 	virtual void handleTextInput(uint64_t windowId, const core::TextInputState &) override;
+	virtual void handleTextInputOcclusion(uint64_t, uint64_t,
+			const core::TextInputOcclusion &) override;
+	void flushTextInputOcclusion(bool peerKnown = false);
 	virtual void handleFramePresented(uint64_t frameOrder) override;
 
 	virtual void pushDrawStat(uint64_t windowId, const core::DrawStat &) override;
@@ -83,7 +86,7 @@ public:
 	are applied first, even when the frame is gone, because the client's mirror has already changed.
 	`messageSize` is what the message cost on the wire, for the counters. */
 	void handleFrameInput(uint64_t frameId, SpanView<StringView> attachmentKeys, BytesView bytes,
-			const Value &frameData, size_t messageSize);
+			const Value &frameData, size_t messageSize, const Value &inputTrace);
 
 	// All inputs for a frame were submitted; stop routing further input for it.
 	void handleFrameCommit(uint64_t frameId);
@@ -106,6 +109,7 @@ public:
 	struct FrameInputStats {
 		uint64_t messages = 0;
 		uint64_t bytes = 0; // every FrameInput message, whole
+		uint64_t invalidInputTrace = 0;
 		uint64_t lastBytes = 0; // the last one
 	};
 
@@ -136,6 +140,8 @@ protected:
 
 	ServerAppThread *_host = nullptr;
 	RemoteSession *_session = nullptr;
+	Map<uint64_t, Pair<uint64_t, core::TextInputOcclusion>> _textOcclusion;
+	bool _occlusionPeerKnown = false;
 	uint64_t _nextFrameId = 1; // monotonic wire token correlating an AcquireFrame request/reply
 
 	// In-flight frames the client is still streaming input for, keyed by wire frame id; app thread

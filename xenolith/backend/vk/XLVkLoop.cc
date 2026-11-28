@@ -598,6 +598,7 @@ void Loop::compileMaterials(Rc<core::MaterialInputData> &&req,
 void Loop::compileImage(const Rc<core::DynamicImage> &img, Function<void(bool)> &&callback) const {
 	performOnThread([this, img, callback = sp::move(callback)]() mutable {
 		if (!_internal) {
+			if (callback) { callback(false); }
 			return;
 		}
 		if (!_internal->device) {

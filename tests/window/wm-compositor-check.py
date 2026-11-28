@@ -55,10 +55,13 @@ Stage `wm` (M11): the full window manager - no XL_WM_APPS, so the server launche
 
 Without `--stage` every stage runs.
 
+Stage `shutdown`: quit with both system processes running, then with either process waiting
+to restart. Cancelling process watches and restart timers must leave the server with exit 0.
+
 `--soak SECONDS` runs a long mixed load instead - animation, screenshots, plane alpha, pause and
 resume in turn - and checks that the host never stops composing and the server exits cleanly.
 
-    tests/window/wm-compositor-check.py [--stage basic|input|wm] [--gapi soft|vulkan] [--soak SECONDS]
+    tests/window/wm-compositor-check.py [--stage basic|input|wm|shutdown] [--gapi soft|vulkan] [--soak SECONDS]
             [path-to-wmserver] [path-to-clientapp]
 
 Without paths the debug builds of this checkout are used; clientapp is looked for next to the
@@ -345,6 +348,24 @@ def run_basic(server_bin, client_bin, gapi):
         check("resume: the plane is not minimized and draws again",
                 plane_by_app(st, "app2").get("minimized") is False
                 and plane_by_app(st, "app2").get("published", 0) > b)
+        enabled = {p["id"]: p["enabled"] for p in state(s)["planes"]}
+        s.invoke("wm-output", suspended=True)
+        st = wait_state(s, lambda st: st.get("outputSuspended") is True
+                and plane_by_app(st, "app2").get("minimized") is True)
+        time.sleep(0.3)
+        before = state(s)
+        time.sleep(1.0)
+        after = state(s)
+        check("output suspend: frames stop while the client animates",
+                plane_by_app(after, "app2")["published"] == plane_by_app(before, "app2")["published"], after)
+        check("output suspend: host pacing stops", after["vblanks"] == before["vblanks"], after)
+        check("output suspend: enabled planes are retained",
+                {p["id"]: p["enabled"] for p in after["planes"]} == enabled, after)
+        s.invoke("wm-output", suspended=False)
+        st = wait_state(s, lambda st: not st.get("outputSuspended")
+                and plane_by_app(st, "app2").get("published", 0) > plane_by_app(after, "app2")["published"])
+        check("output resume: frames return without changing enabled planes",
+                {p["id"]: p["enabled"] for p in st["planes"]} == enabled, st)
         clients["app2"].invoke("client-animation", op="stop")
         settle_plane(s, "app2")
         host_frame(s)
@@ -839,7 +860,9 @@ def run_wm(server_bin, client_bin, gapi):
         # 8. close from the shade
         sh = cd.invoke("shade-state") or {}
         tap(s, *center(sh["apps"]))
-        st = wait_state(s, lambda st: st.get("shadeOpen") is True)
+        st = wait_state(s, lambda st: st.get("shadeOpen") is True
+                and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, HEIGHT]]
+                and plane_of(st, "shade").get("focused") is True)
         check("wm: Apps pulls the panel out; the shade takes the screen and the keyboard",
                 st.get("shadeOpen") is True
                 and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, HEIGHT]]
@@ -862,7 +885,8 @@ def run_wm(server_bin, client_bin, gapi):
             check("wm: its close button ends the application",
                     not app_by_label(st, "app:clientapp:2"), app_by_label(st, "app:clientapp:2"))
         tap(s, *center(sh["apps"]))
-        st = wait_state(s, lambda st: st.get("shadeOpen") is False, timeout=5.0)
+        st = wait_state(s, lambda st: st.get("shadeOpen") is False
+                and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, bar]], timeout=5.0)
         check("wm: Apps again folds the panel and gives the screen back",
                 st.get("shadeOpen") is False
                 and plane_of(st, "shade").get("input") == [[0, 0, WIDTH, bar]],
@@ -886,6 +910,31 @@ def run_wm(server_bin, client_bin, gapi):
         code = quit_server(proc, s)
         check("wm: the server exits with 0", code == 0, code)
     check_log(gapi)
+
+
+def run_shutdown(server_bin, client_bin, gapi):
+    for role in (None, "shell", "shade"):
+        print(f"== shutdown ({gapi}, restart={role})")
+        proc, s = start_server(server_bin, client_bin, gapi, shell=True)
+        try:
+            st = wait_state(s, lambda st: all(plane_of(st, name).get("shown")
+                    for name in ("shell", "shade")), timeout=30.0)
+            ready = all(plane_of(st, name).get("shown") for name in ("shell", "shade"))
+            check("shutdown: both system processes have drawn", ready)
+            if ready and role:
+                inspector = app_by_label(st, role).get("inspector", "")
+                pid = pid_of(inspector) if inspector else None
+                check("shutdown: the system process is found", pid is not None, role)
+                if pid:
+                    os.kill(pid, signal.SIGKILL)
+                    st = wait_state(s, lambda st: not app_by_label(st, role).get("running"),
+                            timeout=5.0)
+                    check("shutdown: the killed process is waiting to restart",
+                            not app_by_label(st, role).get("running"), role)
+        finally:
+            code = quit_server(proc, s)
+            check("shutdown: the server exits with 0", code == 0, code)
+        check_log(gapi)
 
 
 def check_log(gapi):
@@ -973,7 +1022,7 @@ def default_binary(project, name, near=None):
 
 def main():
     args = sys.argv[1:]
-    stages, gapis, soak, paths = ["basic", "input", "wm"], ["vulkan", "soft"], 0, []
+    stages, gapis, soak, paths = ["basic", "input", "wm", "shutdown"], ["vulkan", "soft"], 0, []
     while args:
         a = args.pop(0)
         if a == "--stage":
@@ -993,7 +1042,7 @@ def main():
             raise SystemExit(f"not built: {b}")
 
     for stage in stages:
-        if stage not in ("basic", "input", "wm"):
+        if stage not in ("basic", "input", "wm", "shutdown"):
             raise SystemExit(f"unknown stage: {stage}")
     for gapi in gapis:
         if soak > 0:
@@ -1004,8 +1053,10 @@ def main():
                 run_basic(server_bin, client_bin, gapi)
             elif stage == "input":
                 run_input(server_bin, client_bin, gapi)
-            else:
+            elif stage == "wm":
                 run_wm(server_bin, client_bin, gapi)
+            else:
+                run_shutdown(server_bin, client_bin, gapi)
 
     print(f"{rc.checks} checks, {rc.failures} failures")
     if rc.failures:

@@ -147,6 +147,12 @@ constexpr uint64_t getLocalAbiTag() {
 }
 
 struct SP_PUBLIC PeerInfo {
+	bool supportsDynamicImages() const {
+		constexpr auto mask = codeBit(WindowCode::CompileImage) | codeBit(WindowCode::UpdateImage)
+				| codeBit(WindowCode::ReleaseImage);
+		return (windowCodes & mask) == mask;
+	}
+
 	// --- engine ---
 	String engineVersion; // human-readable; diagnostics only, never gates the session
 	// getLocalAbiTag() of the peer's build. Diagnostic: a mismatch is logged but does not end the
@@ -187,6 +193,12 @@ struct SP_PUBLIC PeerInfo {
 	// Whether the peer implements `code` in `domain`. A peer that advertised nothing is treated as
 	// supporting everything.
 	bool supports(Domain domain, uint8_t code) const;
+	bool supportsTextInputOcclusion() const {
+		return (windowCodes & codeBit(WindowCode::TextInputOcclusion)) != 0;
+	}
+	bool supportsTextInputHints() const {
+		return (windowCodes & codeBit(WindowCode::TextInputHints)) != 0;
+	}
 
 	// The codes `other` is missing relative to this build, as a human-readable list; empty when the
 	// two agree.

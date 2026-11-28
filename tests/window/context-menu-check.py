@@ -165,6 +165,14 @@ class Stand:
         text = self.s.ok("scene", window=wid)["text"]
         return ROW.findall(text)
 
+    def wait_items(self, expected, timeout=30.0):
+        deadline = time.monotonic() + timeout
+        while True:
+            found = self.items()
+            if found == expected or time.monotonic() >= deadline:
+                return found
+            self.step(1)
+
     def rows(self):
         """(name, world-centre) of every row of the open menu, in the POPUP's coordinates."""
         wid = self.popup()
@@ -262,7 +270,8 @@ try:
     x = rects["under"]["x"] + 20.0
     y = rects["under"]["y"] + rects["under"]["height"] / 2.0
     app.right_click(x, y)
-    check("beside it, the one underneath does", app.items() == ["under-1"], app.items())
+    items = app.wait_items(["under-1"])
+    check("beside it, the one underneath does", items == ["under-1"], items)
 
     print("an invisible target does not exist")
     app.clear()

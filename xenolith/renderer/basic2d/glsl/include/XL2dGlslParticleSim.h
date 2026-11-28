@@ -38,6 +38,11 @@ A shader defines them before including this header; in C++ they are declared her
 #ifndef SP_GLSL
 namespace STAPPLER_VERSIONIZED stappler::glsl {
 
+using sprt::cos;
+using sprt::floor;
+using sprt::glsl::floor;
+using sprt::sin;
+
 uint particleEmissionPointCount();
 vec2 particleEmissionPoint(uint index);
 uint particleExtraUint(uint word);

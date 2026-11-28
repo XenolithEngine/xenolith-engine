@@ -217,8 +217,8 @@ static void computeFlexLines(Node *owner, const FlexLayoutInfo &info, float cont
 			} else if (LayoutSystem_hasDefiniteSize(child, !isRow)) {
 				wrapCross = nodeCross;
 			} else {
-				wrapCross = sprt::max(contentCross - item.crossMarginStart - item.crossMarginEnd,
-						0.0f);
+				wrapCross =
+						sprt::max(contentCross - item.crossMarginStart - item.crossMarginEnd, 0.0f);
 			}
 		}
 		item.wrapCross = wrapCross;
@@ -648,6 +648,16 @@ void LayoutSystem::layoutFlex() {
 			const float cross = (align == FlexAlign::Stretch && autoCross == 0) ? availCross
 																				: item.naturalCross;
 			item.crossSize = sprt::max(cross, 0.0f);
+			if (item.node->getComponent<SourceElement>()) {
+				if (item.cfg.crossSize >= 0.0f) {
+					item.crossSize = item.cfg.crossSize;
+				}
+				auto size = constrainSourceSize(item.node,
+						isRow ? Size2(item.mainSize, item.crossSize)
+							  : Size2(item.crossSize, item.mainSize));
+				item.mainSize = isRow ? size.width : size.height;
+				item.crossSize = isRow ? size.height : size.width;
+			}
 
 			float crossPos = 0.0f;
 			const float outerCross = item.outerCross();

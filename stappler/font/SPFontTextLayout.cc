@@ -146,10 +146,10 @@ static Pair<uint32_t, CharSelectMode> TextLayoutData_getChar(const TextLayoutDat
 		for (auto &l : f.lines) {
 			int32_t dst = maxOf<int32_t>();
 			switch (mode) {
-			case CharSelectMode::Center: dst = abs(y - (l.pos - l.height / 2)); break;
-			case CharSelectMode::Best: dst = abs(y - (l.pos - l.height * 3 / 4)); break;
+			case CharSelectMode::Center: dst = sprt::abs(y - (l.pos - l.height / 2)); break;
+			case CharSelectMode::Best: dst = sprt::abs(y - (l.pos - l.height * 3 / 4)); break;
 			case CharSelectMode::Prefix:
-			case CharSelectMode::Suffix: dst = abs(y - (l.pos - l.height)); break;
+			case CharSelectMode::Suffix: dst = sprt::abs(y - (l.pos - l.height)); break;
 			};
 			if (dst < yDistance) {
 				pLine = &l;
@@ -163,10 +163,12 @@ static Pair<uint32_t, CharSelectMode> TextLayoutData_getChar(const TextLayoutDat
 				&& (mode == CharSelectMode::Best || mode == CharSelectMode::Suffix)) {
 			int32_t dst = maxOf<int32_t>();
 			switch (mode) {
-			case CharSelectMode::Center: dst = abs(y - (f.height - pLine->height / 2)); break;
-			case CharSelectMode::Best: dst = abs(y - (f.height - pLine->height * 3 / 4)); break;
+			case CharSelectMode::Center: dst = sprt::abs(y - (f.height - pLine->height / 2)); break;
+			case CharSelectMode::Best:
+				dst = sprt::abs(y - (f.height - pLine->height * 3 / 4));
+				break;
 			case CharSelectMode::Prefix:
-			case CharSelectMode::Suffix: dst = abs(y - (f.height - pLine->height)); break;
+			case CharSelectMode::Suffix: dst = sprt::abs(y - (f.height - pLine->height)); break;
 			};
 			if (dst < yDistance) {
 				return pair(f.chars.size() - 1, CharSelectMode::Suffix);
@@ -193,12 +195,12 @@ static Pair<uint32_t, CharSelectMode> TextLayoutData_getChar(const TextLayoutDat
 			int32_t dst = maxOf<int32_t>();
 			CharSelectMode dstMode = mode;
 			switch (mode) {
-			case CharSelectMode::Center: dst = abs(x - (c.pos + c.advance / 2)); break;
-			case CharSelectMode::Prefix: dst = abs(x - c.pos); break;
-			case CharSelectMode::Suffix: dst = abs(x - (c.pos + c.advance)); break;
+			case CharSelectMode::Center: dst = sprt::abs(x - (c.pos + c.advance / 2)); break;
+			case CharSelectMode::Prefix: dst = sprt::abs(x - c.pos); break;
+			case CharSelectMode::Suffix: dst = sprt::abs(x - (c.pos + c.advance)); break;
 			case CharSelectMode::Best: {
-				int32_t prefixDst = abs(x - c.pos);
-				int32_t suffixDst = abs(x - (c.pos + c.advance));
+				int32_t prefixDst = sprt::abs(x - c.pos);
+				int32_t suffixDst = sprt::abs(x - (c.pos + c.advance));
 				if (prefixDst <= suffixDst) {
 					dst = prefixDst;
 					dstMode = CharSelectMode::Prefix;
@@ -222,8 +224,8 @@ static Pair<uint32_t, CharSelectMode> TextLayoutData_getChar(const TextLayoutDat
 		auto &c = f.chars[pLine->start + pLine->count - 1];
 		int32_t dst = maxOf<int32_t>();
 		switch (mode) {
-		case CharSelectMode::Prefix: dst = abs(x - c.pos); break;
-		case CharSelectMode::Best: dst = abs(x - c.pos); break;
+		case CharSelectMode::Prefix: dst = sprt::abs(x - c.pos); break;
+		case CharSelectMode::Best: dst = sprt::abs(x - c.pos); break;
 		default: break;
 		};
 		if (dst < xDistance) {
@@ -237,7 +239,7 @@ static Pair<uint32_t, CharSelectMode> TextLayoutData_getChar(const TextLayoutDat
 	if ((mode == CharSelectMode::Best || mode == CharSelectMode::Suffix) && !f.chars.empty()
 			&& pLine == &(f.lines.back())) {
 		auto c = f.chars.back();
-		int32_t dst = abs(x - (c.pos + c.advance));
+		int32_t dst = sprt::abs(x - (c.pos + c.advance));
 		if (dst < xDistance) {
 			pChar = &c;
 			xDistance = dst;

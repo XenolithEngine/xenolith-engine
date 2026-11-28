@@ -128,6 +128,10 @@ public:
 	// character position under a point in world space, or InvalidCursor outside the text
 	virtual TextCursor getCursorForPosition(const Vec2 &,
 			font::CharSelectMode = font::CharSelectMode::Best);
+	virtual Vec2 getCursorPosition(uint32_t) const;
+	void setCursorGeometryCallback(Function<void()> &&cb) {
+		_cursorGeometryCallback = sp::move(cb);
+	}
 
 	virtual bool hasHorizontalOverflow() const;
 	virtual void moveHorizontalOverflow(float d);
@@ -160,6 +164,7 @@ protected:
 	bool _readOnly = false;
 	bool _caretBlink = true;
 	bool _caretDirty = false;
+	Function<void()> _cursorGeometryCallback;
 };
 
 // Single-line text input.
@@ -196,8 +201,8 @@ protected:
 // TextHistoryTarget is implemented here and by TextView: the field asks the platform, the view
 // edits its own document.
 class SP_PUBLIC TextInput : public basic2d::VectorSprite,
-						   public TextHistoryTarget,
-						   public EditLockTarget {
+							public TextHistoryTarget,
+							public EditLockTarget {
 public:
 	using ChangeCallback = Function<void(StringView)>;
 	using EnterCallback = Function<void()>;
@@ -234,6 +239,8 @@ public:
 	// fired when the committed text changes. Not fired while a composition is in progress, nor for
 	// a cursor-only change - a marked range is not committed text yet.
 	virtual void setCallback(ChangeCallback &&);
+	// Called after an accepted input echo, including cursor-only and focus changes.
+	virtual void setStateObserver(Function<void()> &&cb) { _stateObserver = sp::move(cb); }
 	virtual void setEnterCallback(EnterCallback &&);
 	virtual void setNavigateCallback(NavigateCallback &&);
 
@@ -259,6 +266,8 @@ public:
 	bool isEnabled() const override { return isControlEnabled(this); }
 
 	virtual void setInputType(TextInputType);
+	void setInputHints(const TextInputHints &hints) { _handler.setInputHints(hints); }
+	const TextInputHints &getInputHints() const { return _handler.hints; }
 	virtual TextInputType getInputType() const { return _inputType; }
 
 	virtual void setPasswordMode(TextInputPasswordMode);
@@ -267,6 +276,8 @@ public:
 	// 0 = unlimited. Enforced in validateInput(), i.e. by correcting the echo, not by refusing it
 	virtual void setMaxChars(size_t);
 	virtual size_t getMaxChars() const { return _maxChars; }
+	void setMaxCharsLimit(size_t value);
+	bool hasMaxCharsLimit() const { return _hasMaxCharsLimit; }
 
 	virtual void setCursor(TextCursor);
 	virtual TextCursor getCursor() const { return _inputState.cursor; }
@@ -310,6 +321,8 @@ public:
 			const document::StyleValue &);
 
 protected:
+	WideStringView limitText(WideStringView, size_t retained = 0) const;
+
 	/* Registers the per-attribute appliers (background, outline, radius, padding, CmdReset) for CSS
 	type `type`, routing them into TextInput::setStyleValue. Every field built on this widget calls
 	it from init() with its own type; repeated calls for the same type are ignored. */
@@ -378,6 +391,9 @@ protected:
 	virtual bool handleSwipeBegin(const Vec2 &);
 	virtual bool handleSwipe(const Vec2 &location, const Vec2 &delta);
 	virtual bool handleSwipeEnd();
+	void updateTouchHandles();
+	bool handleTouchHandle(uint32_t, const GestureData &);
+	virtual void setTouchHandleCursor(TextCursor, uint32_t anchor);
 
 	// cursor after moving `delta` characters, clamped to the string
 	uint32_t offsetCursor(int32_t delta) const;
@@ -442,6 +458,12 @@ protected:
 	TextInputContainer *_container = nullptr;
 	InputListener *_listener = nullptr;
 	InputListener *_focusListener = nullptr;
+	basic2d::VectorSprite *_touchHandles[2] = {};
+	uint32_t _touchHandleId = maxOf<uint32_t>();
+	uint32_t _touchHandleIndex = 0;
+	uint32_t _touchHandleAnchor = 0;
+	Vec2 _touchHandleOffset;
+	bool _touchHandleSelecting = false;
 
 	TextInputHandler _handler;
 	TextInputState _inputState;
@@ -465,6 +487,7 @@ protected:
 	bool _historyBatch = false;
 
 	ChangeCallback _callback;
+	Function<void()> _stateObserver;
 	EnterCallback _enterCallback;
 	NavigateCallback _navigateCallback;
 
@@ -474,6 +497,8 @@ protected:
 	TextInputType _inputType = TextInputType::Text_Text;
 	TextInputPasswordMode _passwordMode = TextInputPasswordMode::NotPassword;
 	size_t _maxChars = 0;
+	bool _hasMaxCharsLimit = false;
+	bool _strictMaxCharsLimit = false;
 
 	// anchor of a Shift-selection or a drag-selection; InvalidCursor when none is running
 	uint32_t _selectionAnchor = maxOf<uint32_t>();
@@ -484,6 +509,7 @@ protected:
 
 	// see pendingCursor()
 	TextCursor _pendingCursor = TextCursor::InvalidCursor;
+	uint64_t _focusGeneration = 0;
 
 	bool _focused = false;
 	bool _dragSelecting = false;

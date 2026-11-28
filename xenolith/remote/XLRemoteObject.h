@@ -28,6 +28,7 @@
 #include "XLCommon.h"
 #include "XLCoreObject.h"
 #include "XLCoreRenderSession.h"
+#include "XLCoreDynamicImage.h"
 #include "XLCoreTextureSet.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
@@ -175,6 +176,7 @@ public:
 	uint64_t allocateId() { return _next++; }
 
 	const Map<uint64_t, SharedWindowInfo> &getWindows() const { return _windowById; }
+	const Map<uint64_t, Rc<core::Object>> &getObjects() const { return _objectById; }
 
 	// A window is visible to the session that owns it; one without an owner, to every session when
 	// unassigned and to its assigned session otherwise.
@@ -224,7 +226,7 @@ protected:
 // reverse map serves client -> server id-referenced commands. id 0 == null.
 class SP_PUBLIC ObjectFactory : public Ref {
 public:
-	virtual ~ObjectFactory() = default;
+	virtual ~ObjectFactory() { clear(); }
 
 	core::Queue *makeQueue(uint64_t id, core::Queue &, BytesView);
 
@@ -256,6 +258,25 @@ public:
 		return (it != _imageDataById.end()) ? it->second : nullptr;
 	}
 
+	void registerDynamicImage(uint64_t id, const Rc<core::DynamicImageInstance> &instance) {
+		_dynamicImages[id] = instance;
+		registerImageData(id, &instance->data);
+	}
+	Rc<core::DynamicImageInstance> resolveDynamicImage(uint64_t id) const {
+		auto it = _dynamicImages.find(id);
+		return it == _dynamicImages.end() ? nullptr : it->second;
+	}
+	void forgetImage(uint64_t id) {
+		_dynamicImages.erase(id);
+		for (auto it = _objectById.begin(); it != _objectById.end();) {
+			auto view = dynamic_cast<core::ImageView *>(it->second.get());
+			if (view && view->getImage() && getRemoteObjectId(*view->getImage()) == id) {
+				it = _objectById.erase(it);
+			} else { ++it; }
+		}
+		_imageDataById.erase(id);
+		_objectById.erase(id);
+	}
 	size_t size() const { return _objectById.size(); }
 	void clear();
 
@@ -263,6 +284,7 @@ protected:
 	Map<uint64_t, Rc<core::Object>> _objectById;
 	Map<uint64_t, Rc<core::Queue>> _queueById;
 	Map<uint64_t, const core::ImageData *> _imageDataById;
+	Map<uint64_t, Rc<core::DynamicImageInstance>> _dynamicImages;
 };
 
 } // namespace stappler::xenolith::remote

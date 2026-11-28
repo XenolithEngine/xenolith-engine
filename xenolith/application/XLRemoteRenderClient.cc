@@ -70,6 +70,7 @@ bool RemoteRenderClient::init(NotNull<ServerAppThread> host, NotNull<RemoteSessi
 bool RemoteRenderClient::isClosed() { return !_session || _session->isClosed(); }
 
 void RemoteRenderClient::detach() {
+	_textOcclusion.clear();
 	_session = nullptr;
 	_pendingFrames.clear();
 	_drawStats.clear();
@@ -409,7 +410,7 @@ void RemoteRenderClient::submitServerOwnedInputs(uint64_t frameId, uint64_t wind
 }
 
 void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView> attachmentKeys,
-		BytesView bytes, const Value &frameData, size_t messageSize) {
+		BytesView bytes, const Value &frameData, size_t messageSize, const Value &inputTrace) {
 	++_frameInputStats.messages;
 	_frameInputStats.bytes += messageSize;
 	_frameInputStats.lastBytes = messageSize;
@@ -437,6 +438,15 @@ void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView>
 	auto req = Rc<core::FrameRequest>(it->second.proxy->getRequest());
 	if (!req) {
 		return;
+	}
+	if (!inputTrace.isNull() && !req->getInputTrace()) {
+		auto trace = remote::deserializeInputTrace(inputTrace);
+		if (trace) {
+			trace->committed = sp::platform::nanoclock(ClockType::Monotonic);
+			req->setInputTrace(sp::move(trace));
+		} else {
+			++_frameInputStats.invalidInputTrace;
+		}
 	}
 	auto &queue = req->getQueue();
 	if (!queue) {
@@ -518,7 +528,7 @@ Rc<core::DependencyEvent> RemoteRenderClient::reconcileDependency(uint32_t depId
 }
 
 void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
-	auto v = remote::readMessagePayload<Interface>(payload);
+	const auto v = remote::readMessagePayload<Interface>(payload);
 	auto windowId = uint64_t(v.getInteger("window"));
 
 	auto reg = _host->getSharedObjects();
@@ -575,6 +585,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 	// Resolve a static (non-atlas) image by its gAPI object id through an existing material in this
 	// set that references the same ImageObject; the wire carries only the id.
 	auto resolveStaticImageData = [&](uint64_t imageId) -> const core::ImageData * {
+		if (_session->isDynamicImage(imageId)) { return nullptr; }
 		if (auto image = _session->resolveResourceImage(imageId)) {
 			return image;
 		}
@@ -594,6 +605,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 		return nullptr;
 	};
 
+	Set<uint64_t> usedDynamicImages;
 	struct ResourceOwners : Ref {
 		Vector<Rc<core::Resource>> resources;
 	};
@@ -606,6 +618,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 			continue;
 		}
 		Vector<core::MaterialImage> images;
+		Vector<uint64_t> dynamicImages;
 		auto owners = Rc<ResourceOwners>::alloc();
 		bool ok = true;
 		for (auto &in : mn.getValue("imgs").asArray()) {
@@ -615,7 +628,11 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 			// The codec carries only the binding and view info. The font atlas image is rebuilt
 			// from the font server's current instance; any other image is a static resource image
 			// reused from an existing material in this set.
-			if (auto inst = fontServer ? fontServer->resolveAtlasInstance(imageId) : nullptr) {
+			if (auto inst = _session->resolveDynamicImage(imageId, windowId, mi.info)) {
+				mi.dynamic = inst;
+				mi.image = &inst->data;
+				dynamicImages.emplace_back(imageId);
+			} else if (auto inst = fontServer ? fontServer->resolveAtlasInstance(imageId) : nullptr) {
 				mi.dynamic = inst;
 				mi.image = &inst->data;
 			} else if (auto imgData = resolveStaticImageData(imageId)) {
@@ -634,12 +651,17 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 		if (!ok || images.empty()) {
 			continue;
 		}
-		if (auto mat = Rc<core::Material>::create(id, pipeline, sp::move(images), Rc<Ref>(owners))) {
+		if (auto mat = Rc<core::Material>::create(id, pipeline, sp::move(images),
+					Rc<Ref>(owners))) {
 			input->materialsToAddOrUpdate.emplace_back(sp::move(mat));
+			for (auto image : dynamicImages) { usedDynamicImages.emplace(image); }
 		}
 	}
 
-	if (input->materialsToAddOrUpdate.empty()) {
+	for (auto &id : v.getValue("remove").asArray()) {
+		input->materialsToRemove.emplace_back(core::MaterialId(id.getInteger()));
+	}
+	if (input->materialsToAddOrUpdate.empty() && input->materialsToRemove.empty()) {
 		return;
 	}
 
@@ -664,6 +686,7 @@ void RemoteRenderClient::handleCompileMaterials(BytesView payload) {
 
 	//log::source().info("RemoteRenderClient", "CompileMaterials: compiling ",
 	//		input->materialsToAddOrUpdate.size(), " material(s) for window ", windowId);
+	_session->retainImageMaterials(*input, usedDynamicImages);
 	window->compileMaterials(sp::move(input), events);
 }
 
@@ -699,6 +722,11 @@ void RemoteRenderClient::handleInputEvents(uint64_t windowId,
 		return;
 	}
 
+	for (auto &event : events) {
+		if (event.trace.origin) {
+			event.trace.forwarded = sp::platform::nanoclock(ClockType::Monotonic);
+		}
+	}
 	Bytes blob;
 	remote::serializeInputEvents(blob, windowId, events);
 
@@ -720,6 +748,39 @@ void RemoteRenderClient::handleTextInput(uint64_t windowId, const core::TextInpu
 	getConnection()->sendCborMessage(remote::Domain::Window,
 			toInt(remote::WindowCode::TextInputState), msg);
 }
+void RemoteRenderClient::handleTextInputOcclusion(uint64_t windowId, uint64_t serial,
+		const core::TextInputOcclusion &coverage) {
+	if (isClosed() || !windowId || !serial
+			|| (_occlusionPeerKnown && !_session->getPeerInfo().supportsTextInputOcclusion())) {
+		return;
+	}
+	_textOcclusion.insert_or_assign(windowId, pair(serial, coverage));
+	flushTextInputOcclusion();
+}
+
+void RemoteRenderClient::flushTextInputOcclusion(bool peerKnown) {
+	if (isClosed()) {
+		_textOcclusion.clear();
+		return;
+	}
+	_occlusionPeerKnown |= peerKnown;
+	if (_occlusionPeerKnown && !_session->getPeerInfo().supportsTextInputOcclusion()) {
+		_textOcclusion.clear();
+		return;
+	}
+	if (isClosed() || !_session->getPeerInfo().supportsTextInputOcclusion()
+			|| !(remote::kSupportedWindowCodes
+					& remote::codeBit(remote::WindowCode::TextInputOcclusion))) {
+		return;
+	}
+	for (auto &[window, value] : _textOcclusion) {
+		getConnection()->sendCborMessage(remote::Domain::Window,
+				toInt(remote::WindowCode::TextInputOcclusion),
+				remote::serializeTextInputOcclusion(window, value.first, value.second));
+	}
+	_textOcclusion.clear();
+}
+
 void RemoteRenderClient::handleFramePresented(uint64_t) {
 	// Not forwarded: nothing on the receiving side uses it. A presented-frame signal, when needed,
 	// is available as FrameTimingInfo::lastFrameOrder in the AcquireFrame piggyback.

@@ -1,0 +1,32 @@
+:root {
+  --window: #1a1a1a;
+  --surface: #292929;
+  --control: #363636;
+  --accent: #fcb400;
+  --text: #ffffff;
+  --dim: #b8b8b8;
+}
+* { margin: 0px; padding: 0px; }
+html, body { width: 100%; height: 100%; }
+body { background-color: var(--window); color: var(--text); font-family: FixtureSans; font-size: 16px; line-height: 24px; }
+h1 { font-size: 32px; line-height: 38px; font-weight: 500; }
+h2 { font-size: 22px; line-height: 26px; font-weight: 500; }
+a { color: var(--text); text-decoration: none; }
+.screen { position: absolute; top: 0px; right: 0px; bottom: 0px; left: 0px; background-color: var(--window); }
+.workspace { position: absolute; top: 32px; right: 96px; bottom: 64px; left: 32px; display: flex; flex-direction: column; gap: 20px; }
+.eyebrow { color: var(--accent); font-size: 13px; }
+.dim { color: var(--dim); font-size: 14px; }
+.card { display: flex; flex-direction: column; gap: 18px; padding: 24px; background-color: var(--surface); border-radius: 10px; }
+.actions { display: flex; align-items: center; gap: 12px; }
+.button { width: 150px; display: flex; align-items: center; justify-content: center; height: 44px; padding: 0px 16px; background-color: var(--control); color: var(--text); font-size: 15px; border-radius: 5px; }
+.button.primary { background-color: var(--accent); color: var(--window); }
+.button:hover { outline: 1px solid var(--accent); }
+.field { width: 300px; height: 44px; padding: 0px 12px; background-color: var(--window); color: var(--text); outline: 1px solid var(--dim); border-radius: 5px; font-family: FixtureSans; font-size: 18px; }
+.field:focus { outline: 2px solid var(--accent); }
+.rail { position: absolute; top: 0px; right: 0px; bottom: 0px; width: 64px; padding: 16px 10px; display: flex; flex-direction: column; gap: 12px; align-items: center; background-color: var(--surface); }
+.brand { width: 44px; text-align: center; color: var(--accent); font-size: 20px; font-weight: 600; }
+.grow { flex: 1 1 0px; }
+.rail-button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; color: var(--accent); font-size: 12px; border-radius: 5px; background-color: var(--control); }
+.overlay { position: absolute; top: 0px; right: 0px; bottom: 0px; left: 0px; }
+.scrim { position: absolute; top: 0px; right: 0px; bottom: 0px; left: 0px; background-color: rgba(0, 0, 0, 0.7); }
+.dialog { position: absolute; top: 110px; right: 16%; left: 16%; display: flex; flex-direction: column; gap: 20px; padding: 28px; background-color: var(--surface); border-radius: 10px; outline: 1px solid var(--dim); }

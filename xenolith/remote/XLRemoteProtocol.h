@@ -247,6 +247,16 @@ enum class WindowCode {
 	// Client -> server request: bounded RGBA sampled images for an owned window; reply is the
 	// compiled Resource codec, with server object ids. No shaders or executable data.
 	CompileResource = 18,
+
+	// Client -> server: bounded, versioned layout hints for an owned window's text request.
+	TextInputHints = 19,
+
+	// Server -> client: logical keyboard coverage for one text request.
+	TextInputOcclusion = 20,
+
+	CompileImage = 21, // Owned-window RGBA8 image, returning a stable image handle.
+	UpdateImage = 22, // Same extent and handle; reply completes the upload.
+	ReleaseImage = 23, // Retire a handle; outstanding rendering retains its resources.
 };
 
 // Every WindowCode has a handler on the side that receives it; see the note on codeBit.
@@ -259,7 +269,10 @@ constexpr uint64_t kSupportedWindowCodes = codeBit(WindowCode::CompileQueue)
 		| codeBit(WindowCode::WindowGeometryChanged) | codeBit(WindowCode::WindowControl)
 		| codeBit(WindowCode::TextInputControl) | codeBit(WindowCode::TextInputState)
 		| codeBit(WindowCode::CreateWindow) | codeBit(WindowCode::FrameDeclined)
-		| codeBit(WindowCode::FrameDataReset) | codeBit(WindowCode::CompileResource);
+		| codeBit(WindowCode::FrameDataReset) | codeBit(WindowCode::CompileResource)
+		| codeBit(WindowCode::TextInputHints) | codeBit(WindowCode::TextInputOcclusion)
+		| codeBit(WindowCode::CompileImage) | codeBit(WindowCode::UpdateImage)
+		| codeBit(WindowCode::ReleaseImage);
 
 
 // Operations carried by WindowCode::TextInputControl.
@@ -319,8 +332,8 @@ enum class DataCode : uint8_t {
 };
 
 constexpr uint64_t kSupportedDataCodes = codeBit(DataCode::Announce) | codeBit(DataCode::Packet)
-		| codeBit(DataCode::Complete) | codeBit(DataCode::Release)
-		| codeBit(DataCode::Unavailable) | codeBit(DataCode::Cancel);
+		| codeBit(DataCode::Complete) | codeBit(DataCode::Release) | codeBit(DataCode::Unavailable)
+		| codeBit(DataCode::Cancel);
 
 
 enum class DataError : uint8_t {

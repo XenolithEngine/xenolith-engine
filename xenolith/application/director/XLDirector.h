@@ -76,6 +76,8 @@ public:
 			const sprt::window::WindowGeometry &) override;
 	virtual void handleInputEvents(uint64_t windowId, Vector<core::InputEventData> &&) override;
 	virtual void handleTextInput(uint64_t windowId, const core::TextInputState &) override;
+	virtual void handleTextInputOcclusion(uint64_t, uint64_t,
+			const core::TextInputOcclusion &) override;
 	// Routed to the DragSystem of the scene content; refused without a scene
 	virtual void handleDropEvent(uint64_t windowId, core::DropEvent &&) override;
 	virtual void handleFramePresented(uint64_t frameOrder) override;
@@ -191,6 +193,8 @@ protected:
 	uint64_t _declinedChanges = maxOf<uint64_t>();
 	uint32_t _frameBuildSerial = 0;
 	uint64_t _frameRequests = 0;
+	Vector<core::InputTraceSample> _inputTraces;
+	uint32_t _inputTraceOverflow = 0;
 	bool _frameRequested = false;
 	bool _frameBuilding = false;
 	bool _checkScheduled = false;

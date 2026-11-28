@@ -109,6 +109,7 @@ bool TextInputLayout::init() {
 		_lastChange = str.str<Interface>();
 	});
 	_plain->setEnterCallback([this] { ++_enterCallbacks; });
+	_plain->setStateObserver([this] { ++_stateCallbacks; });
 
 	_password = addChild(Rc<ui::TextInput>::create(), ZOrder(1));
 	_password->setName("password");
@@ -175,6 +176,7 @@ Value TextInputLayout::encodeState(ui::TextInput *input) const {
 	auto container = input->getContainer();
 	auto caret = container->getCaret();
 
+	ret.setInteger(_stateCallbacks, "stateCallbacks");
 	ret.setString(input->getText(), "text");
 	ret.setString(string::toUtf8<Interface>(input->getDisplayText()), "displayText");
 	ret.setString(input->getPlaceholder(), "placeholder");
@@ -263,9 +265,16 @@ static Value ackValue(bool ok) {
 }
 
 void TextInputLayout::registerCommands() {
-	addCommand("state", "Report the full state of a field: {widget}", [this](Value &&args) {
-		return encodeState(getWidget(args));
+	addCommand("observe", "Enable the state observer: {enabled}", [this](Value &&args) {
+		if (args.getBool("enabled")) {
+			_plain->setStateObserver([this] { ++_stateCallbacks; });
+		} else {
+			_plain->setStateObserver({});
+		}
+		return ackValue(true);
 	});
+	addCommand("state", "Report the full state of a field: {widget}",
+			[this](Value &&args) { return encodeState(getWidget(args)); });
 
 	addCommand("focus", "Acquire text input for a field: {widget}. Read back with `state`",
 			[this](Value &&args) {

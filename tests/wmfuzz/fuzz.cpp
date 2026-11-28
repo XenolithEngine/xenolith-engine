@@ -42,6 +42,13 @@ static void writeSeeds(const char *dir) {
 	};
 
 	Vector<Pair<StringView, Bytes>> seeds;
+	const uint8_t minimumKey[] = {0xd9, 0xd9, 0xf7, 0xa1, 0x3b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0x00};
+	Bytes minimumFrame;
+	encodeFrame(minimumFrame, BytesView(), MessageType::Server, Domain::Window,
+			toInt(WindowCode::TextInputOcclusion), 7, BytesView(minimumKey, sizeof(minimumKey)));
+	seeds.emplace_back("minimum-integer-key", sp::move(minimumFrame));
+
 	Value upload;
 	upload.setInteger(1, "window");
 	upload.setString("seed", "name");
@@ -53,7 +60,29 @@ static void writeSeeds(const char *dir) {
 	Value images(Value::Type::ARRAY);
 	images.addValue(sp::move(image));
 	upload.setValue(sp::move(images), "images");
-	seeds.emplace_back("upload", framed(Domain::Window, toInt(WindowCode::CompileResource), upload));
+	seeds.emplace_back("upload",
+			framed(Domain::Window, toInt(WindowCode::CompileResource), upload));
+
+	Value dynamic;
+	dynamic.setInteger(1, "window");
+	dynamic.setInteger(2, "image");
+	dynamic.setInteger(1, "width");
+	dynamic.setInteger(1, "height");
+	dynamic.setBytes(Bytes{255, 0, 0, 255}, "pixels");
+	seeds.emplace_back("dynamic-create", framed(Domain::Window, toInt(WindowCode::CompileImage), dynamic));
+	seeds.emplace_back("dynamic-update", framed(Domain::Window, toInt(WindowCode::UpdateImage), dynamic));
+
+	seeds.emplace_back("text-occlusion",
+			framed(Domain::Window, toInt(WindowCode::TextInputOcclusion),
+					serializeTextInputOcclusion(1, 7,
+							{Rect(0, 300, 1'024, 300), Padding(0, 0, 300, 0)})));
+
+	seeds.emplace_back("text-hints",
+			framed(Domain::Window, toInt(WindowCode::TextInputHints),
+					serializeTextInputHints(1, 7,
+							core::TextInputHints{core::TextInputLayout::Hex,
+								core::TextInputHintFlags::HexPrefix,
+								core::TextInputReturn::Done})));
 
 	Vector<core::InputEventData> events;
 	core::InputEventData ev;
@@ -66,12 +95,34 @@ static void writeSeeds(const char *dir) {
 	encodeFrame(framedInput, BytesView(), MessageType::Client, Domain::Window,
 			toInt(WindowCode::FrameInput), 9, BytesView(input.data(), input.size()));
 	seeds.emplace_back("input", sp::move(framedInput));
+	core::InputTraceBatch trace;
+	core::InputTraceSample sample;
+	sample.source = {1, 2, 3, 4, 5};
+	sample.id = 77;
+	sample.event = 1;
+	sample.dispatched = 6;
+	sample.handled = 7;
+	sample.acquired = 8;
+	sample.visitBegin = 9;
+	sample.commandsReady = 10;
+	trace.sent = 11;
+	trace.samples.emplace_back(sample);
+	Value tracedFrame;
+	tracedFrame.addInteger(1);
+	tracedFrame.addValue(Value(Value::Type::ARRAY));
+	tracedFrame.addBytes(Bytes{0});
+	tracedFrame.addValue(Value());
+	tracedFrame.addValue(serializeInputTrace(trace));
+	seeds.emplace_back("input-timing",
+			framed(Domain::Window, toInt(WindowCode::FrameInput), tracedFrame));
+
 
 	Value layers;
 	layers.setInteger(1, "w");
 	seeds.emplace_back("layers", framed(Domain::Window, toInt(WindowCode::UpdateLayers), layers));
-	seeds.emplace_back("peerinfo", framed(Domain::Global, toInt(GlobalCode::ServerInfo),
-			serializePeerInfo(PeerInfo::makeLocal())));
+	seeds.emplace_back("peerinfo",
+			framed(Domain::Global, toInt(GlobalCode::ServerInfo),
+					serializePeerInfo(PeerInfo::makeLocal())));
 
 	for (auto &it : seeds) {
 		String path = toString(dir, "/", it.first, ".seed");
@@ -96,9 +147,7 @@ extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv) {
 	return 0;
 }
 
-// What the server does with one decoded message: parse the payload the way its handler would.
-// Every read goes through a const reference: the non-const getters assert on a missing key, and
-// hostile input must not take the server down that way.
+// Decode each payload through its receiving handler's codec. Const getters tolerate missing keys.
 static void decodeMessage(const MessageHeader &h, BytesView payload) {
 	switch (Domain(h.domain)) {
 	case Domain::Global:
@@ -108,6 +157,13 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 		break;
 	case Domain::Window:
 		switch (WindowCode(h.code)) {
+		case WindowCode::CompileImage:
+		case WindowCode::UpdateImage: {
+			const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
+			ImageUpload upload;
+			decodeImageUpload(v, upload, WindowCode(h.code) == WindowCode::CompileImage);
+			break;
+		}
 		case WindowCode::CompileResource: {
 			const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
 			if (v.isNull()) {
@@ -132,6 +188,27 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 			deserializeFullscreenInfo(
 					remote::readMessagePayload<mem_std::Interface>(payload).getValue("fs"));
 			break;
+		case WindowCode::TextInputOcclusion: {
+			if (payload.size() <= kTextInputOcclusionMaxBytes) {
+				uint64_t window = 0, serial = 0;
+				core::TextInputOcclusion coverage;
+				if (deserializeTextInputOcclusion(
+							remote::readMessagePayload<mem_std::Interface>(payload), window, serial,
+							coverage)) {
+					validateTextInputOcclusion(coverage, Size2(1'024, 600));
+				}
+			}
+			break;
+		}
+		case WindowCode::TextInputHints: {
+			if (payload.size() <= kTextInputHintsMaxBytes) {
+				const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
+				uint64_t window = 0, serial = 0;
+				core::TextInputHints hints;
+				deserializeTextInputHints(v, window, serial, hints);
+			}
+			break;
+		}
 		case WindowCode::TextInputControl: {
 			const auto v = remote::readMessagePayload<mem_std::Interface>(payload);
 			deserializeTextInputRequest(v.getValue("req"));
@@ -139,6 +216,8 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 			break;
 		}
 		case WindowCode::FrameInput: {
+			deserializeInputTrace(
+					remote::readMessagePayload<mem_std::Interface>(payload).getValue(4));
 			uint64_t windowId = 0;
 			Vector<core::InputEventData> events;
 			deserializeInputEvents(payload, windowId, events);
@@ -150,8 +229,7 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 			deserializeWindowLayers(payload, windowId, layers);
 			break;
 		}
-		default:
-			break;
+		default: break;
 		}
 		break;
 	case Domain::Data:
@@ -159,8 +237,7 @@ static void decodeMessage(const MessageHeader &h, BytesView payload) {
 		// The announce and the font requests are CBOR payloads too; the reader is the parser here.
 		remote::readMessagePayload<mem_std::Interface>(payload);
 		break;
-	default:
-		break;
+	default: break;
 	}
 }
 
@@ -173,15 +250,19 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 		return true;
 	});
 
-	// The same bytes as each payload shape the server decodes raw.
+	// Exercise the same bytes as unframed payloads.
 	MessageHeader raw{};
 	raw.msgtype = toInt(MessageType::Client);
 	raw.domain = toInt(Domain::Window);
 	raw.code = toInt(WindowCode::FrameInput);
+	decodeMessage(raw, BytesView(data, size));
+	raw.code = toInt(WindowCode::TextInputOcclusion);
+	decodeMessage(raw, BytesView(data, size));
+	raw.code = toInt(WindowCode::TextInputHints);
 	decodeMessage(raw, BytesView(data, size));
 	raw.code = toInt(WindowCode::UpdateLayers);
 	decodeMessage(raw, BytesView(data, size));
 	return 0;
 }
 
-} // namespace STAPPLER_VERSIONIZED_NAMESPACE::xenolith::remote
+} // namespace stappler::xenolith::remote

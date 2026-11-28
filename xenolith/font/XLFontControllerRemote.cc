@@ -25,6 +25,7 @@
 #include "XLFontRemoteWire.h"
 
 #include "XLAppThread.h"
+#include "XLRemoteBlockTransfer.h"
 #include "XLClientAppThread.h" // getSharedObjects() for the mirror image
 #include "XLRemoteObject.h" // remote::ObjectFactory::makeImage / registerImageData
 #include "XLTexture.h"
@@ -80,39 +81,7 @@ void FontControllerRemote::invalidate(AppThread *) {
 }
 
 void FontControllerRemote::loadSources() {
-	// Load the default resource fonts into our own headless library so getLayout() can answer
-	// metrics queries locally. The client always has the resource fonts embedded, so this needs no
-	// transfer.
-	auto builder = FontComponent::makeDefaultControllerBuilder(_name);
-
-	for (auto &it : builder.getDataQueries()) {
-		auto sourcePtr = &it.second;
-		sourcePtr->data = _ownLibrary->openFontData(it.first, sourcePtr->params,
-				sourcePtr->preconfiguredParams, [&]() -> FontLibrary::FontData {
-			if (sourcePtr->fontCallback) {
-				return FontLibrary::FontData(sp::move(sourcePtr->fontCallback));
-			} else if (!sourcePtr->fontExternalData.empty()) {
-				return FontLibrary::FontData(sourcePtr->fontExternalData, true);
-			} else if (!sourcePtr->fontMemoryData.empty()) {
-				return FontLibrary::FontData(sp::move(sourcePtr->fontMemoryData));
-			} else if (!sourcePtr->fontFilePath.empty()) {
-				auto d = filesystem::readIntoMemory<Interface>(FileInfo{sourcePtr->fontFilePath});
-				if (!d.empty()) {
-					return FontLibrary::FontData(sp::move(d));
-				}
-			}
-			return FontLibrary::FontData(BytesView(), false);
-		});
-	}
-
-	for (auto &it : builder.getFamilyQueries()) {
-		Vector<Rc<FontFaceData>> d;
-		d.reserve(it.second.sources.size());
-		for (auto &s : it.second.sources) { d.emplace_back(s->data); }
-		addFont(it.second.family, sp::move(d), it.second.addInFront);
-	}
-
-	setAliases(Map<String, String>(builder.getAliases()));
+	applyBuilder(_owner, FontComponent::makeDefaultControllerBuilder(_name));
 }
 
 bool FontControllerRemote::sendSourcesAnnounce() {
@@ -150,10 +119,13 @@ bool FontControllerRemote::sendSourcesAnnounce() {
 	announce.setValue(sp::move(families), "families");
 	announce.setValue(sp::move(aliases), "aliases");
 
+	const auto attempt = ++_sourceAttempt;
 	bool sent = _owner->remoteSendCborWithReply(remote::Domain::Font,
 			toInt(remote::FontCode::SourcesAnnounce), announce,
-			[this](const remote::MessageHeader &h, BytesView payload) {
+			[this, self = Rc<FontControllerRemote>(this), revision = _sourceRevision, attempt](const remote::MessageHeader &h, BytesView payload) {
+		if (revision != _sourceRevision || attempt != _sourceAttempt) { return; }
 		if (remote::isError(h)) {
+			_announced = false;
 			log::source().warn("FontControllerRemote", "SourcesAnnounce rejected by server");
 			return;
 		}
@@ -166,21 +138,17 @@ bool FontControllerRemote::sendSourcesAnnounce() {
 }
 
 void FontControllerRemote::handleSourcesReady(BytesView payload) {
-	auto v = remote::readMessagePayload<Interface>(payload);
+	const auto v = remote::readMessagePayload<Interface>(payload);
+	const auto &missing = v.getValue("missing");
+	if (!v.isDictionary() || !v.getValue("atlas").isInteger()
+			|| (!missing.isNull() && !missing.isArray()) || missing.size() > 1024) {
+		_announced = false;
+		return;
+	}
 	_atlasImageServerId = uint64_t(v.getInteger("atlas"));
 	if (!_atlasImageServerId) {
 		_announced = false;
 		return;
-	}
-
-	// Hashes the server lacks must be shipped (small -> FontInline, large -> Domain::Data Font)
-	// before we flip loaded. For the resource-font scenario the server already holds them, so this
-	// is empty.
-	auto &missing = v.getValue("missing");
-	if (missing.isArray() && !missing.empty()) {
-		// TODO(e2e): ship the missing font bytes before flipping loaded.
-		log::source().info("FontControllerRemote", "server is missing ", missing.size(),
-				" font(s); inline / block transfer not wired yet");
 	}
 
 	// Build the mirror Texture: a static ImageData whose ImageObject carries the server's atlas
@@ -203,9 +171,34 @@ void FontControllerRemote::handleSourcesReady(BytesView payload) {
 		}
 	}
 
-	log::source().info("FontControllerRemote", "SourcesReady: server atlas image id ",
-			_atlasImageServerId, "; controller loaded");
-	setLoaded(true);
+	_pendingSources = v.getValue("missing").size();
+	if (!_pendingSources) {
+		setLoaded(true);
+		return;
+	}
+	auto transfer = static_cast<ClientAppThread *>(_owner)->getBlockTransfer();
+	for (auto &missing : v.getValue("missing").asArray()) {
+		const auto hash = uint64_t(missing.getInteger());
+		Rc<FontFaceData> source;
+		for (auto &family : _families) {
+			for (auto &data : family.second.data) {
+				if (data->getContentHash() == hash) { source = data; break; }
+			}
+			if (source) { break; }
+		}
+		if (!transfer || !source) { _announced = false; return; }
+		Value meta;
+		meta.setInteger(int64_t(hash), "contentHash");
+		auto id = transfer->startTransfer(remote::DataType::Font, source->getView(),
+				sp::move(meta), Value(),
+				[this, self = Rc<FontControllerRemote>(this), revision = _sourceRevision, attempt = _sourceAttempt, transfer](uint64_t id, bool success) {
+			transfer->releaseObject(id);
+			if (revision != _sourceRevision || attempt != _sourceAttempt) { return; }
+			if (!success) { _announced = false; ++_sourceAttempt; return; }
+			if (--_pendingSources == 0) { setLoaded(true); }
+		});
+		if (!id) { _announced = false; return; }
+	}
 }
 
 bool FontControllerRemote::dispatchFontMessage(uint8_t code, uint32_t serial, BytesView payload) {
@@ -309,9 +302,32 @@ Rc<core::DependencyEvent> FontControllerRemote::makeDependency() {
 			"FontControllerRemote");
 }
 
-void FontControllerRemote::applyBuilder(AppThread *, Builder &&) {
-	log::source().warn("FontControllerRemote",
-			"extend() is not supported on the remote controller yet");
+void FontControllerRemote::applyBuilder(AppThread *, Builder &&builder) {
+	for (auto &entry : builder.getDataQueries()) {
+		auto &source = entry.second;
+		source.data = _ownLibrary->openFontData(entry.first, source.params,
+				source.preconfiguredParams, [&]() -> FontLibrary::FontData {
+			if (source.fontCallback) { return FontLibrary::FontData(sp::move(source.fontCallback)); }
+			if (!source.fontExternalData.empty()) { return FontLibrary::FontData(source.fontExternalData, true); }
+			if (!source.fontMemoryData.empty()) { return FontLibrary::FontData(sp::move(source.fontMemoryData)); }
+			if (!source.fontFilePath.empty()) { return FontLibrary::FontData(filesystem::readIntoMemory<Interface>(FileInfo{source.fontFilePath})); }
+			return FontLibrary::FontData(BytesView(), false);
+		});
+		if (!source.data) { return; }
+	}
+	for (auto &entry : builder.getFamilyQueries()) {
+		Vector<Rc<FontFaceData>> data;
+		for (auto source : entry.second.sources) { data.emplace_back(source->data); }
+		addFont(entry.second.family, sp::move(data), entry.second.addInFront);
+	}
+	setAliases(Map<String, String>(builder.getAliases()));
+	++_sourceRevision;
+	_announced = false;
+	setLoaded(false);
+	if (_image) {
+		sendFontUpdatedEvent();
+		if (_owner) { _owner->wakeup(); }
+	}
 }
 
 } // namespace stappler::xenolith::font

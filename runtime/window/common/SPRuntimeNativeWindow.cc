@@ -25,6 +25,7 @@
 #include <sprt/runtime/window/display_config.h>
 #include <sprt/runtime/window/controller.h>
 #include <sprt/runtime/log.h>
+#include <sprt/cxx/atomic>
 
 namespace sprt::window {
 
@@ -41,6 +42,8 @@ NativeWindow::~NativeWindow() {
 
 bool NativeWindow::init(NotNull<ContextController> c, Rc<WindowInfo> &&info,
 		WindowCapabilities caps) {
+	static sprt::atomic<uint64_t> s_windowIdentity = 0;
+	_textInputWindow = ++s_windowIdentity;
 	_controller = c;
 	_info = move(info);
 	_info->capabilities = caps;
@@ -49,6 +52,7 @@ bool NativeWindow::init(NotNull<ContextController> c, Rc<WindowInfo> &&info,
 		.propagate =
 				[this](const TextInputState &state) {
 		_controller->notifyWindowTextInput(this, state);
+		notifyTextInputObserver();
 	},
 		.cancel = [this]() { cancelTextInput(); },
 	});
@@ -173,12 +177,101 @@ void NativeWindow::updateLayerState() {
 	}
 }
 
-void NativeWindow::acquireTextInput(const TextInputRequest &req) { _textInput->run(req); }
+void NativeWindow::acquireTextInput(const TextInputRequest &req) {
+	if (!_textInputRetired) {
+		++_textInputGeneration;
+		_textInputHints = {};
+		_textInput->run(req);
+	}
+}
 
-void NativeWindow::releaseTextInput() { _textInput->cancel(); }
+void NativeWindow::releaseTextInput() {
+	_textInputHints = {};
+	++_textInputGeneration;
+	_textInput->cancel();
+}
+
+bool NativeWindow::setTextInputHints(uint64_t serial, const TextInputHints &hints) {
+	auto session = getTextInputSession();
+	if (!session.enabled || session.serial != serial) {
+		return false;
+	}
+	if (_textInputHints != hints) {
+		_textInputHints = hints;
+		notifyTextInputObserver();
+	}
+	return true;
+}
+
+TextInputSession NativeWindow::getTextInputSession() const {
+	const auto &state = _textInput->getState();
+	return TextInputSession{_textInputWindow, _textInputGeneration, state.serial,
+			state.enabled && !_textInputRetired, hasFlag(_info->state, WindowState::Focused)};
+}
+
+void NativeWindow::setTextInputObserver(TextInputObserver &&observer) {
+	_textInputObserver = move(observer);
+	notifyTextInputObserver();
+}
+
+void NativeWindow::notifyTextInputObserver() {
+	if (_textInputObserver) {
+		_textInputObserver(getTextInputSession(), _textInput->getState());
+	}
+}
+
+bool NativeWindow::performTextInput(const TextInputSession &session, const TextInputCommand &cmd) {
+	auto current = getTextInputSession();
+	if (!current.enabled || !current.focused || current != session) {
+		return false;
+	}
+	performTextInput(cmd);
+	return true;
+}
+
+bool NativeWindow::performTextInputKey(const TextInputSession &session, InputKeyCode key,
+		bool select) {
+	auto current = getTextInputSession();
+	if (!current.enabled || !current.focused || current != session) {
+		return false;
+	}
+	switch (key) {
+	case InputKeyCode::LEFT:
+	case InputKeyCode::RIGHT:
+	case InputKeyCode::UP:
+	case InputKeyCode::DOWN:
+	case InputKeyCode::HOME:
+	case InputKeyCode::END:
+	case InputKeyCode::TAB:
+	case InputKeyCode::ENTER: break;
+	default: return false;
+	}
+	InputEventData press;
+	press.id = 0x8000'0000U | uint32_t(key);
+	press.event = InputEventName::KeyPressed;
+	press.input.modifiers = select ? InputModifier::Shift : InputModifier::None;
+	press.key.keycode = key;
+	press.key.compose = InputKeyComposeState::Nothing;
+	press.key.keysym = 0;
+	// A Done action reaches the widget's accept binding without inserting a multiline character.
+	press.key.keychar =
+			key == InputKeyCode::ENTER && _textInputHints.returnAction != TextInputReturn::Done
+			? U'\n'
+			: 0;
+	auto release = press;
+	release.event = InputEventName::KeyReleased;
+	handleInputEvents(Vector<InputEventData>{press, release});
+	return true;
+}
+
+void NativeWindow::retireTextInput() {
+	_textInputRetired = true;
+	releaseTextInput();
+	_textInputObserver = nullptr;
+}
 
 void NativeWindow::performTextInput(const TextInputCommand &cmd) {
-	if (!_textInput) {
+	if (!_textInput || _textInputRetired) {
 		return;
 	}
 
@@ -606,6 +699,10 @@ void NativeWindow::updateState(uint32_t id, WindowState state) {
 	auto changes = state ^ _info->state;
 
 	_info->state = state;
+	if (hasFlag(changes, WindowState::Focused)) {
+		++_textInputGeneration;
+		notifyTextInputObserver();
+	}
 
 	// A menu must not outlive focus; the controller defers the decision because focus may simply
 	// be moving onto the popup itself.

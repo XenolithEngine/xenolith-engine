@@ -50,6 +50,7 @@ bool MenuItem::init(NotNull<MenuSystem> system, NotNull<MenuSourceButton> item) 
 	removeStyleClass("xl-ui-button");
 	addStyleClass("xl-ui-menu-item");
 	registerStyleAppliers("menu-item");
+	setPathColor(Color4B(0, 0, 0, 0), true);
 
 	if (_label) {
 		_label->removeStyleClass("xl-ui-button-label");
@@ -88,6 +89,14 @@ void MenuItem::updateFromSource() {
 	setName(_item->getName());
 
 	setString(_item->getTitle());
+	if (_sourceTitleStyled || !_item->getTitleStyle().params.empty()) {
+		getLabel()->clearStyles();
+		_sourceTitleStyled = !_item->getTitleStyle().params.empty();
+		if (_sourceTitleStyled) {
+			auto style = _item->getTitleStyle();
+			getLabel()->setTextRangeStyle(0, getLabel()->getString().size(), sp::move(style));
+		}
+	}
 	setEnabled(_item->isEnabled());
 
 	applyControlChecked(this, _item->isChecked());

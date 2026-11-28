@@ -77,8 +77,9 @@ public:
 
 	bool init(NotNull<TauContextController>, Rc<WindowInfo> &&);
 
-	virtual void mapWindow() override { }
-	virtual void unmapWindow() override { }
+	virtual void mapWindow() override;
+	virtual void unmapWindow() override;
+	virtual bool isMapped() const override { return _mapped; }
 	virtual bool close() override;
 
 	virtual Extent2 getExtent() const override { return _extent; }
@@ -99,9 +100,10 @@ public:
 
 protected:
 	virtual bool updateTextInput(const TextInputRequest &, TextInputFlags = TextInputFlags::RunIfDisabled) override {
-		return false;
+		_textInput->handleInputEnabled(true);
+		return true;
 	}
-	virtual void cancelTextInput() override { }
+	virtual void cancelTextInput() override { _textInput->handleInputEnabled(false); }
 
 	bool connect(bool wait);
 	void teardown();
@@ -141,7 +143,7 @@ public:
 protected:
 	void usbEvent(const __sprt_tau_input_event &, uint64_t nowUs);
 	void usbPointer(const __sprt_tau_input_event &, bool absolute);
-	void usbKey(uint32_t usage, bool down, uint64_t nowUs);
+	void usbKey(uint32_t usage, bool down, uint64_t nowUs, bool cancelled);
 	void usbRepeat(uint64_t nowUs);
 	void usbCancel();
 	InputEventData usbPoint(InputEventName, uint32_t id, InputMouseButton, float x, float y) const;
@@ -156,6 +158,7 @@ protected:
 	Rect _last = {0, 0, 0, 0}; // the damage of the last frame shown, without the one before it
 	uint32_t _stride = 0;
 	Extent2 _extent;
+	bool _mapped = false;
 	bool _closed = false;
 	bool _lost = false;
 	uint64_t _lostTriedUs = 0;
@@ -197,8 +200,12 @@ protected:
 
 	// Report times in ns, bit 0 set for a key: posted and not yet past a present, and armed.
 	bool _latency = false;
+	bool _inputTrace = false;
+	uint64_t _inputTraceUntil = 0, _inputTraceDuration = 30'000'000'000ull;
 	sprt::atomic<uint64_t> _latencyPosted = 0;
-	sprt::atomic<uint64_t> _latencyPostedAt = 0; // when the press reached the application
+	sprt::atomic<uint64_t> _latencyPostedAt = 0; // when the USB press was read
+	sprt::atomic<uint64_t> _latencyReleased = 0;
+	sprt::atomic<uint64_t> _latencyReleasedAt = 0;
 	sprt::atomic<bool> _planeLatency = false; // a compositor reports the frames that show presses
 	uint64_t _latencyArmed = 0;
 };

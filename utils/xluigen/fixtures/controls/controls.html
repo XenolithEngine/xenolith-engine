@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Generated controls</title>
+<link rel="stylesheet" href="product.css"><link rel="stylesheet" href="review.css" data-xl-review>
+</head><body><main id="screen" data-xl-root>
+<div id="percent"><div id="half"></div><div id="rest"></div></div>
+<p id="rich">One <strong id="bold">bold <em id="em">em</em></strong> done<br><span id="plain">line</span></p>
+<a id="go" class="button" href="controls.html">Native <strong id="button-bold">button</strong></a>
+<input id="field" required data-xl-bind="draft" type="text" value="-" maxlength="12" data-xl-layout="decimal" data-xl-input-flags="signed" data-xl-return="next">
+<input id="secret" type="password" placeholder="Password" maxlength="20">
+<textarea id="multiline" maxlength="20" data-xl-return="enter">Line 1
+Line 2</textarea>
+<input id="zero" type="text" maxlength="0" value="">
+<input id="check" type="checkbox" checked>
+<select id="choice"><option id="option-first" value="first">First</option><option id="option-second" value="second" selected>Second</option></select>
+<input id="number" type="text" data-xl-widget="number-field" value="5" min="-10" max="10" step="0.5" data-xl-layout="decimal">
+<img id="image" src="icon.svg" alt="Vector icon">
+<img id="raster" src="raster.png" alt="Raster icon">
+<div id="scroller" data-xl-widget="scroll"><p id="scroll-text">Scrollable content</p></div>
+<div id="first" class="paint"></div><div id="second" class="paint"></div>
+<div id="custom" data-xl-widget="extension"></div>
+<button id="action" type="button" class="button" data-xl-action="apply">Apply</button>
+<div id="grid"><div id="grid-fixed"></div><div id="grid-bounded"></div></div>
+<div id="opacity-group"><p id="opacity-text">Alpha</p></div>
+</main><aside data-xl-annotation>REVIEW_ONLY_SENTINEL</aside></body></html>

@@ -1,0 +1,38 @@
+{
+  "format": "xenolith.ui",
+  "version": 1,
+  "unit": "minimal",
+  "namespace": "examples",
+  "entry": "home",
+  "home": "home",
+  "pages": [
+    {
+      "id": "home",
+      "source": "home.html",
+      "kind": "page"
+    },
+    {
+      "id": "form",
+      "source": "form.html",
+      "kind": "page"
+    },
+    {
+      "id": "confirm",
+      "source": "confirm.html",
+      "kind": "overlay",
+      "mount": "workspace",
+      "capture": "modal"
+    }
+  ],
+  "actions": [
+    "form.apply"
+  ],
+  "widgets": {},
+  "resources": {},
+  "fonts": [
+    {
+      "family": "FixtureSans",
+      "source": "RobotoFlex.ttf"
+    }
+  ]
+}

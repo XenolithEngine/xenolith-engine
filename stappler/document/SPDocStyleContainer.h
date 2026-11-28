@@ -262,6 +262,8 @@ public:
 	// complex-selector path instead of the simple-key store: it contains a combinator OR an
 	// interactive pseudo-class (`:hover`, ...), neither of which the simple keys can express
 	static bool selectorNeedsStructured(StringView);
+	// Uses the current pool and reports unsupported syntax without adding a rule.
+	static bool parseSelector(StringView, ComplexSelector &);
 
 	// split a selector list on top-level commas only, stepping over `(...)`, `[...]` and
 	// quoted spans (a naked split would cut `:not(.a, .b)` and `[attr="a,b"]` in half)
@@ -395,16 +397,15 @@ protected:
 	bool _hasStructuralSelectors = false;
 	// set while parsing when any rule declares or references a custom property
 	bool _hasCustomProperties = false;
-	Map<String, SimpleRule> _styles;
+	Map<String, Vector<SimpleRule>> _styles;
 	Map<String, Vector<FontFace>> _fonts;
 
 	// monotonic source-order counter assigned to every rule (simple + complex) as parsed;
 	// used as the CSS cascade tie-break when specificity is equal (later = higher priority)
 	uint32_t _ruleOrderCounter = 0;
 
-	// combinator selectors, keyed by full normalized text for dedupe/merge; the ordered
-	// map keeps element addresses stable so `_complexStyles` can point into it
-	Map<String, ComplexSelector> _complexSelectors;
+	// Rules keyed by source order; map entries keep stable addresses for target buckets.
+	Map<uint64_t, ComplexSelector> _complexSelectors;
 	// target-compound index: most-specific token of the rightmost compound
 	// ('#id' > '.firstClass' > 'tag' > '*') -> candidate selectors bucketed under it
 	Map<String, Vector<ComplexSelector *>> _complexStyles;

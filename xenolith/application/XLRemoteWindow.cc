@@ -31,7 +31,12 @@
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
-RemoteWindow::~RemoteWindow() { }
+RemoteWindow::~RemoteWindow() {
+	for (auto &it : _images) {
+		it.second->image->finalize();
+		if (_thread && _thread->getSharedObjects()) { _thread->getSharedObjects()->forgetImage(it.second->id); }
+	}
+}
 
 bool RemoteWindow::init(NotNull<ClientAppThread> thread, const Value &val) {
 	_id = val.getInteger(0);
@@ -81,7 +86,9 @@ bool RemoteWindow::init(NotNull<ClientAppThread> thread, const Value &val) {
 }
 
 void RemoteWindow::compileRenderQueue(const Rc<core::Queue> &q, Function<void(bool)> &&cb) {
-	if (!cb) { cb = [](bool) { }; }
+	if (!cb) {
+		cb = [](bool) { };
+	}
 	auto n = q->getName();
 	uint64_t id = 0;
 	for (auto &it : _queues) {
@@ -176,7 +183,7 @@ void RemoteWindow::acquireFrame(uint64_t frameId, const core::FrameConstraints &
 
 	auto proxy = Rc<core::RemoteFrameRequestProxy>::create(c, frameId,
 			[thread, frameId](SpanView<const core::AttachmentData *> atts, BytesView bytes,
-					Value &&frameData) {
+					Value &&frameData, const Rc<core::InputTraceBatch> &trace) {
 		if (auto conn = thread->getConnection()) {
 			// Flush pending glyph requests before this frame's FrameInput, so the server registers
 			// the gating dependency before reconciling the frame against it. That is what holds a
@@ -192,8 +199,11 @@ void RemoteWindow::acquireFrame(uint64_t frameId, const core::FrameConstraints &
 			auto &keys = msg.emplace();
 			for (auto a : atts) { keys.addString(a->key); }
 			msg.addBytes(bytes);
-			if (!frameData.empty()) {
+			if (!frameData.empty() || trace) {
 				msg.addValue(sp::move(frameData));
+			}
+			if (trace) {
+				msg.addValue(remote::serializeInputTrace(*trace));
 			}
 			conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::FrameInput),
 					msg);
@@ -276,12 +286,13 @@ void RemoteWindow::compileMaterials(Rc<core::MaterialInputData> &&req,
 	}
 	msg.setValue(sp::move(mats), "mats");
 
-	// dynamicMaterialsToUpdate / materialsToRemove are not forwarded (atlas growth is tracked
-	// server-side via the dynamic material).
+	Value removed(Value::Type::ARRAY);
+	for (auto id : req->materialsToRemove) { removed.addInteger(int64_t(id)); }
+	msg.setValue(sp::move(removed), "remove");
 	conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::CompileMaterials), msg);
 }
 
-void RemoteWindow::compileImage(const Rc<core::DynamicImage> &, Function<void(bool)> &&) { }
+
 
 void RemoteWindow::attachRenderQueue(const Rc<core::Queue> &) {
 	// The shared queue is now the Director's active render graph. Send AttachQueue: only then does
@@ -383,13 +394,39 @@ The application only requests a state; the IME owns it. The local TextInputManag
 by the echo in handleTextInput, never optimistically. */
 
 void RemoteWindow::acquireTextInput(core::TextInputRequest &&req) {
+	_textSerial = req.serial;
+	_textHintsSerial = 0;
+	_textHints = {};
 	Value args;
 	args.setInteger(int64_t(toInt(remote::TextInputOp::Acquire)), "op");
 	args.setValue(remote::serializeTextInputRequest(req), "req");
 	sendTextInputControl(sp::move(args));
 }
 
+void RemoteWindow::setTextInputHints(uint64_t serial, const core::TextInputHints &hints) {
+	_textHintsSerial = serial;
+	_textHints = hints;
+	flushTextInputHints();
+}
+
+void RemoteWindow::flushTextInputHints() {
+	auto info = _thread ? _thread->getServerInfo() : nullptr;
+	auto conn = _thread ? _thread->getConnection() : nullptr;
+	if (_textHintsSerial && conn && info && info->supportsTextInputHints()
+			&& (remote::kSupportedWindowCodes
+					& remote::codeBit(remote::WindowCode::TextInputHints))) {
+		conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::TextInputHints),
+				remote::serializeTextInputHints(_id, _textHintsSerial, _textHints));
+	}
+}
+
 void RemoteWindow::releaseTextInput() {
+	if (_client && _textSerial) {
+		_client->handleTextInputOcclusion(0, _textSerial, {});
+	}
+	_textSerial = 0;
+	_textHintsSerial = 0;
+	_textHints = {};
 	Value args;
 	args.setInteger(int64_t(toInt(remote::TextInputOp::Release)), "op");
 	sendTextInputControl(sp::move(args));
@@ -412,6 +449,16 @@ void RemoteWindow::sendTextInputControl(Value &&args) {
 			args);
 }
 
+void RemoteWindow::handleTextInputOcclusion(uint64_t serial,
+		const core::TextInputOcclusion &coverage) {
+	auto &c = getConstraints();
+	if (_client && serial == _textSerial && serial
+			&& remote::validateTextInputOcclusion(coverage,
+					Size2(c.extent.width / c.density, c.extent.height / c.density))) {
+		_client->handleTextInputOcclusion(0, serial, coverage);
+	}
+}
+
 void RemoteWindow::handleTextInput(const core::TextInputState &state) {
 	// The server asks for a frame after every echo it sends (AppWindow::handleTextInput).
 	_frameRequested = true;
@@ -423,6 +470,7 @@ void RemoteWindow::handleTextInput(const core::TextInputState &state) {
 }
 
 void RemoteWindow::close(bool graceful) {
+	while (!_images.empty()) { releaseImage(_images.begin()->second->image); }
 	Value args;
 	args.setBool(graceful, "graceful");
 	sendWindowControl(remote::WindowControlOp::Close, sp::move(args), nullptr);
@@ -582,12 +630,12 @@ void RemoteWindow::updateLayers(sprt::window::Vector<sprt::window::WindowLayer> 
 	/* Dedup: the dispatcher recomputes layers on every input commit. Compare serialized bytes, not
 	structs: WindowLayer has uninitialized padding. */
 	if (_lastLayersBlob.size() == blob.size()
-			&& (blob.empty() || sprt::memcmp(_lastLayersBlob.data(), blob.data(), blob.size()) == 0)) {
+			&& (blob.empty()
+					|| sprt::memcmp(_lastLayersBlob.data(), blob.data(), blob.size()) == 0)) {
 		return;
 	}
 	_lastLayersBlob = blob;
 
-	slog().info("RemoteWindow", "updateLayers: forwarding ", layers.size(), " layer(s)");
 	conn->sendMessage(remote::Domain::Window, toInt(remote::WindowCode::UpdateLayers),
 			BytesView(blob.data(), blob.size()));
 }

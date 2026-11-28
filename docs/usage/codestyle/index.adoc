@@ -109,6 +109,7 @@ Long-form tutorials for one subsystem, referenced from the articles above.
 | [unicode-and-idn.adoc](../unicode-and-idn.adoc) | `sprt::unicode` and `sprt::idn` in depth — the three comparisons, collation strength and sort keys, locale coverage, UTS-46 options and errors |
 | [ui/content-measurement.adoc](../ui/content-measurement.adoc) | making a node or system answer `fit-content` measurement |
 | [ui/css-subset.adoc](../ui/css-subset.adoc) | writing CSS for the engine's CSS subset |
+| [ui/html-codegen.adoc](../ui/html-codegen.adoc) | the profile-1 HTML/CSS generation contract, annotations, typed widgets, navigation and browser preview |
 
 ## Planned
 

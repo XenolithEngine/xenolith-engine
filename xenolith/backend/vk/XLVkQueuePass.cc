@@ -522,6 +522,14 @@ auto QueuePassHandle::updateMaterials(FrameHandle &frame, NotNull<core::Material
 				BufferInfo(core::BufferUsage::TransferSrc, bufferData.size()));
 		auto targetBuffer = owner->allocateMaterialPersistentBuffer(it.get());
 
+		if (!stagingBuffer || !targetBuffer) {
+			// No device memory: the whole set is refused, and the pass that asked fails with it.
+			log::source().error("QueuePassHandle", "No device memory for the buffer of material ",
+					it->getId());
+			_materialsRefused = true;
+			return Vector<MaterialTransferData>();
+		}
+
 		if (stagingBuffer->getSize() != targetBuffer->getSize()) {
 			log::source().error("QueuePassHandle",
 					"Material buffer size for staging and transfer must match (",

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>UI generation contract · Home</title>
+  <link rel="stylesheet" href="product.css">
+  <link rel="stylesheet" href="review.css" data-xl-review>
+</head>
+<body>
+<main id="home-root" class="screen" data-xl-root>
+  <section id="workspace" class="workspace">
+    <p id="eyebrow" class="eyebrow">Xenolith / UI generation</p>
+    <h1 id="title">One source, two views</h1>
+    <p id="description" class="dim">A page, an editable field and a mounted confirmation overlay.</p>
+    <div id="card" class="card">
+      <h2 id="card-title">Start with a small interface</h2>
+      <p id="card-text">Product nodes keep their HTML identities and use typed engine widgets.</p>
+      <div id="actions" class="actions">
+        <a id="open-form" class="button primary" href="form.html">Open the form</a>
+        <a id="replace-form" class="button" href="form.html" data-xl-nav="replace">Replace this page</a>
+        <a id="open-confirm" class="button" href="confirm.html" data-xl-nav="open-overlay">Open overlay</a>
+      </div>
+    </div>
+    <p id="footer" class="dim">Back on this entry page is a no-op. Review notes are outside this tree.</p>
+  </section>
+  <nav id="system-rail" class="rail" aria-label="System">
+    <span id="brand" class="brand">XL</span>
+    <div class="grow"></div>
+    <a id="rail-home" class="rail-button" href="home.html" data-xl-nav="home">Home</a>
+  </nav>
+</main>
+<aside id="review-note" class="review-note" data-xl-annotation>
+  <img src="review.svg" alt="Author note">
+  <span>REVIEW_ONLY_SENTINEL · Direct HTML fallback. Canonical preview and runtime follow in later stages.</span>
+</aside>
+</body>
+</html>

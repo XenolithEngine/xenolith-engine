@@ -522,3 +522,45 @@ To keep the project portable in git:
 
 * Open the project file in a text editor (*.xcodeproj -> Show Package Contents -> project.pbxproj)
 * Replace absolute paths starting with /Users with relative ones
+
+## Compositor text sessions
+
+`window` with `op=text-session` reads a local native window's identity, generation,
+request serial, enablement and focus without returning its text. `action=observe`
+installs a counter of processor/focus notifications. `action=insert|cancel` takes
+`identity`, `generation` and `request` from that snapshot and reports `accepted`.
+These commands run on the context thread, like a compositor keyboard.
+
+`NativeWindow::setTextInputObserver` observes the processor directly; the checked
+`performTextInput(session, command)` refuses stale sessions and unfocused windows.
+Observers queue commands after the current state publication. Window teardown ends
+capture and removes the observer. A compositor keeps the window alive while holding
+its local address; the session token is never a remote authentication credential.
+
+`TextInputManager` assigns unique window request tags and restores the handler's
+original tag for callbacks. Replacing the handler discards earlier mappings, so
+an echo from another field cannot change the current field or release its capture.
+The remote request/state arrays and their serial slot retain their format.
+
+`performTextInputKey(session, key, select)` uses the same session guard for arrows,
+Home/End, Tab and Enter. It delivers a press/release pair to that window's existing input
+route; other key codes are refused. The local `text-session` inspector probe also accepts
+`action=key`, `select`, `backspace` and `delete`, with the same identity/generation/request.
+The `text` inspector command's marked range is relative to its inserted text, as on the
+native IME API; the returned state's marked range is absolute within the field.
+
+With `XL_CLIENT_SECOND_FIELD=1`, `client-field op=set` prepares synthetic test text, cursor,
+limit and Return type. `multiline=true` replaces the selected fixture with a `TextView`.
+`client-text` reports accept counts as well as the field state. These are inspector fixtures,
+not a compositor's application-message protocol.
+
+`TextInput::setInputHints` (also inherited by TextView) supplies optional layout, sign/prefix/IPv6
+flags and Return action without changing request/state/command arrays. The manager forwards the
+hint with each new wire request tag. Remote peers negotiate `WindowCode::TextInputHints` (19)
+explicitly through both PeerInfo masks; zero/absent masks keep the legacy type fallback. The
+schema-1 CBOR map (`w`, `v`, `serial`, `layout`, `flags`, `return`) is bounded to 256 bytes,
+validated before use and applied only to the owning window's active request. Native observers
+read the current hint through `getTextInputHints`; acquire/release clear it. Checked soft Done
+uses a non-character Enter so TextView can confirm without inserting a newline; Next navigates
+rather than indenting when selected by the hint. `client-field` supports `layout`, `flags` and
+`return` on `op=set` for these fixtures.

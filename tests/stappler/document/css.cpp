@@ -29,6 +29,7 @@ THE SOFTWARE.
 #include "SPMemInterface.h"
 #include "SPDocument.h"
 #include "SPDocStyleContainer.h"
+#include "SPDocParser.h"
 #include "SPDocNode.h"
 
 #include "../tests.h"
@@ -47,6 +48,42 @@ void performCssTests() {
 	memory::perform([&] {
 		auto data = new (pool) DocumentData(pool);
 		auto container = new (pool) StyleContainer(data);
+		for (auto text : {StringView("0px"), StringView("-0em"), StringView("0%")}) {
+			StringViewUtf8 reader(text);
+			Metric metric;
+			check(parser::readStyleMetric(reader, metric) && reader.empty(),
+					"css: zero metric consumes its explicit unit");
+		}
+		Metric top, right, bottom, left;
+		check(parser::readStyleMargin("0px 16px", top, right, bottom, left),
+				"css: zero metric in padding/margin shorthand");
+		StyleContainer::ComplexSelector selector;
+		for (auto text : {StringView("*"), StringView("div.item"),
+				 StringView("main > p:nth-child(2n+1)"), StringView("p:not(.hidden)")}) {
+			check(StyleContainer::parseSelector(text, selector),
+					"css: strict selector entry accepts supported syntax");
+		}
+		for (auto text : {StringView("**"), StringView("div*"), StringView(".item*"),
+				 StringView("> p"), StringView("p > > span"), StringView("p::before")}) {
+			check(!StyleContainer::parseSelector(text, selector),
+					"css: strict selector entry refuses malformed syntax");
+		}
+
+
+		{
+			auto repeated = new (pool) StyleContainer(data);
+			StringViewUtf8 css(".red {color:red} .blue {color:blue} .red {width:2px}");
+			check(repeated->readStyle(css), "css: repeated selector parses");
+			Node node("label");
+			node.setAttribute("class", "red blue");
+			MediaParameters media;
+			auto resolved = media.resolveMediaQueries<memory::PoolInterface>(data->queries);
+			StyleList style;
+			repeated->resolveNodeStyle(style, node, SpanView<const Node *>(), media, resolved);
+			SimpleStyleInterface iface(resolved, data->strings, 1.0f, 1.0f);
+			check(style.compileTextLayout(&iface).color == sprt::geom::Color3B(0, 0, 255),
+					"css: repeating a selector does not move its earlier properties");
+		}
 
 		StringViewUtf8 css(R"Css(
 			* { opacity: 0.25; }
@@ -108,8 +145,7 @@ void performCssTests() {
 		// inheritance filter: color inherits, box model does not
 		StyleList inherited;
 		inherited.merge(style, true);
-		check(!inherited.get(ParameterName::CssColor, &iface).empty(),
-				"css: color is inheritable");
+		check(!inherited.get(ParameterName::CssColor, &iface).empty(), "css: color is inheritable");
 		check(inherited.get(ParameterName::CssWidth, &iface).empty(),
 				"css: width is not inheritable");
 
@@ -243,4 +279,4 @@ void performCssTests() {
 	memory::pool::destroy(pool);
 }
 
-} // namespace stappler
+} // namespace STAPPLER_VERSIONIZED stappler

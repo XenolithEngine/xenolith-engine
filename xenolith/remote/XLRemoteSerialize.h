@@ -24,6 +24,7 @@
 #define XENOLITH_REMOTE_XLREMOTESERIALIZE_H_
 
 #include "XLRemoteObject.h"
+#include "XLCoreInputTrace.h"
 #include "XLCoreQueue.h"
 #include "XLCoreResource.h"
 #include "XLCoreMaterial.h" // core::MaterialImage for the CompileMaterials codec
@@ -51,9 +52,20 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
 // grouping. Each QueuePassData on the mirror gets a bare stub Rc<core::QueuePass> so the queue tears
 // down safely (QueueData::clear() invalidates it); describe() is not usable on the mirror because
 // it dereferences the (null) attachment object.
+struct SP_PUBLIC ImageUpload {
+	uint64_t window = 0;
+	uint64_t image = 0;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	BytesView pixels;
+};
+
+// Validates before a receiving handler allocates image or staging storage.
+SP_PUBLIC bool decodeImageUpload(const Value &, ImageUpload &, bool create);
+
 class SP_PUBLIC QueueCodec {
 public:
-	static constexpr uint64_t ResourceUploadMaxBytes = 16 * 1024 * 1024;
+	static constexpr uint64_t ResourceUploadMaxBytes = 16 * 1'024 * 1'024;
 	// RGBA sampled images from an untrusted client; failure consumes none of its byte budget.
 	static Rc<core::Resource> decodeResourceUpload(const Value &, uint64_t budget, uint64_t &used);
 	// Encode a compiled queue (with its internal + linked resources) to a CBOR blob; gAPI objects get
@@ -131,6 +143,19 @@ SP_PUBLIC core::DrawStat deserializeDrawStat(const Value &);
  *
  * TextCursor::InvalidCursor ({Max<uint32_t>, 0}) is a value, the default for a command's
  * replacement/marked ranges, and travels as those numbers. */
+constexpr size_t kTextInputOcclusionMaxBytes = 512;
+SP_PUBLIC Value serializeTextInputOcclusion(uint64_t window, uint64_t serial,
+		const core::TextInputOcclusion &);
+SP_PUBLIC bool deserializeTextInputOcclusion(const Value &, uint64_t &window, uint64_t &serial,
+		core::TextInputOcclusion &);
+SP_PUBLIC bool validateTextInputOcclusion(const core::TextInputOcclusion &, Size2 content);
+
+constexpr size_t kTextInputHintsMaxBytes = 256;
+SP_PUBLIC Value serializeTextInputHints(uint64_t window, uint64_t serial,
+		const core::TextInputHints &);
+SP_PUBLIC bool deserializeTextInputHints(const Value &, uint64_t &window, uint64_t &serial,
+		core::TextInputHints &);
+
 SP_PUBLIC Value serializeTextInputRequest(const core::TextInputRequest &);
 SP_PUBLIC core::TextInputRequest deserializeTextInputRequest(const Value &);
 
@@ -167,17 +192,19 @@ SP_PUBLIC core::MaterialImage deserializeMaterialImage(const Value &, uint64_t &
  * Enum values (e.g. InputEventName in `event`) are part of the wire contract; tests/remote pins
  * them. */
 
-// InputEventData record: 40 bytes.
+// InputEventData record: 40-byte prefix; traced batches append six u64 trace fields.
 //   [u32 id][u32 event][u32 button][u32 modifiers][u32 x bits][u32 y bits][16 bytes variant]
 // The variant is selected by InputEventInfo[event].dataType:
 //   Point  : [u32 valueX bits][u32 valueY bits][u32 density bits][u32 zero]
 //   Key    : [u16 keycode][u16 compose][u32 keysym][u32 keychar][u32 zero]
 //   Window : [u64 state][u64 changes]
 //   None   : 16 zero bytes
-// The size itself lives in XLRemoteProtocol.h, with the other facts about the wire.
+// The prefix size lives in XLRemoteProtocol.h; readers skip unknown record suffixes.
 
-SP_PUBLIC void serializeInputEvents(Bytes &out, uint64_t windowId,
-		SpanView<core::InputEventData>);
+SP_PUBLIC Value serializeInputTrace(const core::InputTraceBatch &);
+SP_PUBLIC Rc<core::InputTraceBatch> deserializeInputTrace(const Value &);
+
+SP_PUBLIC void serializeInputEvents(Bytes &out, uint64_t windowId, SpanView<core::InputEventData>);
 
 // Returns false when the blob is not a well-formed batch (short header, or a record size that
 // cannot hold the fields this build reads). `outWindowId` is filled whenever the header parsed.

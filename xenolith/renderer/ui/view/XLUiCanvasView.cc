@@ -65,7 +65,8 @@ bool CanvasView::init(const sprt::geom::ZoomLimits &limits) {
 	}
 
 	_limits = limits;
-	_zoomPresets = Vector<float>(std::begin(DefaultZoomPresets), std::end(DefaultZoomPresets));
+	_zoomPresets = Vector<float>(DefaultZoomPresets,
+			DefaultZoomPresets + sizeof(DefaultZoomPresets) / sizeof(float));
 
 	// The world's anchor stays (0,0): conversions here assume `screen = world * zoom + offset`.
 	_world = addChild(Rc<Node>::create());

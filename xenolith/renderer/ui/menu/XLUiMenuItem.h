@@ -86,6 +86,7 @@ protected:
 	bool _hoverApplied = false;
 
 	MenuStyle _style;
+	bool _sourceTitleStyled = false;
 	float _leadingColumn = 0.0f;
 	float _textColumn = 0.0f;
 	float _shortcutColumn = 0.0f;

@@ -24,6 +24,7 @@
 #define XENOLITH_APPLICATION_XLREMOTEWINDOW_H_
 
 #include "XLCoreRenderSession.h"
+#include "XLCoreDynamicImage.h"
 #include "XLWindowSceneInfo.h"
 #include "XLRemoteProtocol.h" // remote::WindowControlOp in the window-control seam
 
@@ -57,6 +58,10 @@ public:
 	virtual void compileImage(const Rc<core::DynamicImage> &,
 			Function<void(bool)> && = nullptr) override;
 
+	virtual void updateImage(const Rc<core::DynamicImage> &, BytesView,
+			Function<void(bool)> && = nullptr) override;
+	virtual void releaseImage(const Rc<core::DynamicImage> &) override;
+
 	virtual void attachRenderQueue(const Rc<core::Queue> &) override;
 
 	virtual void setReadyForNextFrame() override;
@@ -67,6 +72,7 @@ public:
 			Ref * = nullptr) override;
 	virtual void acquireTextInput(core::TextInputRequest &&) override;
 	virtual void releaseTextInput() override;
+	virtual void setTextInputHints(uint64_t, const core::TextInputHints &) override;
 	virtual void performTextInput(core::TextInputCommand &&) override;
 	virtual void close(bool graceful = true) override;
 
@@ -113,6 +119,8 @@ public:
 	// Server-pushed text-input state (WindowCode::TextInputState), the echo from the window's
 	// processor. Not an override: the receiving end of a RenderClientChannel call on the server.
 	void handleTextInput(const core::TextInputState &);
+	void handleTextInputOcclusion(uint64_t, const core::TextInputOcclusion &);
+	void flushTextInputHints();
 
 	// Server-pushed window geometry (WindowCode::WindowGeometryChanged): updates the
 	// getWindowGeometry() mirror and notifies the local Director. Not an override: the receiving
@@ -137,6 +145,12 @@ public:
 			Function<void(uint64_t queueId)> &&reply);
 
 protected:
+	struct ImageState : Ref {
+		Rc<core::DynamicImage> image;
+		uint64_t id = 0;
+		bool busy = false;
+	};
+	Map<core::DynamicImage *, Rc<ImageState>> _images;
 	uint64_t _id = 0;
 	Rc<sprt::window::WindowInfo> _info;
 	Vector<RemoteQueueInfo> _queues;
@@ -167,6 +181,9 @@ protected:
 	// A ReadyForNextFrame is unanswered: no AcquireFrame and no FrameDeclined since it was sent.
 	bool _frameRequested = false;
 
+	uint64_t _textHintsSerial = 0;
+	core::TextInputHints _textHints;
+	uint64_t _textSerial = 0;
 	bool _attached = false;
 };
 

@@ -32,7 +32,7 @@
 #include "XLInputDispatcher.h"
 #include "XLScene.h"
 
-#include <cmath>
+#include <math.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
@@ -82,8 +82,8 @@ Extent2 TooltipSystem::measureDefaultTooltip(StringView text, const TooltipConfi
 		width = float(text.size()) * kTipFontSize * 0.58f + kTipPadding * 2.0f;
 	}
 
-	auto extent = Extent2(uint32_t(std::lround(sprt::max(kTipMinWidth, width))),
-			uint32_t(std::lround(height)));
+	auto extent =
+			Extent2(uint32_t(::lround(sprt::max(kTipMinWidth, width))), uint32_t(::lround(height)));
 	return sprt::window::clampWindowExtent(extent, config.minExtent, config.maxExtent);
 }
 

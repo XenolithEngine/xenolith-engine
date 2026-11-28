@@ -25,6 +25,7 @@
 // XLUiLayoutTable.cc); XLUiLayoutInternal.h carries what they share.
 
 #include "XLUiLayoutInternal.h"
+#include "XLUiSourceStyle.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::ui {
 
@@ -378,6 +379,9 @@ void LayoutSystem::apply() {
 	}
 	_inApply = true;
 	LayoutSystem_settleChildren(_owner);
+	if (_mode == LayoutMode::Flex) {
+		applySourceLayoutSize(_owner, this);
+	}
 	switch (_mode) {
 	// layoutFlex publishes _contentExtent itself, from the flow coordinates it already has;
 	// the other backends do not track one, so it is recovered from the placed boxes

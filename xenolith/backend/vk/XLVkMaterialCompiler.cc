@@ -180,12 +180,12 @@ void MaterialCompiler::appendRequest(const MaterialAttachment *a, Rc<MaterialInp
 		for (auto &iit : deps) { it->second.deps.emplace_back(move(iit)); }
 	}
 
-	if (it->second.callback) {
+	if (it->second.callback && req->callback) {
 		it->second.callback = [cb = sp::move(it->second.callback), cb2 = sp::move(req->callback)] {
 			cb();
 			cb2();
 		};
-	} else {
+	} else if (req->callback) {
 		it->second.callback = sp::move(req->callback);
 	}
 }
@@ -219,8 +219,11 @@ void MaterialCompiler::runMaterialCompilationFrame(core::Loop &loop, Rc<Material
 	// even if the window that owns the queue closes while this frame is in flight.
 	auto targetOwner = req->attachmentOwner;
 
+	auto callback = sp::move(req->callback);
 	auto h = loop.makeFrame(makeRequest(sp::move(req), sp::move(deps)), 0);
-	h->setCompleteCallback([this, targetAttachment, targetOwner](FrameHandle &handle) {
+	h->setCompleteCallback([this, targetAttachment, targetOwner,
+			callback = sp::move(callback)](FrameHandle &handle) {
+		if (callback) { callback(); }
 		auto reqIt = _requests.find(targetAttachment);
 		if (reqIt != _requests.end()) {
 			if (handle.getLoop()->isRunning()) {
@@ -325,9 +328,10 @@ Vector<const core::CommandBuffer *> MaterialCompilationPassHandle::doPrepareComm
 	auto &inputData = _materialAttachment->getInputData();
 	auto buffers = updateMaterials(handle, _outputData.get(), inputData->materialsToAddOrUpdate,
 			inputData->dynamicMaterialsToUpdate, inputData->materialsToRemove);
-	if (buffers.empty()) {
+	if (_materialsRefused) {
 		return Vector<const core::CommandBuffer *>();
 	}
+	// A removal commits its MaterialSet and completes even when it transfers no buffers.
 
 	core::QueueFlags ops = core::QueueFlags::None;
 	for (auto &it : inputData->attachment->getRenderPasses()) {

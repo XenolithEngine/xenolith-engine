@@ -22,6 +22,7 @@
 
 
 #include "XLUiSearchPicker.h"
+#include <math.h>
 #include "XLUiMenuPopup.h"
 #include "XLUiPopupSurface.h"
 #include "XLUiSubWindowSession.h"
@@ -1044,8 +1045,8 @@ Rc<SubWindow> openSearchPicker(NotNull<core::RenderServerChannel> window, NotNul
 		SearchPickerConfig &&config, MenuSide side) {
 	/* The extent is part of the window request, so it is settled before any node exists. Full
 	height, so the surface does not resize on every keystroke. */
-	const Extent2 size(uint32_t(std::lround(config.style.minWidth)),
-			uint32_t(std::lround(
+	const Extent2 size(uint32_t(::lround(config.style.minWidth)),
+			uint32_t(::lround(
 					SearchPickerContent::measureHeight(config.style, config.style.maxRows))));
 
 	PopupSurfaceConfig surfaceConfig;

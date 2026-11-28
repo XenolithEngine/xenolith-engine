@@ -71,9 +71,10 @@ bool ClientAppThread::worker() {
 		log::source().info("ClientAppThread", "connecting to ", addr.description());
 
 		if (_clientContext->getServerFingerprint().empty()) {
-			log::source().warn("ClientAppThread",
-					"no server fingerprint configured: the server is NOT authenticated and the "
-					"bearer key is exposed to a man in the middle");
+			log::source()
+					.warn("ClientAppThread",
+							"no server fingerprint configured: the server is NOT authenticated and "
+							"the " "bearer key is exposed to a man in the middle");
 		}
 
 		auto conn = remote::ClientConnection::connect(addr, _clientContext->getServerFingerprint());
@@ -97,8 +98,9 @@ bool ClientAppThread::worker() {
 		auto code = conn->handshake(_clientContext->getBearerKey(),
 				_clientContext->getSuggestedDictionary());
 		if (code != remote::GlobalError::Ok) {
-			log::source().error("ClientAppThread", "handshake refused: ",
-					remote::getGlobalErrorName(code), " (status ", uint32_t(toInt(code)), ")");
+			log::source().error("ClientAppThread",
+					"handshake refused: ", remote::getGlobalErrorName(code), " (status ",
+					uint32_t(toInt(code)), ")");
 			conn->close();
 			return false; // give up: the thread loop ends and the client process exits
 		}
@@ -212,7 +214,9 @@ bool ClientAppThread::sendAppRequest(const Value &val, Function<void(Status, Val
 	}
 	waitForReply(serial, [cb = sp::move(cb)](const remote::MessageHeader &h, BytesView payload) {
 		auto st = getAppReplyStatus(h);
-		cb(st, sprt::status::isSuccessful(st) ? remote::readMessagePayload<Interface>(payload) : Value());
+		cb(st,
+				sprt::status::isSuccessful(st) ? remote::readMessagePayload<Interface>(payload)
+											   : Value());
 	}, timeoutUs, false);
 	return true;
 }
@@ -480,8 +484,7 @@ void ClientAppThread::pumpConnection() {
 	if (!disconnect && _connection
 			&& sp::platform::clock(ClockType::Monotonic) - _lastPingTime
 					>= config::RemoteKeepalivePingTimeout) {
-		log::source().info("ClientAppThread",
-				"server keepalive timeout; disconnecting");
+		log::source().info("ClientAppThread", "server keepalive timeout; disconnecting");
 		disconnect = true;
 	}
 
@@ -708,6 +711,22 @@ bool ClientAppThread::dispatchMessage(const remote::MessageHeader &h, BytesView 
 					sp::move(sendReply));
 			return true;
 		}
+		case remote::WindowCode::TextInputOcclusion: {
+			if (!_serverInfo.supportsTextInputOcclusion()
+					|| payload.size() > remote::kTextInputOcclusionMaxBytes) {
+				return true;
+			}
+			uint64_t window = 0, serial = 0;
+			core::TextInputOcclusion coverage;
+			if (remote::deserializeTextInputOcclusion(
+						remote::readMessagePayload<Interface>(payload), window, serial, coverage)) {
+				auto it = _windows.find(window);
+				if (it != _windows.end()) {
+					it->second->handleTextInputOcclusion(serial, coverage);
+				}
+			}
+			return true;
+		}
 		case remote::WindowCode::TextInputState: {
 			// server -> client: [windowId, TextInputState]. The processor's echo, on its way to the
 			// focused widget through the Director's TextInputManager.
@@ -908,6 +927,7 @@ void ClientAppThread::handleServerInfo(const remote::MessageHeader &h, BytesView
 
 	// The earliest point at which a client knows what this server can do -- and therefore the
 	// earliest at which it may ask for a window of its own.
+	for (auto &it : _windows) { it.second->flushTextInputHints(); }
 	_clientContext->handleServerInfo(this, _serverInfo);
 }
 

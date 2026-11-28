@@ -168,7 +168,7 @@ Status DisplayPipe::commit() {
 			continue;
 		}
 
-		if (it->_state.enabled) {
+		if (it->_state.enabled && !_outputSuspended) {
 			it->_window->setVirtualState(core::WindowState::Minimized, false);
 			// the vblank it missed while paused
 			if (it->_paced) {
@@ -188,6 +188,24 @@ Status DisplayPipe::commit() {
 		}
 	}
 	return Status::Ok;
+}
+
+void DisplayPipe::setOutputSuspended(bool suspended) {
+	if (_outputSuspended == suspended) return;
+	_outputSuspended = suspended;
+	if (suspended) {
+		if (_watchdog) { _watchdog->cancel(); _watchdog = nullptr; }
+		if (_vblankTimer) { _vblankTimer->cancel(); _vblankTimer = nullptr; }
+		_hostFrameOwed = false;
+	}
+	for (auto &plane : _planes) {
+		if (plane->_window) {
+			plane->_window->setVirtualState(core::WindowState::Minimized, suspended || !plane->_state.enabled);
+		}
+		if (suspended) _inputRouter->handlePlaneHidden(plane);
+		else if (plane->_state.enabled && plane->_paced) emitDisplayLink(plane);
+	}
+	if (!suspended) scheduleHostFrame();
 }
 
 void DisplayPipe::setFocusedPlane(DisplayPlane *plane) {
@@ -321,7 +339,7 @@ void DisplayPipe::publishSnapshot() {
 }
 
 void DisplayPipe::scheduleHostFrame() {
-	if (!hasOutput()) {
+	if (_outputSuspended || !hasOutput()) {
 		return;
 	}
 
@@ -345,6 +363,7 @@ void DisplayPipe::scheduleHostFrame() {
 }
 
 void DisplayPipe::emitVblank() {
+	if (_outputSuspended) return;
 	_lastVblank = sp::platform::clock(ClockType::Monotonic);
 	++_vblanks;
 

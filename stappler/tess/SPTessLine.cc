@@ -160,9 +160,9 @@ static void drawCubicBezierRecursive(LineDrawer &drawer, float x0, float y0, flo
 				return;
 			}
 
-			const float tmp = atan2(y2 - y1, x2 - x1);
-			const float da1 = fabs(tmp - atan2(y1 - y0, x1 - x0));
-			const float da2 = fabs(atan2(y3 - y2, x3 - x2) - tmp);
+			const float tmp = sprt::atan2(y2 - y1, x2 - x1);
+			const float da1 = sprt::fabs(tmp - sprt::atan2(y1 - y0, x1 - x0));
+			const float da2 = sprt::fabs(sprt::atan2(y3 - y2, x3 - x2) - tmp);
 			const float da =
 					sprt::min(da1, float(2 * M_PI - da1)) + sprt::min(da2, float(2 * M_PI - da2));
 			if (da < drawer.angularError) {
@@ -320,7 +320,7 @@ static void drawArcBegin(LineDrawer &drawer, float x0, float y0, float rx, float
 		const float r_avg = (rx + ry) / 2.0f;
 		const float err = (r_avg - sqrtf(drawer.distanceError)) / r_avg;
 		if (err > M_SQRT1_2 * 0.5f - sprt::Epsilon<float>) {
-			const float pts = ceilf(sweepAngle / (acos(err) * 2.0f)) + 1;
+			const float pts = ceilf(sweepAngle / (sprt::acos(err) * 2.0f)) + 1;
 			EllipseData d{cx, cy, rx, ry, (rx * rx) / (ry * ry), cos_phi, sin_phi};
 
 			sweepAngle = (sweep ? -1.0f : 1.0f) * sweepAngle;

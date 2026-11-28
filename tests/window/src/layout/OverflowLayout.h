@@ -83,6 +83,7 @@ protected:
 	// where the touch drag left off, before the fling had a chance to coast
 	float _flingFrom = 0.0f;
 
+	bool _complete = false;
 	uint32_t _checks = 0;
 	uint32_t _failures = 0;
 };

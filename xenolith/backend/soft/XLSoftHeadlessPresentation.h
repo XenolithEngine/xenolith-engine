@@ -76,6 +76,9 @@ protected:
 	uint32_t _nextIndex = 0;
 	Rc<core::PlaneSlotTable> _slots;
 	Rc<core::PlaneSource> _planeSource;
+	// The present damage is against the frame published last: not so for the first frame, nor
+	// after a present that published nothing.
+	bool _damageKnown = false;
 };
 
 // Presentation engine for a headless window. Inherits run()/recreateSwapchain() unchanged - they

@@ -21,6 +21,7 @@
  **/
 
 #include "XLUiStyleSheet.h"
+#include "XLUiSourceStyle.h"
 #include "XLFocusWithin.h"
 #include "XLSelection.h"
 #include "XLNode.h"
@@ -36,14 +37,36 @@ sorted, not insertion order. */
 struct SceneNodeAccess {
 	// the node owning the nearest stylesheet scope; what `:root` matches
 	const Node *scopeRoot = nullptr;
+	bool sourceMode = false;
+
+	const NodeIdentity *getIdentity(Node *node) const {
+		if (sourceMode) {
+			auto source = node ? node->getComponent<SourceElement>() : nullptr;
+			return source ? &source->identity : nullptr;
+		}
+		return node ? node->getComponent<NodeIdentity>() : nullptr;
+	}
+	SpanView<Node *> sourceChildren(Node *node) const {
+		auto source = node->getComponent<SourceElement>();
+		return source ? SpanView<Node *>(source->children) : SpanView<Node *>();
+	}
 
 	bool valid(Node *n) const { return n != nullptr; }
 
-	Node *parent(Node *n) const { return n->getParent(); }
+	Node *parent(Node *n) const { return sourceMode ? sourceStyleParent(n) : n->getParent(); }
 
 	Node *prevSibling(Node *n) const {
-		auto p = n->getParent();
+		auto p = parent(n);
 		if (!p) {
+			return nullptr;
+		}
+		if (sourceMode) {
+			auto children = sourceChildren(p);
+			for (size_t i = 0; i < children.size(); ++i) {
+				if (children[i] == n) {
+					return i ? children[i - 1] : nullptr;
+				}
+			}
 			return nullptr;
 		}
 		auto children = p->getChildren();
@@ -55,7 +78,13 @@ struct SceneNodeAccess {
 		return nullptr;
 	}
 
-	bool isEmpty(Node *n) const { return n->getChildrenCount() == 0; }
+	bool isEmpty(Node *n) const {
+		if (sourceMode) {
+			auto source = n->getComponent<SourceElement>();
+			return source && !source->hasText && source->children.empty();
+		}
+		return n->getChildrenCount() == 0;
+	}
 
 	bool isRoot(Node *n) const {
 		return scopeRoot ? (n == scopeRoot) : (n->getParent() == nullptr);
@@ -64,18 +93,35 @@ struct SceneNodeAccess {
 	// 1-based index of `n` among its parent's children and their total count; with
 	// `sameTypeOnly` only siblings sharing the node's CSS type are counted (`:nth-of-type`)
 	bool siblingIndex(Node *n, bool sameTypeOnly, uint32_t &index, uint32_t &total) const {
-		auto p = n->getParent();
+		auto p = parent(n);
 		if (!p) {
+			if (sourceMode) {
+				index = total = 1;
+				return true;
+			}
 			return false;
 		}
 		StringView type;
 		if (sameTypeOnly) {
-			if (auto identity = n->getComponent<NodeIdentity>()) {
+			if (auto identity = getIdentity(n)) {
 				type = StringView(identity->type);
 			}
 		}
 		index = 0;
 		total = 0;
+		if (sourceMode) {
+			for (auto child : sourceChildren(p)) {
+				auto id = getIdentity(child);
+				if (sameTypeOnly && (!id || StringView(id->type) != type)) {
+					continue;
+				}
+				++total;
+				if (child == n) {
+					index = total;
+				}
+			}
+			return index != 0;
+		}
 		for (auto &child : p->getChildren()) {
 			if (sameTypeOnly) {
 				auto identity = child->getComponent<NodeIdentity>();
@@ -94,9 +140,19 @@ struct SceneNodeAccess {
 
 	// The live interactive state of a node, as the selector machine sees it
 	uint32_t interactiveState(Node *n) const {
+		if (sourceMode) {
+			if (auto source = n->getComponent<SourceElement>(); source && source->control) {
+				n = source->control;
+			}
+		}
 		uint32_t state = 0;
+		if (sourceMode) {
+			if (auto source = n->getComponent<SourceElement>(); source && source->state) {
+				state |= source->state();
+			}
+		}
 		if (auto ic = n ? n->getComponent<InteractiveComponent>() : nullptr) {
-			state = uint32_t(ic->state);
+			state |= uint32_t(ic->state);
 		}
 		// `:focus-within` comes from a marker component, so containers need no interactive state
 		if (hasFocusWithin(n)) {
@@ -114,7 +170,7 @@ struct SceneNodeAccess {
 
 	// one argument of `:not()`/`:is()`/`:where()`: the compound tests without nested arguments
 	bool matchArg(Node *n, const document::StyleContainer::SelectorArg &a) const {
-		auto identity = n ? n->getComponent<NodeIdentity>() : nullptr;
+		auto identity = getIdentity(n);
 		if (!a.universal && !a.tag.empty()) {
 			if (!identity || StringView(identity->type) != StringView(a.tag.data(), a.tag.size())) {
 				return false;
@@ -141,7 +197,7 @@ struct SceneNodeAccess {
 	}
 
 	bool matchCompound(Node *n, const document::StyleContainer::CompoundSelector &c) const {
-		auto identity = n ? n->getComponent<NodeIdentity>() : nullptr;
+		auto identity = getIdentity(n);
 		if (!c.universal && !c.tag.empty()) {
 			if (!identity || StringView(identity->type) != StringView(c.tag.data(), c.tag.size())) {
 				return false;
@@ -205,16 +261,24 @@ struct StyleSheet::Container : document::StyleContainer {
 	// StyleSheet::collectMatches)
 	template <typename Vec>
 	void collectMatches(Vec &out, Node *node, uint64_t filterBits, uint64_t orderBias,
-			SpanView<bool> media, const Node *scopeRoot) const {
-		auto identity = node->getComponent<NodeIdentity>();
+			SpanView<bool> media, const Node *scopeRoot, bool sourceMode) const {
+		if (sourceMode) {
+			auto source = node->getComponent<SourceElement>();
+			if (!source || source->scope != scopeRoot) {
+				return;
+			}
+		}
+		auto identity = sourceMode ? sourceStyleIdentity(node) : node->getComponent<NodeIdentity>();
 		PoolString key;
 
 		// simple rules
 		auto addSimple = [&](StringView k) {
 			auto it = _styles.find(k);
 			if (it != _styles.end()) {
-				out.push_back(MatchedRule{&it->second.style, media, _document->strings,
-					it->second.specificity, orderBias | it->second.order});
+				for (auto &rule : it->second) {
+					out.push_back(MatchedRule{&rule.style, media, _document->strings,
+						rule.specificity, orderBias | rule.order});
+				}
 			}
 		};
 		addSimple(StringView("*"));
@@ -250,7 +314,7 @@ struct StyleSheet::Container : document::StyleContainer {
 
 		// structured combinator/pseudo rules, matched right-to-left
 		if (!_complexStyles.empty()) {
-			SceneNodeAccess access{scopeRoot};
+			SceneNodeAccess access{scopeRoot, sourceMode};
 			auto tryBucket = [&](StringView bkey) {
 				auto bit = _complexStyles.find(bkey);
 				if (bit == _complexStyles.end()) {
@@ -365,7 +429,8 @@ bool StyleSheet::addStyle(const FileInfo &file) {
 void StyleSheet::collectMatches(Vector<document::StyleContainer::MatchedRule> &out,
 		NotNull<Node> node, uint64_t ancestorFilterBits, uint64_t orderBias,
 		SpanView<bool> mediaResolved, const Node *scopeRoot) const {
-	_container->collectMatches(out, node, ancestorFilterBits, orderBias, mediaResolved, scopeRoot);
+	_container->collectMatches(out, node, ancestorFilterBits, orderBias, mediaResolved, scopeRoot,
+			_sourceScope);
 }
 
 bool StyleSheet::hasStructuralSelectors() const { return _container->hasStructuralSelectors(); }

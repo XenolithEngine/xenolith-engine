@@ -43,6 +43,23 @@ using stappler::test::checkEq;
 
 void performPeerInfoTests() {
 	sprt::cout << "--- remote peer info ---\n";
+	{
+		auto peer = PeerInfo::makeLocal();
+		check(peer.supportsDynamicImages(), "peerinfo: dynamic images negotiated");
+		peer.windowCodes &= ~codeBit(WindowCode::UpdateImage);
+		check(!peer.supportsDynamicImages(), "peerinfo: incomplete dynamic image capability refused");
+		check(peer.supportsTextInputOcclusion(), "peerinfo: explicit occlusion capability");
+		peer.windowCodes &= ~codeBit(WindowCode::TextInputOcclusion);
+		check(!peer.supportsTextInputOcclusion(), "peerinfo: old peer receives no occlusion code");
+		check(peer.supportsTextInputHints(), "peerinfo: hints have an explicit capability");
+		peer.windowCodes &= ~codeBit(WindowCode::TextInputHints);
+		check(!peer.supportsTextInputHints(), "peerinfo: an old peer receives no hint code");
+		peer.windowCodes = 0;
+		check(!peer.supportsDynamicImages(), "peerinfo: absent mask refuses dynamic images");
+		check(!peer.supportsTextInputOcclusion(), "peerinfo: zero mask never negotiates occlusion");
+		check(!peer.supportsTextInputHints(), "peerinfo: an absent mask never negotiates hints");
+	}
+
 
 	{
 		auto local = PeerInfo::makeLocal();

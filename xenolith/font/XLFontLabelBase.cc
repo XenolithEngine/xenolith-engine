@@ -180,6 +180,9 @@ LabelBase::DescriptionStyle LabelBase::DescriptionStyle::merge(
 			ret.font.fontFamily = source->getFamilyName(it.value.fontFamily);
 			break;
 		case Style::Name::FontGrade: ret.font.fontGrade = it.value.fontGrade; break;
+		case Style::Name::LineHeight: ret.inlineLineHeight = it.value.lineHeight; break;
+		case Style::Name::WhiteSpace: ret.text.whiteSpace = it.value.whiteSpace; break;
+		case Style::Name::FontVariant: ret.font.fontVariant = it.value.fontVariant; break;
 		}
 	}
 	return ret;
@@ -187,7 +190,7 @@ LabelBase::DescriptionStyle LabelBase::DescriptionStyle::merge(
 
 bool LabelBase::DescriptionStyle::operator==(const DescriptionStyle &style) const {
 	return font == style.font && text == style.text && colorDirty == style.colorDirty
-			&& opacityDirty == style.opacityDirty;
+			&& opacityDirty == style.opacityDirty && inlineLineHeight == style.inlineLineHeight;
 }
 bool LabelBase::DescriptionStyle::operator!=(const DescriptionStyle &style) const {
 	return !((*this) == style);
@@ -334,6 +337,7 @@ Size2 LabelBase::getLabelSize(font::FontController *source, const DescriptionSty
 		return source->getLayout(f);
 	}, &spec);
 	fmt.setWidth(static_cast<uint16_t>(roundf(w * style.font.density)));
+	fmt.setRangeLineHeight(style.inlineLineHeight * style.font.density);
 	fmt.begin(0, 0);
 
 	if (localized && locale::hasLocaleTags(str)) {
@@ -815,6 +819,7 @@ bool LabelBase::updateFormatSpec(TextLayout *format, const StyleVec &compiledSty
 			DescriptionStyle params = eff.style.merge(
 					dynamic_cast<font::FontController *>(format->getController()), it.style);
 			specializeStyle(params, density);
+			formatter.setRangeLineHeight(params.inlineLineHeight * density);
 			if (adjustValue > 0) {
 				params.font.fontSize -= FontSize(adjustValue);
 			}

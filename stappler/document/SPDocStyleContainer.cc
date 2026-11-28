@@ -556,17 +556,12 @@ bool StyleContainer::readStyle(StringReader &s) {
 					addComplexSelector(r, style);
 					return;
 				}
-				auto it = _styles.find(r);
-				if (it == _styles.end()) {
-					SimpleRule rule;
-					rule.style = style;
-					rule.specificity = specificityOfSimpleKey(r);
-					rule.order = _ruleOrderCounter++;
-					_styles.emplace(r.str<Interface>(), sp::move(rule));
-				} else {
-					it->second.style.merge(style);
-					it->second.order = _ruleOrderCounter++; // later occurrence wins the tie-break
-				}
+				SimpleRule rule;
+				rule.style = style;
+				rule.specificity = specificityOfSimpleKey(r);
+				rule.order = _ruleOrderCounter++;
+				_styles.emplace(r.str<Interface>(), Vector<SimpleRule>())
+						.first->second.emplace_back(sp::move(rule));
 			});
 		}
 
@@ -867,8 +862,10 @@ void StyleContainer::resolveNodeStyle(StyleList &style, const Node &node,
 	auto add = [&](StringView key) {
 		auto it = _styles.find(key);
 		if (it != _styles.end()) {
-			matches.push_back(MatchedRule{&it->second.style, resolved, _document->strings,
-				it->second.specificity, it->second.order});
+			for (auto &rule : it->second) {
+				matches.push_back(MatchedRule{&rule.style, resolved, _document->strings,
+					rule.specificity, rule.order});
+			}
 		}
 	};
 
@@ -1216,6 +1213,10 @@ static bool parseCompound(StringView t, StyleContainer::CompoundSelector &out) {
 	while (j < t.size()) {
 		char c = t[j];
 		if (c == '*') {
+			if (j != 0 || hasTag) {
+				return false;
+			}
+			hasTag = true;
 			out.universal = true;
 			++j;
 		} else if (c == '#') {
@@ -1270,7 +1271,7 @@ static bool parseCompound(StringView t, StyleContainer::CompoundSelector &out) {
 		} else if (isSelIdent(c)) {
 			size_t s = j;
 			while (j < t.size() && isSelIdent(t[j])) { ++j; }
-			if (hasTag) {
+			if (hasTag || s != 0) {
 				return false;
 			}
 			hasTag = true;
@@ -1375,7 +1376,8 @@ bool StyleContainer::selectorNeedsStructured(StringView sel) {
 	return tokens > 1;
 }
 
-void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) {
+bool StyleContainer::parseSelector(StringView sel, ComplexSelector &cs) {
+	cs = ComplexSelector();
 	struct SrcCompound {
 		SelectorCombinator comb =
 				SelectorCombinator::Descendant; // combinator preceding this compound
@@ -1397,6 +1399,9 @@ void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) 
 			continue;
 		}
 		if (c == '>' || c == '+' || c == '~') {
+			if (src.empty() || havePending) {
+				return false;
+			}
 			pending = (c == '>') ? SelectorCombinator::Child
 					: (c == '+') ? SelectorCombinator::AdjacentSibling
 								 : SelectorCombinator::GeneralSibling;
@@ -1431,15 +1436,11 @@ void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) 
 			}
 		}
 		if (argDepth != 0) {
-			log::source().verbose("document::StyleContainer",
-					"Unbalanced parentheses in selector, skipped: '", sel, "'");
-			return;
+			return false;
 		}
 		if (i == start) {
 			// unsupported character ('[', '(', ...) - not representable, skip the rule
-			log::source().verbose("document::StyleContainer", "Unsupported selector, skipped: '",
-					sel, "'");
-			return;
+			return false;
 		}
 
 		SrcCompound sc;
@@ -1451,9 +1452,7 @@ void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) 
 		} else if (sawSpace) {
 			sc.comb = SelectorCombinator::Descendant;
 		} else {
-			log::source().verbose("document::StyleContainer", "Ill-formed selector, skipped: '",
-					sel, "'");
-			return;
+			return false;
 		}
 		src.emplace_back(sc);
 		havePending = false;
@@ -1463,32 +1462,20 @@ void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) 
 
 	if (havePending || src.empty()) {
 		// trailing combinator, or nothing parsed - nothing to index here
-		return;
+		return false;
 	}
 
 	// build compounds RIGHT-TO-LEFT: compounds[k] = src[cnt-1-k]
-	ComplexSelector cs;
 	const size_t cnt = src.size();
 	cs.compounds.resize(cnt);
 	for (size_t k = 0; k < cnt; ++k) {
 		if (!parseCompound(src[cnt - 1 - k].text, cs.compounds[k])) {
-			log::source().verbose("document::StyleContainer", "Ill-formed compound, skipped: '",
-					sel, "'");
-			return;
+			return false;
 		}
 		if (k >= 1) {
 			// relation of compounds[k] to compounds[k-1] is the combinator preceding src[cnt-k]
 			cs.compounds[k].combinator = src[cnt - k].comb;
 		}
-	}
-
-	if (cnt == 1 && !cs.compounds[0].hasPredicates()
-			&& cs.compounds[0].classes.size() + (cs.compounds[0].id.empty() ? 0u : 1u) <= 1u) {
-		// a single plain compound with at most one qualifier ('tag', '.a', 'tag.a', '#a',
-		// 'tag#a') belongs in the simple-key store, not here - shouldn't happen
-		// (selectorNeedsStructured wouldn't route it), skip safely. Anything richer ('.a.b',
-		// '#a.b') has no simple key the matcher ever builds, so it must stay here.
-		return;
 	}
 
 	// CSS specificity: a = #id count, b = .class + :pseudo count, c = type/tag count
@@ -1509,10 +1496,6 @@ void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) 
 			idC += comp.extraId;
 			clsC += comp.extraClass;
 			typeC += comp.extraType;
-			if (!comp.nth.empty() || comp.requireEmpty || comp.requireRoot) {
-				// consumers gate sibling-order invalidation on this
-				_hasStructuralSelectors = true;
-			}
 		}
 		cs.specificity = packSpecificity(idC, clsC, typeC);
 	}
@@ -1532,6 +1515,19 @@ void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) 
 		}
 	}
 
+	return true;
+}
+
+void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) {
+	ComplexSelector cs;
+	if (!parseSelector(sel, cs)) {
+		return;
+	}
+	for (const auto &comp : cs.compounds) {
+		if (!comp.nth.empty() || comp.requireEmpty || comp.requireRoot) {
+			_hasStructuralSelectors = true;
+		}
+	}
 	// bucket by the most specific token of the target (rightmost) compound
 	const auto &target = cs.compounds[0];
 	String bucketKey;
@@ -1549,16 +1545,9 @@ void StyleContainer::addComplexSelector(StringView sel, const StyleList &style) 
 
 	cs.style = style;
 
-	String text = sel.str<Interface>();
-	auto it = _complexSelectors.find(text);
-	if (it != _complexSelectors.end()) {
-		it->second.style.merge(style); // duplicate selector text: merge declarations
-		it->second.order = _ruleOrderCounter++; // later occurrence wins the tie-break
-		return;
-	}
-
 	cs.order = _ruleOrderCounter++;
-	auto res = _complexSelectors.emplace(sp::move(text), sp::move(cs));
+	auto order = cs.order;
+	auto res = _complexSelectors.emplace(order, sp::move(cs));
 
 	auto bit = _complexStyles.find(bucketKey);
 	if (bit == _complexStyles.end()) {

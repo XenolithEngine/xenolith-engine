@@ -31,6 +31,7 @@ struct __tau_socket {
 	int type;
 	unsigned long long rcvtimeo; // ns
 	unsigned long long sndtimeo;
+	bool pktinfo = false, recvttl = false;
 };
 
 static constexpr unsigned long long TAU_RESOLVE_NS = 10'000'000'000ull;
@@ -597,8 +598,53 @@ int shutdown(SOCKET fd, int how) noexcept {
 	return (int)__tau_sock_ret(__sprt_tau_sock_shutdown(__tau_sock_of(slot)->sock, bits));
 }
 
-// Options the stack has no knob for are taken and kept by nobody: buffers, keepalive,
-// reuse, Nagle.
+static bool __tau_option_int(const sockdata_t *value, socklen_t len, int &out, bool byte = false) {
+	if (!value) { __sprt_errno = EINVAL; return false; }
+	if (len >= sizeof(int)) { __builtin_memcpy(&out, value, sizeof(out)); return true; }
+	if (byte && len == 1) { unsigned char v; __builtin_memcpy(&v, value, 1); out = v; return true; }
+	__sprt_errno = EINVAL; return false;
+}
+static int __tau_ip_option(__tau_socket *s, int name, const sockdata_t *val, socklen_t len) {
+	if (s->type != SOCK_DGRAM) { __sprt_errno = ENOPROTOOPT; return -1; }
+	if (name == IP_ADD_MEMBERSHIP || name == IP_DROP_MEMBERSHIP) {
+		if (!val || len < sizeof(ip_mreq) || !__sprt_tau_sock_membership) { __sprt_errno = !val || len < sizeof(ip_mreq) ? EINVAL : ENOPROTOOPT; return -1; }
+		ip_mreq req{}; __builtin_memcpy(&req, val, sizeof(req)); unsigned index = 0;
+		if (len >= sizeof(ip_mreqn)) {
+			ip_mreqn full{}; __builtin_memcpy(&full, val, sizeof(full));
+			if (full.imr_ifindex < 0) { __sprt_errno = EINVAL; return -1; }
+			index = unsigned(full.imr_ifindex);
+		}
+		return int(__tau_sock_ret(__sprt_tau_sock_membership(s->sock, ntohl(req.imr_multiaddr.s_addr), ntohl(req.imr_interface.s_addr), index, name == IP_ADD_MEMBERSHIP)));
+	}
+	if (name == IP_MULTICAST_IF) {
+		if (!val || (len != sizeof(in_addr) && len < sizeof(ip_mreqn))) { __sprt_errno = EINVAL; return -1; }
+		unsigned address = 0, index = 0;
+		if (len >= sizeof(ip_mreqn)) {
+			ip_mreqn req{}; __builtin_memcpy(&req, val, sizeof(req));
+			if (req.imr_ifindex < 0) { __sprt_errno = EINVAL; return -1; }
+			address = ntohl(req.imr_address.s_addr); index = unsigned(req.imr_ifindex);
+		} else { in_addr addr; __builtin_memcpy(&addr, val, sizeof(addr)); address = ntohl(addr.s_addr); }
+		if (!__sprt_tau_sock_multicast) { __sprt_errno = ENOPROTOOPT; return -1; }
+		return int(__tau_sock_ret(__sprt_tau_sock_multicast(s->sock, __SPRT_TAU_MC_IF, address, index)));
+	}
+	if (name == IP_MULTICAST_TTL || name == IP_MULTICAST_LOOP || name == IP_PKTINFO || name == IP_RECVTTL) {
+		int value = 0;
+		if (!__tau_option_int(val, len, value, name == IP_MULTICAST_TTL || name == IP_MULTICAST_LOOP)) { return -1; }
+		if (name == IP_PKTINFO || name == IP_RECVTTL) {
+			unsigned ttl;
+			if (!__sprt_tau_sock_multicast_get) { __sprt_errno = ENOPROTOOPT; return -1; }
+			if (__tau_sock_ret(__sprt_tau_sock_multicast_get(s->sock, __SPRT_TAU_MC_TTL, &ttl)) < 0) { return -1; }
+			(name == IP_PKTINFO ? s->pktinfo : s->recvttl) = value != 0; return 0;
+		}
+		if (name == IP_MULTICAST_TTL && (value < 0 || value > 255)) { __sprt_errno = EINVAL; return -1; }
+		if (!__sprt_tau_sock_multicast) { __sprt_errno = ENOPROTOOPT; return -1; }
+		return int(__tau_sock_ret(__sprt_tau_sock_multicast(s->sock, name == IP_MULTICAST_TTL ? __SPRT_TAU_MC_TTL : __SPRT_TAU_MC_LOOP,
+			name == IP_MULTICAST_TTL ? unsigned(value) : unsigned(value != 0), 0)));
+	}
+	__sprt_errno = ENOPROTOOPT; return -1;
+}
+
+// Timeouts stay in the descriptor; UDP multicast options belong to netstack.
 int setsockopt(SOCKET fd, int level, int name, const sockdata_t *val, socklen_t len) noexcept {
 	auto slot = __tau_sock_slot(fd);
 	if (!slot) {
@@ -618,9 +664,16 @@ int setsockopt(SOCKET fd, int level, int name, const sockdata_t *val, socklen_t 
 			(name == SO_RCVTIMEO ? s->rcvtimeo : s->sndtimeo) = __tau_timeout_ns(tv);
 			return 0;
 		}
-		case SO_REUSEADDR:
+		case SO_REUSEADDR: {
+			if (s->type == SOCK_STREAM) { return 0; }
+			int value = 0; if (!__tau_option_int(val, len, value)) { return -1; }
+			if (!__sprt_tau_sock_reuse) { __sprt_errno = ENOPROTOOPT; return -1; }
+			return int(__tau_sock_ret(__sprt_tau_sock_reuse(s->sock, value)));
+		}
 #ifdef SO_REUSEPORT
 		case SO_REUSEPORT:
+			if (s->type == SOCK_STREAM) { return 0; }
+			__sprt_errno = ENOPROTOOPT; return -1;
 #endif
 		case SO_KEEPALIVE:
 		case SO_BROADCAST:
@@ -630,6 +683,8 @@ int setsockopt(SOCKET fd, int level, int name, const sockdata_t *val, socklen_t 
 		case SO_OOBINLINE: return 0;
 		default: break;
 		}
+	} else if (level == IPPROTO_IP) {
+		return __tau_ip_option(s, name, val, len);
 	} else if (level == IPPROTO_TCP && s->type == SOCK_STREAM) {
 		return 0;
 	}
@@ -656,6 +711,10 @@ int getsockopt(SOCKET fd, int level, int name, sockdata_t *val, socklen_t *len) 
 		switch (name) {
 		case SO_ERROR: return putInt(-__sprt_tau_sock_error(s->sock));
 		case SO_TYPE: return putInt(s->type);
+		case SO_REUSEADDR: {
+			if (s->type != SOCK_DGRAM || !__sprt_tau_sock_reuse_get) { __sprt_errno = ENOPROTOOPT; return -1; }
+			int value = 0; if (__tau_sock_ret(__sprt_tau_sock_reuse_get(s->sock, &value)) < 0) { return -1; } return putInt(value);
+		}
 		case SO_RCVTIMEO:
 		case SO_SNDTIMEO: {
 			struct timeval tv = __tau_timeval(name == SO_RCVTIMEO ? s->rcvtimeo : s->sndtimeo);
@@ -668,6 +727,17 @@ int getsockopt(SOCKET fd, int level, int name, sockdata_t *val, socklen_t *len) 
 			return 0;
 		}
 		default: break;
+		}
+	}
+	if (level == IPPROTO_IP && s->type == SOCK_DGRAM) {
+		if (name == IP_PKTINFO || name == IP_RECVTTL) { return putInt(name == IP_PKTINFO ? s->pktinfo : s->recvttl); }
+		unsigned field = name == IP_MULTICAST_IF ? __SPRT_TAU_MC_IF : name == IP_MULTICAST_TTL ? __SPRT_TAU_MC_TTL : name == IP_MULTICAST_LOOP ? __SPRT_TAU_MC_LOOP : 0;
+		if (field && __sprt_tau_sock_multicast_get) {
+			unsigned value = 0;
+			if (__tau_sock_ret(__sprt_tau_sock_multicast_get(s->sock, field, &value)) < 0) { return -1; }
+			if (name == IP_MULTICAST_IF) { value = htonl(value); }
+			if (name != IP_MULTICAST_IF && val && len && *len == 1) { unsigned char b = value; __builtin_memcpy(val, &b, 1); return 0; }
+			return putInt(int(value));
 		}
 	}
 	__sprt_errno = ENOPROTOOPT;
@@ -702,8 +772,11 @@ ssize_t recv(SOCKET fd, sockdata_t *buf, size_t n, int flags) noexcept {
 
 // One datagram or one write of the gathered bytes.
 ssize_t sendmsg(SOCKET fd, const struct msghdr *m, int flags) noexcept {
+	if (!m || (m->msg_iovlen && !m->msg_iov) || size_t(m->msg_iovlen) > 1024) { __sprt_errno = EINVAL; return -1; }
+	if (m->msg_controllen) { __sprt_errno = EOPNOTSUPP; return -1; }
 	size_t total = 0;
 	for (size_t i = 0; i < (size_t)m->msg_iovlen; ++i) {
+		if (m->msg_iov[i].iov_len > size_t(__PTRDIFF_MAX__) - total) { __sprt_errno = EMSGSIZE; return -1; }
 		total += m->msg_iov[i].iov_len;
 	}
 	auto buf = static_cast<char *>(__sprt_malloc(total ? total : 1));
@@ -713,7 +786,7 @@ ssize_t sendmsg(SOCKET fd, const struct msghdr *m, int flags) noexcept {
 	}
 	size_t at = 0;
 	for (size_t i = 0; i < (size_t)m->msg_iovlen; ++i) {
-		__builtin_memcpy(buf + at, m->msg_iov[i].iov_base, m->msg_iov[i].iov_len);
+		if (m->msg_iov[i].iov_len) { __builtin_memcpy(buf + at, m->msg_iov[i].iov_base, m->msg_iov[i].iov_len); }
 		at += m->msg_iov[i].iov_len;
 	}
 	auto r = sendto(fd, buf, total, flags, static_cast<const struct sockaddr *>(m->msg_name), m->msg_namelen);
@@ -722,30 +795,51 @@ ssize_t sendmsg(SOCKET fd, const struct msghdr *m, int flags) noexcept {
 }
 
 ssize_t recvmsg(SOCKET fd, struct msghdr *m, int flags) noexcept {
+	if (!m || (m->msg_iovlen && !m->msg_iov) || (m->msg_controllen && !m->msg_control) || size_t(m->msg_iovlen) > 1024) { __sprt_errno = EINVAL; return -1; }
+	auto slot = __tau_sock_slot(fd); if (!slot) { return -1; }
+	auto socket = __tau_sock_of(slot);
 	size_t total = 0;
-	for (size_t i = 0; i < (size_t)m->msg_iovlen; ++i) {
+	for (size_t i = 0; i < size_t(m->msg_iovlen); ++i) {
+		if (m->msg_iov[i].iov_len > size_t(__PTRDIFF_MAX__) - total) { __sprt_errno = EMSGSIZE; return -1; }
 		total += m->msg_iov[i].iov_len;
 	}
 	auto buf = static_cast<char *>(__sprt_malloc(total ? total : 1));
-	if (!buf) {
-		__sprt_errno = ENOMEM;
-		return -1;
-	}
+	if (!buf) { __sprt_errno = ENOMEM; return -1; }
+	unsigned f = __tau_sock_wait(slot, flags) | ((flags & MSG_PEEK) ? __SPRT_TAU_MSG_PEEK : 0);
+	__sprt_tau_packet packet{};
+	long r = socket->type == SOCK_DGRAM && __sprt_tau_sock_recv_packet
+			? __sprt_tau_sock_recv_packet(socket->sock, buf, total, &packet, &f, socket->rcvtimeo) : -EOPNOTSUPP;
+	bool metadata = r != -EOPNOTSUPP;
 	socklen_t namelen = m->msg_namelen;
-	auto r = __tau_recv(fd, buf, total, flags, static_cast<struct sockaddr *>(m->msg_name), &namelen);
+	if (!metadata) { r = __tau_recv(fd, buf, total, flags, static_cast<struct sockaddr *>(m->msg_name), &namelen); }
+	else if (r < 0) { r = __tau_sock_ret(r); }
+	size_t controlCapacity = m->msg_controllen; m->msg_controllen = 0;
 	if (r >= 0) {
+		if (metadata) { __tau_inet_to(packet.source, static_cast<struct sockaddr *>(m->msg_name), &namelen); }
 		m->msg_namelen = m->msg_name ? namelen : 0;
-		m->msg_controllen = 0;
-		m->msg_flags = 0;
+		m->msg_flags = metadata && (f & __SPRT_TAU_MSG_TRUNC) ? MSG_TRUNC : 0;
 		size_t at = 0;
-		for (size_t i = 0; i < (size_t)m->msg_iovlen && at < (size_t)r; ++i) {
-			size_t k = (size_t)r - at < m->msg_iov[i].iov_len ? (size_t)r - at : m->msg_iov[i].iov_len;
-			__builtin_memcpy(m->msg_iov[i].iov_base, buf + at, k);
-			at += k;
+		for (size_t i = 0; i < size_t(m->msg_iovlen) && at < size_t(r); ++i) {
+			size_t n = size_t(r) - at < m->msg_iov[i].iov_len ? size_t(r) - at : m->msg_iov[i].iov_len;
+			if (n) { __builtin_memcpy(m->msg_iov[i].iov_base, buf + at, n); } at += n;
 		}
+		auto append = [&](int type, const void *data, size_t length) {
+			size_t need = CMSG_SPACE(length);
+			if (need > controlCapacity - m->msg_controllen) { m->msg_flags |= MSG_CTRUNC; return; }
+			auto p = static_cast<char *>(m->msg_control) + m->msg_controllen;
+			struct cmsghdr header{}; header.cmsg_level = IPPROTO_IP; header.cmsg_type = type; header.cmsg_len = CMSG_LEN(length);
+			__builtin_memset(p, 0, need); __builtin_memcpy(p, &header, sizeof(header));
+			__builtin_memcpy(p + CMSG_LEN(0), data, length); m->msg_controllen += need;
+		};
+		if (metadata && socket->pktinfo) {
+			in_pktinfo info{}; info.ipi_ifindex = int(packet.ifindex);
+			info.ipi_spec_dst.s_addr = htonl(packet.local_addr); info.ipi_addr.s_addr = htonl(packet.destination);
+			append(IP_PKTINFO, &info, sizeof(info));
+		}
+		if (metadata && socket->recvttl) { int ttl = int(packet.ttl); append(IP_TTL, &ttl, sizeof(ttl)); }
+		if (metadata && (flags & MSG_TRUNC)) { r = packet.size; }
 	}
-	__sprt_free(buf);
-	return r;
+	__sprt_free(buf); return r;
 }
 
 int sendmmsg(SOCKET, struct mmsghdr *, unsigned int, unsigned int) noexcept {
@@ -758,7 +852,18 @@ int recvmmsg(SOCKET, struct mmsghdr *, unsigned int, unsigned int, struct timesp
 	return -1;
 }
 
-struct cmsghdr *__cmsg_nxthdr(struct msghdr *, struct cmsghdr *) { return (struct cmsghdr *)0; }
+struct cmsghdr *__cmsg_nxthdr(struct msghdr *m, struct cmsghdr *c) {
+	if (!m || !m->msg_control || !c) { return nullptr; }
+	size_t offset = reinterpret_cast<__UINTPTR_TYPE__>(c) - reinterpret_cast<__UINTPTR_TYPE__>(m->msg_control);
+	size_t capacity = m->msg_controllen;
+	if (offset > capacity || sizeof(*c) > capacity - offset) { return nullptr; }
+	size_t length = c->cmsg_len;
+	if (length < sizeof(*c) || length > capacity - offset || length > size_t(-1) - sizeof(size_t) + 1) { return nullptr; }
+	size_t step = CMSG_ALIGN(length);
+	if (step > capacity - offset || sizeof(*c) > capacity - offset - step) { return nullptr; }
+	auto next = reinterpret_cast<struct cmsghdr *>(static_cast<char *>(m->msg_control) + offset + step);
+	return next->cmsg_len >= sizeof(*c) && next->cmsg_len <= capacity - offset - step ? next : nullptr;
+}
 
 // The entries the inline calls of the public headers reach (sprt/c/sys/__sprt_socket.h).
 SOCKET __SPRT_ID(socket)(int d, int t, int p) { return socket(d, t, p); }

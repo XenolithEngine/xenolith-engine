@@ -57,6 +57,7 @@ public:
 	ClientContext *getClientContext() const { return _clientContext; }
 
 	remote::ClientConnection *getConnection() const { return _connection; }
+	BlockTransferManager *getBlockTransfer() const { return _blockTransfer; }
 
 	remote::ObjectFactory *getSharedObjects() const { return _sharedObjects; }
 

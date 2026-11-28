@@ -306,7 +306,8 @@ static Rc<core::Resource> decodeResourceValue(const DataValue &root, ObjectFacto
 	return res;
 }
 
-Rc<core::Resource> QueueCodec::decodeResourceUpload(const Value &value, uint64_t budget, uint64_t &used) {
+Rc<core::Resource> QueueCodec::decodeResourceUpload(const Value &value, uint64_t budget,
+		uint64_t &used) {
 	used = 0;
 	auto &images = value.getValue("images");
 	auto name = value.getString("name");
@@ -346,7 +347,9 @@ Rc<core::Resource> QueueCodec::decodeResourceUpload(const Value &value, uint64_t
 		}
 	}
 	auto resource = Rc<core::Resource>::create(sp::move(builder));
-	if (resource) { used = total; }
+	if (resource) {
+		used = total;
+	}
 	return resource;
 }
 
@@ -578,6 +581,112 @@ static void cursorToValue(Value &v, const sprt::window::TextCursor &c) {
 }
 
 } // namespace
+
+Value serializeTextInputOcclusion(uint64_t window, uint64_t serial,
+		const core::TextInputOcclusion &coverage) {
+	Value v;
+	v.setInteger(int64_t(window), "w");
+	v.setInteger(1, "v");
+	v.setInteger(int64_t(serial), "serial");
+	auto &rect = v.emplace("rect");
+	for (auto n : {coverage.rect.origin.x, coverage.rect.origin.y, coverage.rect.size.width,
+			 coverage.rect.size.height}) {
+		rect.addDouble(n);
+	}
+	auto &insets = v.emplace("insets");
+	for (auto n : {coverage.insets.top, coverage.insets.right, coverage.insets.bottom,
+			 coverage.insets.left}) {
+		insets.addDouble(n);
+	}
+	return v;
+}
+
+bool deserializeTextInputOcclusion(const Value &v, uint64_t &window, uint64_t &serial,
+		core::TextInputOcclusion &coverage) {
+	if (!v.isDictionary() || v.size() != 5) {
+		return false;
+	}
+	for (auto key : {"w", "v", "serial"}) {
+		if (!v.getValue(key).isInteger()) {
+			return false;
+		}
+	}
+	if (v.getInteger("v") != 1 || !v.getInteger("w") || !v.getInteger("serial")) {
+		return false;
+	}
+	float n[8];
+	size_t i = 0;
+	for (auto key : {"rect", "insets"}) {
+		auto &a = v.getValue(key);
+		if (!a.isArray() || a.size() != 4) {
+			return false;
+		}
+		for (auto &value : a.asArray()) {
+			if (!value.isInteger() && !value.isDouble()) {
+				return false;
+			}
+			auto d = value.getDouble();
+			if (!(d >= 0 && d <= 1'000'000)) {
+				return false;
+			}
+			n[i++] = float(d);
+		}
+	}
+	window = uint64_t(v.getInteger("w"));
+	serial = uint64_t(v.getInteger("serial"));
+	coverage = {Rect(n[0], n[1], n[2], n[3]), Padding(n[4], n[5], n[6], n[7])};
+	return true;
+}
+
+bool validateTextInputOcclusion(const core::TextInputOcclusion &v, Size2 content) {
+	for (auto n :
+			{v.rect.origin.x, v.rect.origin.y, v.rect.size.width, v.rect.size.height, v.insets.top,
+				v.insets.right, v.insets.bottom, v.insets.left, content.width, content.height}) {
+		if (!(n >= 0 && n <= 1'000'000)) {
+			return false;
+		}
+	}
+	return v.rect.origin.x + v.rect.size.width <= content.width
+			&& v.rect.origin.y + v.rect.size.height <= content.height
+			&& v.insets.top + v.insets.bottom <= content.height
+			&& v.insets.left + v.insets.right <= content.width;
+}
+
+Value serializeTextInputHints(uint64_t window, uint64_t serial, const core::TextInputHints &hints) {
+	Value v;
+	v.setInteger(int64_t(window), "w");
+	v.setInteger(1, "v");
+	v.setInteger(int64_t(serial), "serial");
+	v.setInteger(ei(hints.layout), "layout");
+	v.setInteger(ei(hints.flags), "flags");
+	v.setInteger(ei(hints.returnAction), "return");
+	return v;
+}
+
+bool deserializeTextInputHints(const Value &v, uint64_t &window, uint64_t &serial,
+		core::TextInputHints &hints) {
+	if (!v.isDictionary() || v.size() != 6) {
+		return false;
+	}
+	for (auto key : {"w", "v", "serial", "layout", "flags", "return"}) {
+		if (!v.getValue(key).isInteger()) {
+			return false;
+		}
+	}
+	if (v.getInteger("v") != 1 || v.getInteger("w") == 0 || v.getInteger("serial") == 0
+			|| v.getInteger("layout") < 0 || v.getInteger("layout") > 8 || v.getInteger("flags") < 0
+			|| v.getInteger("flags") > 127 || v.getInteger("return") < 0
+			|| v.getInteger("return") > 3) {
+		return false;
+	}
+	// Addresses retain the uint64 bit pattern used by the existing window/request codecs.
+	window = uint64_t(v.getInteger("w"));
+	serial = uint64_t(v.getInteger("serial"));
+	hints = core::TextInputHints{core::TextInputLayout(v.getInteger("layout")),
+		core::TextInputHintFlags(v.getInteger("flags")),
+		core::TextInputReturn(v.getInteger("return"))};
+	return true;
+}
 
 Value serializeTextInputRequest(const core::TextInputRequest &r) {
 	// [text, cursorStart, cursorLength, markedStart, markedLength, serial, type]
@@ -871,6 +980,28 @@ core::SwapchainConfig deserializeSwapchainConfig(const Value &v) {
 // registry id (server -> client). Here the client forwards a runtime material to the server, so the
 // image is keyed by its stable wire index and the server resolves the real image (font atlas / static
 // resource) itself; only the descriptor binding + view info are carried.
+
+bool decodeImageUpload(const Value &v, ImageUpload &out, bool create) {
+	out = ImageUpload();
+	if (!v.isDictionary() || !v.isInteger("window") || v.getInteger("window") <= 0
+			|| !v.isInteger("width") || !v.isInteger("height") || !v.isBytes("pixels")) {
+		return false;
+	}
+	auto w = v.getInteger("width");
+	auto h = v.getInteger("height");
+	if (w <= 0 || h <= 0 || w > 4096 || h > 4096
+			|| uint64_t(w) * uint64_t(h) * 4 > QueueCodec::ResourceUploadMaxBytes
+			|| v.getBytes("pixels").size() != uint64_t(w) * uint64_t(h) * 4
+			|| (!create && (!v.isInteger("image") || v.getInteger("image") <= 0))) {
+		return false;
+	}
+	out.window = uint64_t(v.getInteger("window"));
+	out.image = uint64_t(v.getInteger("image"));
+	out.width = uint32_t(w);
+	out.height = uint32_t(h);
+	out.pixels = v.getBytes("pixels");
+	return true;
+}
 
 Value serializeMaterialImage(const core::MaterialImage &mi) {
 	Value v;
@@ -1518,7 +1649,8 @@ static MaterialImage decodeMaterialImage(const DataValue &in, ObjectFactory &fac
 	// referenced image is not part of any decoded resource.
 	auto imageId = uint64_t(at(in, 0).getInteger());
 	MaterialImage mi;
-	mi.image = factory.resolveImageData(imageId);
+	mi.dynamic = factory.resolveDynamicImage(imageId);
+	mi.image = mi.dynamic ? &mi.dynamic->data : factory.resolveImageData(imageId);
 	mi.sampler = uint16_t(at(in, 2).getInteger());
 	mi.set = uint32_t(at(in, 3).getInteger());
 	mi.descriptor = uint32_t(at(in, 4).getInteger());
@@ -2105,7 +2237,8 @@ static sprt::window::InputEventDataType variantOf(sprt::window::InputEventName e
 	return sprt::window::InputEventInfo[idx].dataType;
 }
 
-static void writeBatchHeader(WireWriter &w, uint64_t windowId, uint16_t recordSize, uint32_t count) {
+static void writeBatchHeader(WireWriter &w, uint64_t windowId, uint16_t recordSize,
+		uint32_t count) {
 	w.writeU64(windowId);
 	w.writeU16(recordSize);
 	w.writeU16(0); // reserved: keeps the count 4-byte aligned and leaves room for a flag
@@ -2138,12 +2271,80 @@ static bool readBatchHeader(BytesViewNetwork &in, uint64_t &outWindowId, uint16_
 
 } // namespace
 
+Value serializeInputTrace(const core::InputTraceBatch &trace) {
+	Value result;
+	result.addInteger(1);
+	result.addInteger(trace.overflow);
+	result.addInteger(int64_t(trace.sent));
+	auto &samples = result.addValue(Value(Value::Type::ARRAY));
+	for (auto &sample : trace.samples) {
+		auto &row = samples.emplace();
+		for (auto value : {sample.source.origin, sample.source.native, sample.source.host,
+				 sample.source.routed, sample.source.forwarded, uint64_t(sample.id),
+				 uint64_t(sample.event), sample.dispatched, sample.handled, sample.acquired,
+				 sample.visitBegin, sample.commandsReady, sample.source.until}) {
+			row.addInteger(int64_t(value));
+		}
+	}
+	return result;
+}
+
+Rc<core::InputTraceBatch> deserializeInputTrace(const Value &value) {
+	if (!value.isArray() || value.size() != 4 || !value.getValue(0).isInteger()
+			|| value.getInteger(0) != 1 || !value.getValue(1).isInteger() || value.getInteger(1) < 0
+			|| uint64_t(value.getInteger(1)) > maxOf<uint32_t>() || !value.getValue(2).isInteger()
+			|| value.getInteger(2) < 0 || !value.getValue(3).isArray()
+			|| value.getValue(3).size() > core::InputTraceBatch::MaxSamples) {
+		return nullptr;
+	}
+	auto result = Rc<core::InputTraceBatch>::alloc();
+	result->overflow = uint32_t(value.getInteger(1));
+	result->sent = uint64_t(value.getInteger(2));
+	for (auto &row : value.getValue(3).asArray()) {
+		if (!row.isArray() || (row.size() != 12 && row.size() != 13)) {
+			return nullptr;
+		}
+		for (auto &v : row.asArray()) {
+			if (!v.isInteger() || v.getInteger() < 0) {
+				return nullptr;
+			}
+		}
+		if (!row.getInteger(0) || uint64_t(row.getInteger(5)) > maxOf<uint32_t>()
+				|| uint64_t(row.getInteger(6)) > maxOf<uint32_t>()) {
+			return nullptr;
+		}
+		core::InputTraceSample sample;
+		sample.source = {uint64_t(row.getInteger(0)), uint64_t(row.getInteger(1)),
+			uint64_t(row.getInteger(2)), uint64_t(row.getInteger(3)), uint64_t(row.getInteger(4))};
+		if (row.size() == 13) {
+			sample.source.until = uint64_t(row.getInteger(12));
+		}
+		if (sample.source.until
+				&& (sample.source.until < sample.source.native
+						|| sample.source.until - sample.source.native > 120'000'000'000)) {
+			return nullptr;
+		}
+		sample.id = uint32_t(row.getInteger(5));
+		sample.event = uint32_t(row.getInteger(6));
+		sample.dispatched = uint64_t(row.getInteger(7));
+		sample.handled = uint64_t(row.getInteger(8));
+		sample.acquired = uint64_t(row.getInteger(9));
+		sample.visitBegin = uint64_t(row.getInteger(10));
+		sample.commandsReady = uint64_t(row.getInteger(11));
+		result->samples.emplace_back(sample);
+	}
+	return result;
+}
+
 void serializeInputEvents(Bytes &out, uint64_t windowId, SpanView<core::InputEventData> events) {
+	const bool traced = sprt::any_of(events.begin(), events.end(),
+			[](const auto &e) { return e.trace.origin != 0; });
+	const auto recordSize = kInputEventRecordSize + (traced ? 48 : 0);
 	out.clear();
-	out.reserve(kBatchHeaderSize + events.size() * kInputEventRecordSize);
+	out.reserve(kBatchHeaderSize + events.size() * recordSize);
 
 	WireWriter w(out);
-	writeBatchHeader(w, windowId, kInputEventRecordSize, uint32_t(events.size()));
+	writeBatchHeader(w, windowId, uint16_t(recordSize), uint32_t(events.size()));
 
 	for (auto &e : events) {
 		w.writeU32(e.id);
@@ -2175,6 +2376,12 @@ void serializeInputEvents(Bytes &out, uint64_t windowId, SpanView<core::InputEve
 			w.writeU64(uint64_t(toInt(e.window.changes)));
 			break;
 		case sprt::window::InputEventDataType::None: w.writeZero(16); break;
+		}
+		if (traced) {
+			for (auto value : {e.trace.origin, e.trace.native, e.trace.host, e.trace.routed,
+					 e.trace.forwarded, e.trace.until}) {
+				w.writeU64(value);
+			}
 		}
 	}
 }
@@ -2221,6 +2428,18 @@ bool deserializeInputEvents(BytesView payload, uint64_t &outWindowId,
 		case sprt::window::InputEventDataType::None:
 			// An unknown event is kept: the dispatcher ignores an out-of-range name.
 			break;
+		}
+		if (recordSize >= kInputEventRecordSize + 40) {
+			r = BytesViewNetwork(record.data() + kInputEventRecordSize,
+					recordSize - kInputEventRecordSize);
+			e.trace.origin = r.readUnsigned64();
+			e.trace.native = r.readUnsigned64();
+			e.trace.host = r.readUnsigned64();
+			e.trace.routed = r.readUnsigned64();
+			e.trace.forwarded = r.readUnsigned64();
+			if (recordSize >= kInputEventRecordSize + 48) {
+				e.trace.until = r.readUnsigned64();
+			}
 		}
 		out.emplace_back(e);
 	}

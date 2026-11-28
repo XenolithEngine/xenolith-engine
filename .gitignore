@@ -4,6 +4,7 @@
 stappler-build
 stappler-build-shared
 stappler-build-static
+/tests/window/stappler-build-minimal
 .DS_Store
 xcuserdata
 **/.idea
@@ -17,3 +18,4 @@ toolchains/hosts
 toolchains/targets
 
 /.build_number
+/tests/window/stappler-build-navigation
