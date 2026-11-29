@@ -122,6 +122,15 @@ public:
 	virtual bool isSuccess() const override;
 
 	void close();
+	void setTransactionLevel(TransactionLevel value) { level = value; }
+	int getLastError() const { return lastError; }
+	void setProgressHandler(int (*fn)(void *), void *arg);
+	bool recoverAutocommit();
+	bool applyMigration(StringView);
+	bool performBound(StringView, SpanView<const Value>,
+			const Callback<void(sql::Result &)> & = nullptr);
+	bool initAdditive(const BackendInterface::Config &, const Map<StringView, const Scheme *> &,
+			const Callback<bool(Handle &)> &);
 
 public: // adapter interface
 	virtual bool init(const BackendInterface::Config &cfg,

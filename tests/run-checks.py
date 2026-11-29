@@ -117,6 +117,7 @@ CLI = [
     ("tests/uilayout", "uilayouttest", [], True),
     ("tests/basic3d", "basic3dtest", [], True),
     ("tests/stappler", "stapplertest", [], True),
+    ("tests/webserver/unit", "webservertest", [], True),
     ("tests/particles", "particlestest", [], True),
     ("tests/vstore", "vstoretest", [], True),
     ("tests/flow", "flowtest", [], True),
@@ -169,6 +170,8 @@ OWES = [
     ("tests/uigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check"]),
     ("runtime/toolchains/replacements/mesa/26.2.3-tau", ["tauwsitest"]),
     ("tests/tau-wsi", ["tauwsitest"]),
+    ("stappler/webserver", ["webservertest"]),
+    ("tests/webserver", ["webservertest"]),
     ("stappler/tess", ["tesstest"]),
     ("stappler/vg", ["tesstest", "stapplertest"]),
     ("stappler/vstore", ["vstoretest", "flowtest"]),
@@ -340,10 +343,11 @@ def select_window(paths):
 
 
 class Job:
-    def __init__(self, name, argv, cwd=ROOT, timeout=1800, requires=None):
+    def __init__(self, name, argv, cwd=ROOT, timeout=1800, requires=None, required=False):
         self.name, self.argv, self.cwd, self.timeout = name, argv, cwd, timeout
         # the binary the job cannot run without: the harness itself, or a window check's own app
         self.requires = requires if requires else (None if argv[0] == sys.executable else argv[0])
+        self.required = required
         self.cost = COST.get(name, 10)
         self.secs, self.rc, self.checks, self.fails = 0.0, None, None, []
 
@@ -387,13 +391,59 @@ def cli_jobs(names=None, console_only=False, gate=False):
         if gate:
             args = args + GATE_ARGS.get(name, [])
         label = name + (" " + " ".join(args) if args else "")
-        jobs.append(Job(label, [binary(proj, name)] + args, cwd=os.path.join(ROOT, proj)))
+        jobs.append(Job(label, [binary(proj, name)] + args, cwd=os.path.join(ROOT, proj),
+                        required=name == "webservertest"))
     if names is None or any(name in names for name in ("uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check")):
         tool = binary("utils/xluigen", "xluigen")
         jobs.append(Job("uigen-cli-check", [sys.executable, os.path.join(ROOT, "tests/uigen/cli-check.py"), tool], requires=tool))
         jobs.append(Job("uigen-generate-check", [sys.executable, os.path.join(ROOT, "tests/uigen/generate-check.py"), tool], requires=tool))
         jobs.append(Job("uigen-preview-check", [sys.executable, os.path.join(ROOT, "tests/uigen/preview-check.py"), tool], requires=tool))
+    if not console_only and (names is None or "webservertest" in names):
+        host = binary("tests/webserver/host", "webserver-host")
+        jobs.append(Job("webserver-functional", [sys.executable,
+                        os.path.join(ROOT, "tests/webserver/functional.py"), host],
+                        requires=host, required=True))
     return jobs
+
+
+def resource_jobs():
+    host = binary("tests/webserver/host", "webserver-host")
+    python = os.environ.get("WS_TLS_PYTHON", os.path.join(
+        ROOT, "tests/webserver/stappler-build/tls-venv/bin/python"))
+    return [Job("webserver-resource", [python,
+                os.path.join(ROOT, "tests/webserver/resource_check.py"), host],
+                requires=host, required=True, timeout=120)]
+
+
+def db_jobs():
+    host = binary("tests/webserver/host", "webserver-host")
+    return [Job("webserver-db", [sys.executable, os.path.join(ROOT, "tests/webserver/db_check.py"), host],
+                requires=host, required=True, timeout=120)]
+
+
+def auth_jobs():
+    host = binary("tests/webserver/host", "webserver-host")
+    python = os.environ.get("WS_TLS_PYTHON", os.path.join(
+        ROOT, "tests/webserver/stappler-build/tls-venv/bin/python"))
+    return [Job("webserver-auth", [python, os.path.join(ROOT, "tests/webserver/auth_check.py"), host],
+                requires=python if not os.path.exists(python) else host, required=True, timeout=120)]
+
+
+def tls_jobs():
+    host = binary("tests/webserver/host", "webserver-host")
+    python = os.environ.get("WS_TLS_PYTHON", os.path.join(
+        ROOT, "tests/webserver/stappler-build/tls-venv/bin/python"))
+    return [Job("webserver-tls", [python, os.path.join(ROOT, "tests/webserver/tls_check.py"), host],
+                requires=python if not os.path.exists(python) else host, required=True, timeout=120)]
+
+
+def quic_jobs():
+    probe = binary("tests/webserver/quic", "quic-probe")
+    python = os.environ.get("WS_QUIC_PYTHON", os.path.join(
+        ROOT, "tests/webserver/stappler-build/h3-venv/bin/python"))
+    # Missing interpreter and missing probe must both produce an explicit failure.
+    return [Job("webserver-quic", [python, os.path.join(ROOT, "tests/webserver/quic_check.py"), probe],
+                requires=python if not os.path.exists(python) else probe, required=True, timeout=120)]
 
 
 def generated_jobs(paths=None):
@@ -427,7 +477,7 @@ def plan(args):
     if args.tier == "console":
         return cli_jobs(console_only=True), "the console harnesses, no window"
     if args.tier == "full":
-        return (cli_jobs(gate=True) + generated_jobs() + window_jobs(window_scripts()),
+        return (cli_jobs(gate=True) + quic_jobs() + tls_jobs() + db_jobs() + auth_jobs() + resource_jobs() + generated_jobs() + window_jobs(window_scripts()),
                 "the gate")
     if args.tier == "suite":
         jobs = []
@@ -436,6 +486,18 @@ def plan(args):
                 jobs += window_jobs(window_scripts())
             elif n in ("cli", "console"):
                 jobs += cli_jobs()
+            elif n == "webserver-resource":
+                jobs += resource_jobs()
+            elif n == "webserver-db":
+                jobs += db_jobs()
+            elif n == "webserver-auth":
+                jobs += auth_jobs()
+            elif n == "webserver-tls":
+                jobs += tls_jobs()
+            elif n == "webserver-quic":
+                jobs += quic_jobs()
+            elif n == "webserver":
+                jobs += cli_jobs(names={"webservertest"})
             elif n in ("generated", "xlkdl"):
                 jobs += generated_jobs()
             else:
@@ -450,6 +512,24 @@ def plan(args):
                        if any(p.startswith(prefix + "/") for p in all_paths)})
     # an example's generated files are owed their check like the engine's
     generated = generated_jobs(all_paths)
+    if any(p.startswith(("stappler/webserver/", "stappler/db/", "tests/webserver/host/",
+                         "tests/webserver/auth_check.py", "tests/webserver/tls_check.py",
+                         "tests/webserver/requirements-tls")) for p in all_paths):
+        generated += auth_jobs()
+    if any(p.startswith(("stappler/webserver/", "stappler/db/", "tests/webserver/host/",
+                         "tests/webserver/db_check.py")) for p in all_paths):
+        generated += db_jobs()
+    if any(p.startswith(("stappler/webserver/", "tests/webserver/tls_check",
+                         "tests/webserver/host/", "tests/webserver/requirements-tls"))
+           for p in all_paths):
+        generated += tls_jobs()
+    if any(p.startswith("tests/webserver/quic") or p in (
+            "tests/webserver/requirements-h3.in", "tests/webserver/requirements-h3.lock")
+           for p in all_paths):
+        generated += quic_jobs()
+    if any(p.startswith(("stappler/webserver/", "stappler/db/", "tests/webserver/host/",
+                         "tests/webserver/resource_check.py")) for p in all_paths):
+        generated += resource_jobs()
     paths = [p for p in all_paths
              if not p.startswith(("docs/", "examples/")) and not p.endswith(".md")]
     if not paths:
@@ -467,7 +547,7 @@ def plan(args):
             if not p.startswith(("tests/", "make/", "toolchains/", "utils/")):
                 wide = p
     if wide:
-        return (cli_jobs() + generated_jobs() + window_jobs(window_scripts()),
+        return (dedup(cli_jobs() + generated_jobs() + generated + window_jobs(window_scripts())),
                 f"{wide} maps to nothing - running everything")
     scripts = select_window(paths)
     if not scripts and any(p.startswith("xenolith/") for p in paths):
@@ -523,6 +603,11 @@ def main():
         return 0
 
     missing = [j for j in jobs if j.requires and not os.path.exists(j.requires)]
+    mandatory = [j for j in missing if j.required]
+    for j in mandatory:
+        print(f"RED required binary not built: {j.name} ({os.path.relpath(j.requires, ROOT)})")
+    if mandatory:
+        return len(mandatory)
     for j in missing:
         print(f"! not built, skipped: {j.name} ({os.path.relpath(j.requires, ROOT)})")
     jobs = [j for j in jobs if j not in missing]

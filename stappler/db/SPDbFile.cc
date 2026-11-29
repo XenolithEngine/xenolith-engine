@@ -182,6 +182,7 @@ bool File::validateFileField(const ApplicationInterface *app, const Field &field
 }
 
 Value File::createFile(const Transaction &t, const Field &f, InputFile &file) {
+	if (t.getAdapter().getApplicationInterface()->usesManagedFiles()) { return Value(); }
 	auto scheme = t.getAdapter().getApplicationInterface()->getFileScheme();
 	Value fileData;
 	fileData.setString(file.type, "type");
@@ -213,6 +214,7 @@ Value File::createFile(const Transaction &t, const Field &f, InputFile &file) {
 
 Value File::createFile(const Transaction &t, const StringView &type, const StringView &path,
 		int64_t mtime) {
+	if (t.getAdapter().getApplicationInterface()->usesManagedFiles()) { return Value(); }
 	auto scheme = t.getAdapter().getApplicationInterface()->getFileScheme();
 	Value fileData;
 	filesystem::Stat stat;
@@ -262,6 +264,7 @@ Value File::createFile(const Transaction &t, const StringView &type, const Strin
 
 Value File::createFile(const Transaction &t, const StringView &type, const BytesView &data,
 		int64_t mtime) {
+	if (t.getAdapter().getApplicationInterface()->usesManagedFiles()) { return Value(); }
 	auto scheme = t.getAdapter().getApplicationInterface()->getFileScheme();
 	auto size = data.size();
 
@@ -474,6 +477,7 @@ static Map<String, String> writeImages(const ApplicationInterface *app, const Fi
 #endif
 
 Value File::createImage(const Transaction &t, const Field &f, InputFile &file) {
+	if (t.getAdapter().getApplicationInterface()->usesManagedFiles()) { return Value(); }
 	Value ret;
 
 #if MODULE_STAPPLER_BITMAP
@@ -500,6 +504,7 @@ Value File::createImage(const Transaction &t, const Field &f, InputFile &file) {
 
 Value File::createImage(const Transaction &t, const Field &f, const StringView &type,
 		const BytesView &data, int64_t mtime) {
+	if (t.getAdapter().getApplicationInterface()->usesManagedFiles()) { return Value(); }
 	Value ret;
 
 #if MODULE_STAPPLER_BITMAP
@@ -528,6 +533,7 @@ bool File::removeFile(const ApplicationInterface *app, const Value &val) {
 	return removeFile(app, id);
 }
 bool File::removeFile(const ApplicationInterface *app, int64_t id) {
+	if (app->usesManagedFiles()) { return id != 0; }
 	if (id) {
 		auto filePath = File::getFilesystemPath(app, id);
 		filesystem::remove(FileInfo{filePath});
@@ -550,10 +556,9 @@ bool File::purgeFile(const Transaction &t, const Value &val) {
 bool File::purgeFile(const Transaction &t, int64_t id) {
 	if (id) {
 		if (auto scheme = t.getAdapter().getApplicationInterface()->getFileScheme()) {
-			Worker(*scheme, t).remove(id);
-			auto filePath = File::getFilesystemPath(t.getAdapter().getApplicationInterface(), id);
-			filesystem::remove(FileInfo{filePath});
-			return true;
+			auto app = t.getAdapter().getApplicationInterface();
+			const auto removed = Worker(*scheme, t).remove(id);
+			return app->usesManagedFiles() ? removed : removeFile(app, id);
 		}
 	}
 	return false;

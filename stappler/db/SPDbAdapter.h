@@ -86,6 +86,10 @@ public:
 	virtual void pushErrorMessage(Value &&) const;
 	virtual void pushDebugMessage(Value &&) const;
 
+	virtual bool usesManagedFiles() const { return false; }
+	virtual Value createManagedFile(const Transaction &, const Field &, const InputFile &) const {
+		return Value();
+	}
 	virtual db::InputFile *getFileFromContext(int64_t id) const { return nullptr; }
 	virtual int64_t getUserIdFromContext() const { return 0; }
 

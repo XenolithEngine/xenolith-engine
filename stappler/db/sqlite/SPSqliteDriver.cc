@@ -121,7 +121,10 @@ Driver *Driver::open(pool_t *pool, ApplicationInterface *app, StringView path) {
 
 	if (l) {
 		if (l->_initialize() == SQLITE_OK) {
-			return new (sprt::nothrow) Driver(pool, app, path, l);
+			if (auto driver = new (sprt::nothrow) Driver(pool, app, path, l)) {
+				return driver;
+			}
+			DriverLibStorage::getInstance()->closeLib(l);
 		} else {
 			log::source().error("sqlite::Driver", "sqlite3_initialize failed");
 			DriverLibStorage::getInstance()->closeLib(l);
@@ -131,7 +134,7 @@ Driver *Driver::open(pool_t *pool, ApplicationInterface *app, StringView path) {
 	return nullptr;
 }
 
-Driver::~Driver() { _handle->_shutdown(); }
+Driver::~Driver() = default;
 
 bool Driver::init(Handle handle, const Vector<StringView> &) { return true; }
 
@@ -271,6 +274,7 @@ static Driver::Handle Driver_setupDriver(const Driver *d, DriverSym *_handle, po
 #if DEBUG
 				log::source().debug("pq::Handle", EncodeFormat::Pretty, info);
 #endif
+				success = false;
 				break;
 			}
 
@@ -283,12 +287,15 @@ static Driver::Handle Driver_setupDriver(const Driver *d, DriverSym *_handle, po
 				log::source().debug("pq::Handle", EncodeFormat::Pretty, info);
 #endif
 				_handle->finalize(stmt);
+				success = false;
 				break;
 			}
 
 			success = ResultCursor::statusIsSuccess(err);
 			_handle->finalize(stmt);
 		}
+
+		if (!success) { _handle->close(db); return Driver::Handle(nullptr); }
 
 		auto mem = pool::palloc(p, sizeof(DriverHandle));
 		auto h = new (mem) DriverHandle;
@@ -364,6 +371,12 @@ static Driver::Handle Driver_setupDriver(const Driver *d, DriverSym *_handle, po
 
 		h->mutex.unlock();
 
+		if (!h->oidQuery || !h->wordsQuery) {
+			if (h->oidQuery) { h->sym->finalize(h->oidQuery); }
+			if (h->wordsQuery) { h->sym->finalize(h->wordsQuery); }
+			h->sym->close(h->conn);
+			return Driver::Handle(nullptr);
+		}
 		pool::pre_cleanup_register(p, [h] {
 			if (h->oidQuery) {
 				h->sym->finalize(h->oidQuery);
@@ -377,6 +390,7 @@ static Driver::Handle Driver_setupDriver(const Driver *d, DriverSym *_handle, po
 		return Driver::Handle(h);
 	}
 
+	if (db) { _handle->close(db); }
 	return Driver::Handle(nullptr);
 }
 
@@ -521,9 +535,8 @@ Driver::Driver(pool_t *pool, ApplicationInterface *app, StringView mem, DriverSy
 	_handle = sym;
 	_driverPath = mem.pdup();
 
-	pool::cleanup_register(pool, [this] {
-		DriverLibStorage::getInstance()->closeLib(_handle);
-		_handle = nullptr;
+	pool::cleanup_register(pool, [sym] {
+		DriverLibStorage::getInstance()->closeLib(sym);
 	});
 
 	auto it = _customFields.emplace(FieldIntArray::FIELD_NAME, CustomFieldInfo{});

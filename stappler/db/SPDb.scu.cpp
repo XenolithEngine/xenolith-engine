@@ -56,14 +56,16 @@ THE SOFTWARE.
 namespace STAPPLER_VERSIONIZED stappler::db {
 
 InputFile::InputFile(String &&name, String &&type, String &&enc, String &&orig, size_t s,
-		int64_t id)
+		int64_t id, bool prepared)
 : name(sp::move(name))
 , type(sp::move(type))
 , encoding(sp::move(enc))
 , original(sp::move(orig))
 , writeSize(0)
 , headerSize(s)
+, prepared(prepared)
 , id(id) {
+	if (prepared) { return; }
 	file = filesystem::File::open_tmp(config::UPLOAD_TMP_FILE_PREFIX,
 			filesystem::OpenFlags::Read | filesystem::OpenFlags::Write);
 	path = file.path();
@@ -71,7 +73,7 @@ InputFile::InputFile(String &&name, String &&type, String &&enc, String &&orig, 
 
 InputFile::~InputFile() { close(); }
 
-bool InputFile::isOpen() const { return file.is_open(); }
+bool InputFile::isOpen() const { return prepared || file.is_open(); }
 
 size_t InputFile::write(const char *s, size_t n) {
 	auto tmp = s;
@@ -85,7 +87,10 @@ size_t InputFile::write(const char *s, size_t n) {
 	return file.xsputn(s, n);
 }
 
-void InputFile::close() { file.close_remove(); }
+void InputFile::close() {
+	prepared = false;
+	file.close_remove();
+}
 
 bool InputFile::save(const FileInfo &ipath) const {
 	return const_cast<filesystem::File &>(file).close_rename(ipath);

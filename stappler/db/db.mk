@@ -35,11 +35,14 @@ MODULE_STAPPLER_DB_SHARED_CONSUME := \
 
 MODULE_STAPPLER_DB_SHARED_DEPENDS_ON := stappler_bitmap
 
+# Resolve after the application's module graph is known.
+ifeq ($(TARGET_SYSTEM),Linux)
+MODULE_STAPPLER_DB_GENERAL_CXXFLAGS = $(if $(filter stappler_webserver,$(GLOBAL_MODULES)),-DSTAPPLER_SQLITE_LINKED)
+endif
 ifdef MACOS
-# Use platform version
-MODULE_STAPPLER_DB_LIBS :=
-MODULE_STAPPLER_DB_GENERAL_CXXFLAGS += -DSTAPPLER_SQLITE_LINKED
-MODULE_STAPPLER_DB_GENERAL_LDFLAGS += -lsqlite3
+MODULE_STAPPLER_DB_LIBS = $(if $(filter stappler_webserver,$(GLOBAL_MODULES)),-l:libsqlite3.a)
+MODULE_STAPPLER_DB_GENERAL_CXXFLAGS := -DSTAPPLER_SQLITE_LINKED
+MODULE_STAPPLER_DB_GENERAL_LDFLAGS = $(if $(filter stappler_webserver,$(GLOBAL_MODULES)),,-lsqlite3)
 endif
 
 #spec

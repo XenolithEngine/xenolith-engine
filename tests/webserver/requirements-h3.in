@@ -1,0 +1,2 @@
+# Independent HTTP/3 client for the functional test suite; Python >=3.10.
+aioquic==1.9.2

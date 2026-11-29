@@ -12,6 +12,7 @@ runner that decides all three.*
 tests/run-checks.py                  # FAST    - what the working tree's diff can break
 tests/run-checks.py console          # CONSOLE - the six console harnesses, no window at all
 tests/run-checks.py suite window     # every headless window check
+tests/run-checks.py suite webserver  # embedded TCP lifecycle and real-client functional checks
 tests/run-checks.py suite generated  # every committed generated file against its generator
 tests/run-checks.py full             # THE GATE - every console harness and every window check
 tests/run-checks.py --list           # the plan, without running it
@@ -126,3 +127,13 @@ navigation/event and preview publication jobs run in `console`/`full`. The nativ
 missing when that variant has not been built. This fixture is independent of the
 default rendering/control stand. Run the Chromium scenario comparison separately
 at both extents as documented in [xluigen](../../utils/xluigen/README.md).
+
+## Embedded webserver
+
+Build `tests/webserver/unit` and `tests/webserver/host` through xenolith-cli first.
+`webservertest` participates in the console tier; `suite webserver` runs it together
+with `tests/webserver/functional.py`. Changes under `stappler/webserver` or
+`tests/webserver` select both jobs in fast. Both are included in full. Their own
+missing binaries are errors, rather than skips. See
+[the webserver test guide](../../tests/webserver/README.adoc) for the host protocol
+and the Linux/macOS build targets.

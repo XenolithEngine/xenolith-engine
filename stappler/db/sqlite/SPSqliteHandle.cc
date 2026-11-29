@@ -334,6 +334,9 @@ bool Handle::selectQuery(const sql::SqlQuery &query,
 	auto err = driver->getHandle()->prepare((sqlite3 *)conn.get(), queryString.data(),
 			int(queryString.size()), 0, &stmt, nullptr);
 	if (err != SQLITE_OK) {
+		if (!lastError) {
+			lastError = err;
+		}
 		auto info = driver->getInfo(conn, err);
 		info.setString(query.getQuery().str(), "query");
 #if DEBUG
@@ -366,6 +369,9 @@ bool Handle::selectQuery(const sql::SqlQuery &query,
 
 	err = driver->getHandle()->step(stmt);
 	if (err != SQLITE_OK && err != SQLITE_DONE && err != SQLITE_ROW) {
+		if (!lastError) {
+			lastError = err;
+		}
 		auto info = driver->getInfo(conn, err);
 		info.setString(query.getQuery().str(), "query");
 #if DEBUG
@@ -398,7 +404,7 @@ bool Handle::performSimpleQuery(const StringView &query,
 
 	const char *outPtr = query.data();
 	bool success = true;
-	while (outPtr && *outPtr != 0 && success) {
+	while (outPtr && size_t(outPtr - queryData.data()) < queryData.size() && success) {
 		auto size = queryData.size() - (outPtr - queryData.data());
 		StringView nextQuery(outPtr, size);
 		nextQuery.skipChars<StringView::WhiteSpace>();
@@ -412,6 +418,9 @@ bool Handle::performSimpleQuery(const StringView &query,
 		if (err != SQLITE_OK) {
 			auto len = outPtr - nextQuery.data();
 			StringView performedQuery(nextQuery.data(), len);
+			if (!lastError) {
+				lastError = err;
+			}
 			auto info = driver->getInfo(conn, err);
 			info.setString(performedQuery, "query");
 #if DEBUG
@@ -427,9 +436,14 @@ bool Handle::performSimpleQuery(const StringView &query,
 			return false;
 		}
 
+		if (!stmt) { continue; }
+
 		err = driver->getHandle()->step(stmt);
 
 		if (err != SQLITE_OK && err != SQLITE_DONE && err != SQLITE_ROW) {
+			if (!lastError) {
+				lastError = err;
+			}
 			auto info = driver->getInfo(conn, err);
 			info.setString(nextQuery, "query");
 #if DEBUG
@@ -463,6 +477,9 @@ bool Handle::performSimpleSelect(const StringView &query,
 	auto err = driver->getHandle()->prepare((sqlite3 *)conn.get(), query.data(), int(query.size()),
 			0, &stmt, nullptr);
 	if (err != SQLITE_OK) {
+		if (!lastError) {
+			lastError = err;
+		}
 		auto info = driver->getInfo(conn, err);
 		info.setString(query, "query");
 #if DEBUG
@@ -479,6 +496,14 @@ bool Handle::performSimpleSelect(const StringView &query,
 	}
 
 	err = driver->getHandle()->step(stmt);
+	if (!ResultCursor::statusIsSuccess(err)) {
+		if (!lastError) {
+			lastError = err;
+		}
+		driver->getHandle()->finalize(stmt);
+		cancelTransaction();
+		return false;
+	}
 
 	ResultCursor cursor(driver, conn, Driver::Result(stmt), err);
 	db::sql::Result ret(&cursor);
@@ -487,6 +512,83 @@ bool Handle::performSimpleSelect(const StringView &query,
 }
 
 bool Handle::isSuccess() const { return ResultCursor::statusIsSuccess(lastError); }
+
+void Handle::setProgressHandler(int (*fn)(void *), void *arg) {
+	driver->getHandle()->_progress_handler(static_cast<sqlite3 *>(conn.get()), fn ? 1'000 : 0, fn,
+			arg);
+}
+
+bool Handle::recoverAutocommit() {
+	auto db = static_cast<sqlite3 *>(conn.get());
+	if (driver->getHandle()->_get_autocommit(db)) {
+		return true;
+	}
+	transactionStatus = TransactionStatus::None;
+	return performSimpleQuery("ROLLBACK") && driver->getHandle()->_get_autocommit(db);
+}
+
+bool Handle::performBound(StringView sql, SpanView<const Value> args,
+		const Callback<void(sql::Result &)> &read) {
+	if (!conn.get() || getTransactionStatus() == TransactionStatus::Rollback) { return false; }
+	auto sym = driver->getHandle();
+	sqlite3_stmt *stmt = nullptr;
+	auto rc = sym->prepare(static_cast<sqlite3 *>(conn.get()), sql.data(), int(sql.size()),
+			0, &stmt, nullptr);
+	int index = 0;
+	for (const auto &value : args) {
+		if (rc != SQLITE_OK) { break; }
+		++index;
+		if (value.isInteger()) {
+			rc = sym->_bind_int64(stmt, index, value.getInteger());
+		} else if (value.isString()) {
+			const auto &str = value.getString();
+			rc = sym->_bind_text(stmt, index, str.data(), int(str.size()), SQLITE_STATIC);
+		} else if (value.isBytes()) {
+			const auto &bytes = value.getBytes();
+			rc = sym->_bind_blob(stmt, index, bytes.empty() ? static_cast<const void *>("") : bytes.data(),
+					int(bytes.size()), SQLITE_STATIC);
+		} else {
+			rc = SQLITE_MISMATCH;
+		}
+	}
+	if (rc == SQLITE_OK && stmt) { rc = sym->step(stmt); }
+	if (rc == SQLITE_ROW && read) {
+		ResultCursor cursor(driver, conn, Driver::Result(stmt), rc);
+		db::sql::Result result(&cursor);
+		read(result);
+		rc = cursor.getError();
+		stmt = nullptr;
+	}
+	if (stmt) { sym->finalize(stmt); }
+	if (!ResultCursor::statusIsSuccess(rc)) {
+		if (!lastError) { lastError = rc; }
+		cancelTransaction();
+		return false;
+	}
+	return true;
+}
+
+bool Handle::applyMigration(StringView sql) {
+	auto db = static_cast<sqlite3 *>(conn.get());
+	auto sym = driver->getHandle();
+	if (sym->_set_authorizer(db,
+				+[](void *, int code, const char *, const char *, const char *, const char *) {
+		switch (code) {
+		case SQLITE_TRANSACTION:
+		case SQLITE_SAVEPOINT:
+		case SQLITE_ATTACH:
+		case SQLITE_DETACH:
+		case SQLITE_PRAGMA: return SQLITE_DENY;
+		default: return SQLITE_OK;
+		}
+	}, nullptr)
+			!= SQLITE_OK) {
+		return false;
+	}
+	auto result = performSimpleQuery(sql);
+	sym->_set_authorizer(db, nullptr, nullptr);
+	return result;
+}
 
 bool Handle::beginTransaction() {
 	if (transactionStatus != db::TransactionStatus::None) {

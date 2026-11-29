@@ -1,0 +1,496 @@
+= Контракты встраиваемого вебсервера
+:toc:
+
+Статус: контракт WS-0 для реализации WS-1–WS-12 из link:../../webserver-plan.md[плана].
+Публичные C++ headers и реализация сервера появляются на WS-1; этот документ фиксирует
+их семантику. Поддерживаемые цели — Linux/glibc и macOS. Используется существующий
+`sprt::dispatch::Looper`; второй event loop и зависимости от GUI/Apache не вводятся.
+
+== Публичные типы и конфигурация
+
+Namespace — `STAPPLER_VERSIONIZED stappler::web`, модуль — `stappler_webserver`.
+Ref-counted Server создаётся через `Rc<Server>::create(ServerConfig &&)`.
+Конфигурация перемещается в сервер и становится неизменяемой. Ошибки содержимого
+конфигурации возвращаются через start completion, без неявных defaults для TLS/DB путей.
+
+[cols="1,3"]
+|===
+| Тип | Контракт
+
+| `ServerConfig`
+| Control Looper, ingress policy, execution mode, endpoints, hosts/components,
+TLS identities, workers, DB/storage, limits и timeouts. Все строки и коллекции имеют
+собственное владение; конфигурация не сохраняет views на данные вызывающего приложения.
+
+| `EndpointConfig`
+| Уникальный строковый ID, `EndpointProtocol`, `dispatch::SocketAddress`, host IDs,
+TLS identity ID для HTTPS/H3. Численные IPv4/IPv6, включая port 0; DNS/IPv6 zone ID
+не поддерживаются. UDP Datagram и QUIC не разделяют один binding.
+
+| `EndpointProtocol`
+| `Http`, `Https`, `Http3`, `Datagram`. Выбор протокола явный: TCP не определяет HTTP
+против HTTPS по первым байтам. HTTP и HTTPS имеют независимые listeners.
+
+| `IngressConfig`
+| `Borrowed` с сильной ссылкой на Looper приложения либо `Owned` с параметрами нового
+сетевого потока. Один ingress обслуживает все listeners экземпляра Server.
+Control Looper обязателен и принадлежит приложению.
+
+| `ExecutionMode`
+| `Inline`, `ConnectionWorker`, `LogicWorker`. Для первых двух transport state принадлежит
+соответственно ingress или connection worker; LogicWorker оставляет transport на ingress.
+
+| `WorkerConfig`
+| Предоставленные приложением executor/worker Loopers либо число собственных workers.
+ConnectionWorker требует хотя бы один worker Looper; LogicWorker — реальный executor.
+Отсутствие workers является ошибкой, а не неявным выполнением на ingress.
+
+| `DatagramDelivery`
+| `Inline` или `Worker`, независимо от HTTP execution mode. Worker получает owned payload,
+peer/local address, interface/ECN metadata и cancellation token. Физический UDP socket
+остаётся на ingress; ответа нет, пока handler явно не вызвал send.
+
+| `TlsIdentity`
+| ID, PEM chain и private key как owned bytes, SNI host names. Файлы читает приложение
+или тестовый host до создания config. Проверка соответствия ключа и сертификата — до Ready.
+
+| `HostConfig`
+| Уникальный ID, допустимые authorities, components/routes и регистрация DB schemes.
+Неизвестный Host/authority отклоняется; адрес слушателя не определяет пользователя/роль.
+
+| `DatabaseConfig`
+| SQLite path, migrations/schema registry, размер ограниченной очереди, deadline ожидания.
+Начальный backend — один DB executor с одним writer connection, WAL/private cache.
+
+| `StorageConfig`
+| Канонические storage/staging roots, quota и максимальный размер файла. Staging и final
+должны находиться на одной файловой системе для атомарной публикации.
+|===
+
+Default execution mode — Inline. Default ingress — Owned; на macOS выбирается KQueue,
+на Linux — io_uring с epoll fallback. Borrowed Looper не переконфигурируется. Если его
+backend не обеспечивает необходимые операции, start возвращает UnsupportedBackend;
+таймерный socket probe CFRunLoop не считается подходящим для серверного профиля.
+Native CF bridge добавляется на WS-11.
+
+Endpoint list по умолчанию пуст; запуск без listeners является ошибкой. При строковой
+конфигурации test host отсутствующий address означает loopback, отсутствующий port — 0.
+Wildcard разрешён только явным address. HTTP/3 включается только явным endpoint.
+На shared bindings TCP/UDP можно использовать одинаковый численный port; согласование
+ephemeral port при таком запросе является единой startup-операцией с rollback.
+
+TLS profile — TLS 1.3. Для TCP допускается явный compatibility profile с минимумом 1.2;
+он не включается автоматически. H3 требует 1.3. TCP ALPN выбирает только `http/1.1`, UDP —
+`h3`; TCP без ALPN обслуживается как H1. Предложение только неподдержанных ALPN завершается
+ошибкой negotiation. HTTP/2, CONNECT, 0-RTT и server push не поддерживаются.
+
+Limits — обязательные конечные положительные значения либо документированный default:
+
+[cols="2,1"]
+|===
+| Ограничение | Default
+| Connections / simultaneous handshakes | 1024 / 128
+| Request streams на H3 connection | 64
+| URL / headers на request | 8 KiB / 64 KiB
+| Wire body / decoded body на request | 64 MiB / 64 MiB
+| Expansion ratio входного content decoding | 64
+| Multipart parts / files | 256 / 16
+| File bytes / общий staging quota | 64 MiB / 1 GiB
+| Очередь output на connection / всё output сервера | 1 MiB / 64 MiB
+| Handoff / logic / DB outstanding jobs | 256 / 256 / 256
+| UDP ingress→worker и worker→egress | 1024 packets и 4 MiB на очередь
+| Handshake / headers / body progress deadline | 10 s / 15 s / 30 s
+| Keep-alive / handler / DB wait deadline | 30 s / 30 s / 5 s
+| Graceful stop default | 10 s
+|===
+
+Все лимиты конфигурируются приложением. Байтовый и количественный предел очереди
+применяются совместно. Значения по умолчанию — политика начального выпуска, не измеренные
+характеристики производительности. Elapsed deadlines используют монотонные часы.
+
+== Lifecycle и ошибки
+
+Публичные операции:
+
+[source,cpp]
+----
+Status Server::startAsync(Function<void(StartResult)> &&completion);
+Status Server::stopAsync(TimeInterval timeout, Function<void(StopResult)> &&completion);
+Status Server::whenDrained(Function<void()> &&completion);
+ServerState Server::getState() const;
+----
+
+Методы разрешено вызывать с любого потока. Возвращённый Status сообщает принятие команды;
+при отказе в принятии callback не сохраняется и не вызывается. После принятия callback
+вызывается ровно один раз, отложенно на Control Looper, включая ошибку старта/остановки.
+Control Looper должен работать до всех completions; это обязанность встраивающего приложения.
+Callbacks не вызываются внутри соответствующего публичного вызова.
+
+`StartResult` содержит status, описание ошибки, endpoint ID при ошибке, фактические bound
+addresses и `ServerCapabilities`. Последние перечисляют backend, доступные протоколы,
+TLS/compression/UDP metadata capabilities. Для неудачного старта bound endpoints не публикуются.
+`StopResult` содержит status, `drained` и число отменённых requests/connections/jobs.
+По deadline отменяются I/O и ещё не начатые jobs; callback возвращает Timeout и drained=false,
+если начатые callbacks ещё работают. Произвольный пользовательский callback принудительно
+не прерывается. Server остаётся Draining, удерживает leases выполняющихся операций и owned
+workers; их освобождение происходит после фактического выхода всех callbacks.
+`whenDrained` уведомляет об этом окончательном состоянии на Control Looper. Его разрешено
+регистрировать до stop; после Stopped callback также вызывается отложенно.
+
+Состояния: Created → Starting → Ready → Draining → Stopped; ошибка старта → Failed.
+Ready наступает только после components/schema initialization и открытия всех endpoints.
+Stop в Starting отменяет start с ErrorCancelled и завершает очистку; stop в Created или
+Failed также приводит к Stopped. Повторный start того же объекта отвергается. Параллельные
+stop объединяют очистку, сохраняют каждый принятый callback и используют самый ранний
+deadline. Stop уже остановленного объекта отложенно возвращает успешный результат.
+
+Ошибки различают InvalidConfig, UnsupportedPlatform, UnsupportedBackend, MissingCapability,
+BindFailed, TlsIdentityInvalid, DatabaseFailed, QueueFull, Cancelled, Timeout и IoError;
+они отображаются на существующий `sprt::Status`, сохраняя категорию в result.
+Partial start закрывает уже созданные listeners, DB handles и owned workers.
+Вызовы `exit`, смена cwd, signal handlers, остановка borrowed Looper и глобальное завершение
+OpenSSL/SQLite запрещены. Destructor не выполняет блокирующее ожидание; приложение обязано
+дождаться drained=true либо whenDrained до освобождения связанных borrowed executors/Looper.
+Завершение stop с Timeout само по себе не является разрешением освобождать эти ресурсы.
+
+== Владение и потоки
+
+Один ingress принимает все TCP connections. ConnectionWorker выбирается round-robin при
+accept, получает единственный runtime token и регистрирует socket до reads/TLS.
+Передача `Rc<StreamHandle>` не заменяет handoff; миграции работающего TCP state нет.
+Для QUIC ingress маршрутизирует датаграммы по CID закреплённому owner worker. Этот worker
+последовательно ведёт SSL/ngtcp2/nghttp3; ingress выполняет UDP send/receive через bounded
+mailboxes. Изменение адреса клиента не меняет owner.
+
+`ClientContext` — metadata соединения, host/server references и transport cancellation.
+`RequestContext` — request ID/generation, metadata, user/session snapshot, body/response
+channels и cancellation. HTTP/1.1 создаёт отдельный context для каждого запроса;
+HTTP/3 — для каждого request stream. Активная Transaction в ClientContext не хранится.
+
+Все callbacks входят в scoped request/host context и снимают его на любом выходе.
+Pool одного исполнителя не используется одновременно другим. Между потоками передаются
+owned immutable snapshots, ref-counted byte buffers и token/generation; views на буфер
+чтения, cursor и активный db::Adapter не передаются. После cancel worker может завершить
+безопасную локальную очистку, но не публикует response к прежнему generation.
+
+ResponseWriter имеет write/finish/cancel и уведомление writable. Запись сообщает число
+принятых bytes; непоместившийся остаток сохраняет producer. Буфер удерживается до явного
+освобождения транспортом, для H3 — до соответствующего ack/release. Нулевая готовность
+не означает EOF. Backpressure распространяется через compression и body parsing;
+keep-alive/pipelining H1 сохраняет порядок ответов. Первый вариант исполняет H1 requests
+последовательно с ограниченным read-ahead.
+
+== DB и сессии
+
+Host bridge реализует существующий `db::ApplicationInterface`; singleton текущего запроса
+не вводится. API выполнения DB-работы принимает подготовленный owned input, callback
+`const db::Transaction &` на DB executor и owned-result continuation на request owner.
+Внутри callback не допускается await/переключение исполнителя; cursor и Transaction
+не сохраняются после возврата. Blocking SQL и filesystem work не выполняются на ingress/GUI.
+
+Атомарные связанные изменения Resource и сессии коммитятся одним unit of work.
+Conflict версии сессии откатывает обе mutation. Независимые unit of work одного HTTP запроса
+обозначаются явно и не превращаются в одну транзакцию на весь async request.
+Session save и критичные DB/filesystem результаты завершаются до успешных response headers.
+После начала streaming ответа статус уже не заменяется: поздняя ошибка закрывает stream
+или передаётся по явно заданному формату прикладного потока.
+
+Отмена до commit → rollback; после commit → операция остаётся совершённой.
+Автоматический повтор всего запроса запрещён. Retry DB-транзакции разрешён лишь для callback,
+явно помеченного repeatable и не выполняющего внешних побочных эффектов. BUSY/LOCKED и очередь
+имеют deadline; ожидание не блокирует сетевой Looper. Shutdown ждёт завершения активного
+scope до deadline, затем уведомляет о Timeout и продолжает безопасный drain с живыми leases;
+поздний result не обращается к уничтоженному RequestContext.
+
+Для серверного профиля выбрана SDK SQLite на обеих платформах. На WS-0 проверяются её
+архив и capabilities. Настраиваемый provider для `stappler_db` реализуется на WS-6;
+системный macOS provider существующих приложений пока не меняется. Инициализация и shutdown
+SQLite должны принадлежать общему library lifecycle всех DB-потребителей, а не отдельному Server.
+
+Session ID случаен, состояние хранится в SQLite и имеет optimistic version. Save/touch/revoke
+явные; destructor выполняет только cleanup. Logout не может быть отменён stale save.
+Cookies: HttpOnly, SameSite=Lax, Secure для HTTPS; вход через незащищённый HTTP разрешается
+только конфигурацией приложения. Cookie-authenticated mutation требует CSRF token.
+Session identity не зависит от версии HTTP, IP и QUIC CID. Старые cookies инвалидируются;
+прототипный debug `localhost?admin` не переносится. UTC expiry хранится в микросекундах
+с явным преобразованием, без смешения seconds/toMicros.
+
+== Совместимость Resource API
+
+Источник — `extra/webserver/webserver/{request,resource,filter}` прототипа. Сборка не зависит
+от соседнего checkout. На WS-8 переносится проверенный корпус обычных запросов; Apache
+phase hooks адаптируются к transport-independent pipeline.
+
+[cols="2,3,2"]
+|===
+| Операция | Сохраняемая семантика | Начальный статус
+| Collection/object addressing | Scheme route, `id<N>`, alias, select predicates | Включено
+| GET / HEAD | Object/set representation, query options, HEAD без body | Включено
+| POST / PUT / PATCH / DELETE | Создание, замена/изменение/удаление согласно Resource subtype | Включено
+| Property / array / set / object field | Выборка и допустимые mutation типа поля, references/relations | Включено
+| Query | Filters, ordering, limit/offset, first/last, field selection/resolve, count | Включено
+| Pagination | Имеющиеся Resource/query continuation semantics | Включено
+| File | Multipart upload, `db::InputFile`, metadata, download и permissions | Включено
+| Access/errors | Проверки scheme/field роли, validation, not-found и запрещённые операции | Включено
+| Response envelope | Формат data/errors и значения обычных Resource результатов | Сохраняется
+| `GET?METHOD=DELETE` и POST overrides | Старое изменение метода через query | Опционально по маршруту. GET→DELETE требует действующей сессии и CSRF-заголовка
+| Debug `localhost?admin` | Повышение роли без authentication | Удалено
+| Cookie/session encoding | Протоколозависимые tokens и destructor save | Новый формат
+| Cookie-authenticated mutation | Явная проверка CSRF token | Новый auth contract
+| Templates, admin tools, WebSocket, Wasm | Прототипные дополнительные подсистемы | Отложено
+|===
+
+=== Подключение Resource API
+
+`HostConfig::resources` принимает `ResourceRoute` с префиксом и именем схемы SQLite.
+Карта `schemes` задаёт псевдонимы схем для группового маршрута чтения. Приложение
+может задать начальный фильтр, политику сессии и роли на маршруте. Проверки схемы
+и полей применяются внутри транзакции с ролью текущего запроса.
+
+`DatabaseConfig::storage` задаёт абсолютные пути к существующим приватным каталогам
+`root` и `stagingRoot` и максимальный размер файла. При первом запуске сервер
+связывает оба каталога с идентификатором базы. Каталоги должны быть принадлежащими
+процессу, с правами 0700, без симлинков и на одном томе.
+
+Сервер разбирает multipart после декодирования Content-Encoding. Запись,
+преобразование изображений и чтение файла по кредиту HTTP выполняет файловый
+worker. После синхронизации содержимого сервер публикует его атомарной жёсткой
+ссылкой под случайным внутренним ключом и синхронизирует каталог. Транзакция
+SQLite фиксирует реестр, Resource-мутацию и обновление сессии. На restart
+реестр определяет видимые файлы и позволяет убрать сироты. Триггеры заносят
+удалённые ссылки в очередь уборки. Открытый дескриптор удерживает данные до
+окончания скачивания.
+
+Файловое поле ресурса поддерживает HEAD, условные запросы и один диапазон
+в identity representation. Формат загрузки файла — multipart или сырое тело
+файлового поля. Загрузки используют новое хранилище. Старый каталог uploads
+можно импортировать средствами приложения.
+
+== Проверка комплектации WS-0
+
+`tests/thirdparty/webserver-capabilities.py` строит probes через xenolith-cli и получает
+effective target/sysroot/compiler/executable непосредственно из build graph. Registry CLI
+может указывать другой checkout, поэтому его пути не используются как доказательство.
+JSON содержит SHA256 target.mk/headers/archives/executable, recipe/header/runtime versions,
+каждую assertion, build/run logs и отдельный статус native execution.
+
+Версии установленного SDK могут отставать от `runtime/toolchains/src.mk`: это фиксируется
+полем recipe_matches_observed, но само по себе не требует обновления SDK. Несовпадение
+headers и реально связанных libraries — ошибка. Public Brotli headers не экспортируют
+версию: header остаётся null, сверяются encoder/decoder и проверяется streaming ABI.
+
+Обязательны TLS 1.3 handshake; прямое создание server SSL и регистрация QUIC TLS callbacks
+через ngtcp2 ossl helper; nghttp3 server context; streaming gzip/Brotli; SQLite threadsafe,
+JSON, file-backed WAL, rollback/commit и write contention. Это не сетевой QUIC handshake:
+он выполняется на WS-3 поверх нового runtime DatagramHandle.
+
+Cross-build даёт статус compile-verified и complete=false. Native suite на Linux и macOS
+нужна для полного WS-0. `--require-run` делает отсутствие native исполнения ошибкой.
+Ошибка обязательной capability не превращается в skip или fallback HTTP/1.1.
+
+Изолированный профиль `WS0_PROFILE=1` не связывает curl и использует отдельный output
+`tests/thirdparty/stappler-build/ws0/<target>/...`. Проверки также входят в обычный
+thirdpartytest на Linux/macOS. Это позволяет проверять серверные библиотеки независимо
+от комплектации клиентского curl.
+
+=== Результаты исходного окружения
+
+Проверен имеющийся SDK без обновления. Полный воспроизводимый отчёт с hashes и logs —
+`tests/thirdparty/stappler-build/ws0/report.json`, генерируется driver.
+
+[cols="2,1,1,1,1,1,2"]
+|===
+| Target | OpenSSL | ngtcp2 | nghttp3 | zlib | SQLite | Проверка
+| x86_64-unknown-linux-gnu | 3.5.7 | 1.25.0 | 1.18.0 | 1.3.2 | 3.53.4 | Native, 54 checks, 0 failures
+| aarch64-apple-macosx+open | 3.5.7 | 1.25.0 | 1.16.0 | 1.3.2 | 3.53.2 | Compile/link; native не проверен
+| x86_64-apple-macosx+open | 3.5.7 | 1.24.0 | 1.17.0 | 1.3.2 | 3.53.3 | Compile/link; native не проверен
+|===
+
+Linux Brotli encoder/decoder — 1.2.0. Версии recipes отличаются от указанных; это не
+выдаётся за совпадение. В обычной x86_64 macOS thirdparty suite старый curl SDK требует
+неподключённые `_uidna_*` ICU symbols; изолированный серверный профиль собирается без него.
+Полная Linux thirdparty suite имеет четыре ошибки существующих AES-GCM-SIV/Expat
+regression checks, воспроизводимые отдельно от WS-0. Эти проверки не ослаблены.
+
+Независимый H3 interop-клиент — aioquic 1.9.2, Python >=3.10, изолированный venv с
+link:../../tests/webserver/requirements-h3.lock[hash-locked зависимостями]. Код H3-клиента
+появляется на WS-10; сервер не получает Python-зависимостей. TLS сертификаты проверяются,
+H3 tests требуют фактического h3 без fallback. Обновление lock — отдельное явное изменение.
+
+== Реализованный контракт WS-1
+
+Публичный header — `stappler/webserver/SPWebServer.h`, модуль — `stappler_webserver`.
+Библиотека использует только core/runtime. Host и unit harness разделены на
+`tests/webserver/host` и `tests/webserver/unit`; команды — в `tests/webserver/README.adoc`.
+
+`Server::init(ServerConfig &&, Looper *control, Looper *borrowedIngress = nullptr)`
+сохраняет owned конфигурацию на `memory::StandardInterface`. Null ingress создаёт
+runtime Thread с URing/EPoll на Linux и KQueue на macOS. Borrowed ingress не запускается
+и не останавливается сервером; Control и ingress могут совпадать. Команды lifecycle
+потокобезопасны; все принятые completions отложены на Control. Приложение поддерживает
+оба borrowed Looper живыми до drain. Повторный start того же объекта запрещён.
+
+WS-1 добавляет публичный `EndpointProtocol::Tcp`. Endpoint связывается с одним Host
+и component по ID; numeric address/port задаёт приложение, port=0 публикует фактический
+порт. Ready требует всех компонентов и listeners. Пустой список endpoints — ошибка.
+Компоненты запускаются по порядку, останавливаются в обратном. При неуспешном
+handleStart компонент освобождает свои незавершённые ресурсы сам; handleStop вызывается
+только для успешно запущенных компонентов. Ошибка последующего listener откатывает
+весь startup до callback. Factory, hooks и raw TCP handlers выполняются на ingress.
+
+`HostComponent::handleAccept` получает `Rc<TcpConnection>`, а не runtime StreamHandle.
+Все методы I/O и пользовательский close callback относятся к ingress. Разрешены read,
+write с `{status, acceptedBytes}`, shutdownWrite, cancel и один пользовательский
+terminal callback; внутреннее отслеживание Server заменить нельзя. Пустой read callback
+отвергается. Borrowed views читаются только во время callback; отложенная логика должна
+копировать данные. Reader может синхронно закрыть соединение: его captures и runtime handle
+удерживаются до безопасного выхода. ClientContext/Host могут сохраняться после close
+и удерживают метаданные Server, но не операционный network handle.
+
+Пока отсутствуют transport drain credits, output limits — консервативные cumulative
+reservations: успешная запись резервирует bytes до close соединения, превышение возвращает
+ErrorBusy с acceptedBytes=0 без enqueue. Это временная политика WS-1; writable callback
+и освобождение квоты по transport drain добавляются на WS-2. Ограничение connections
+отклоняет новый accept, сохраняя действующие соединения.
+
+`acquireOperation()` выдаёт Rc lease только в Ready. Lease удерживает Server до последней
+continuation; его освобождение разрешено с любого потока. В WS-1 владелец освобождает
+lease на work executor, способном завершиться при аварии ingress; нельзя передавать
+последний lease только в отложенный callback сетевого Looper. Отмена очередей/jobs и
+их continuation accounting добавляются вместе с worker execution на WS-3.
+После deadline stop возвращает
+Timeout/drained=false, сервер остаётся Draining, а whenDrained ждёт все leases и фактический
+join owned ingress. Timeout completion не зависит от ответа ingress: счётчик отменённых
+connections содержит подтверждённые на этот момент отмены, а cleanup продолжается.
+Join выполняет отдельный runtime reaper, Control не блокируется.
+При аварийном выходе owned reactor локальная cleanup и ожидание leases не зависят от
+дальнейшего исполнения его event queue. `errorCallback(Error, Status)` уведомляет Control
+об ошибке работающего транспорта. Unexpected listener termination также вызывает drain.
+
+ScopedContext выбирает Host/Client/Request и tagged pool текущего исполнителя,
+восстанавливает вложенный контекст на выходе. CancellationToken — потокобезопасный флаг;
+`TcpConnection::cancel()` отменяет transport. Активные транзакции в contexts отсутствуют.
+RequestContext пока содержит только базовые identity/cancellation; протокольные, DB,
+сессионные поля добавляются соответствующими этапами. HTTP/HTTPS/H3/Datagram,
+ConnectionWorker/LogicWorker и compression в capabilities WS-1 выключены и при выборе
+возвращают MissingCapability. Зафиксированные WS-0 зависимости от этого не меняются.
+
+
+== Реализованный контракт WS-2
+
+TCP сохраняет размеры ожидающего вывода на соединение и на сервер. Запись может
+принять префикс. Producer хранит остаток, при необходимости ставит чтение на паузу
+и продолжает по `whenWritable`. Возврат кредита отражает прогресс отправки в ядро.
+`AcceptedSocket` предоставляет однократный runtime handoff до создания StreamHandle.
+Выбор и очереди сетевых workers относятся к WS-3.
+
+`EndpointProtocol::Datagram` задаёт самостоятельный UDP endpoint. Его callback
+`handleDatagram` входит в scope host на ingress. `DatagramEndpoint::send` отправляет
+целый пакет, а `reply` использует local destination как source ответа. Жизнь view
+ограничена callback. Пустая датаграмма сохраняет свою границу. ECN, адрес назначения,
+интерфейс и признаки усечения доступны по runtime API. Wildcard bind требует packet info.
+UDP участвует в общей Ready/rollback операции. При остановке UDP очередь отменяется,
+завершение endpoint входит в drain.
+
+UDP работает через readiness на Linux epoll/io_uring и macOS KQueue. На Darwin
+IPv4 ECN доступен для чтения при успешной настройке сокета, а запрос исходящей
+IPv4 маркировки возвращает `ErrorNotSupported`. QUIC на этом этапе остаётся
+отдельной задачей WS-3.
+
+
+== Реализованный контракт WS-3
+
+`ServerConfig` задаёт независимые `connectionWorkers` и `logicWorkers`. Группа
+содержит количество собственных потоков либо borrowed Loopers. `ownedBackends`
+позволяет выбрать поддерживаемый reactor для собственных потоков. До Ready
+работоспособность групп подтверждается на самих исполнителях. `HostComponent`
+создаётся один раз, hooks инициализации и остановки выполняются на ingress, а
+transport и logic callbacks могут работать параллельно. За синхронизацию общих
+изменяемых данных отвечает компонент.
+
+`TcpConnection` принадлежит одному владельцу. В режиме ConnectionWorker ingress
+передаёт `AcceptedSocket` этому владельцу до регистрации stream. Лимит соединений
+включает ожидающие передачи сокеты. Общий TCP-бюджет учитывается атомарно.
+`submitLogic` принимает owned input и ограниченный по размеру результат. Допускается
+одно активное задание на клиента. Continuation выполняется на владельце клиента
+и получает результат только пока действуют токены клиента и запроса.
+
+UDP endpoint с delivery Worker обрабатывается последовательно на одном логическом
+worker. `DatagramWork` содержит копию пакета и метаданных, а `DatagramSender`
+предназначен для использования во время callback. Возвращаемый статус сообщает
+приём в egress mailbox. При перегрузке ingress отбрасывается новый пакет.
+Переполнение очереди задания или UDP egress возвращает `ErrorBusy`. Счётчики
+доступны через `getExecutionStats()`.
+
+При остановке доступ к новой работе закрывается, а дедлайн отменяет токены и
+передаёт владельцам команду закрыть соединения. `whenDrained` ждёт выхода активных
+callbacks и фактического join своих workers. У borrowed Looper сохраняется
+жизненный цикл приложения. Тестовый `quic-probe` проверяет TLS 1.3 и QUIC stream
+на одном Looper с выводом фаз для функционального теста. Он собирается отдельно
+и не объявляет HTTP/3 capability в Server.
+
+
+== Реализованный контракт WS-4
+
+HTTP-слушатель использует тот же accept и те же очереди записи, что TCP.
+`EndpointConfig::httpHosts` выбирает хосты слушателя. `HostConfig::authorities`
+задаёт допустимые authority, а `routes` связывает нормализованный путь и метод с
+фабрикой обработчика. Каждый HTTP-запрос получает свой `RequestContext` с хостом,
+проверенными метаданными и токеном отмены, связанным с клиентом.
+
+`RequestHandler::handleHeaders` проверяет доступ и выбирает приём тела. Сырые
+данные доставляются по одному фрагменту либо буферизуются. JSON и формы
+разбираются в пределах бюджета буферизованных тел. Входящие трейлеры хранятся
+отдельно от заголовков запроса. Маршрут задаёт разрешённые имена трейлеров.
+
+Обработчик возвращает `ResponsePlan`. Владелец соединения сериализует ответ и по
+мере освобождения кредита запрашивает очередной ограниченный фрагмент. В режиме
+LogicWorker все callbacks запроса, включая источник ответа, выполняются на
+закреплённом worker. Владелец Looper последовательно читает запросы pipelining
+и отправляет ответы в исходном порядке. При остановке продолжения текущего
+запроса используют аренду уже принятого соединения.
+
+
+== Реализованный контракт WS-5
+
+HTTPS-слушатель задаёт default binding и таблицу SNI. Startup загружает
+PEM-цепочки и проверяет ключи до публикации endpoint. SNI фиксирует допустимый
+хост на соединении, а `RequestHead::secure` отмечает защищённый транспорт.
+OpenSSL работает на владельце TCP через ограниченную пару BIO. Лимит и
+дедлайн handshake учитываются отдельно от HTTP. При штатном закрытии TLS
+отправляет close_notify после вывода ответа.
+
+Content decoding следует за HTTP framing. Лимиты учитывают сетевые,
+закодированные и декодированные байты, коэффициент распаковки и память
+кодеков. Прикладной callback получает окончательный запрос после валидации
+потока. Сжатие ответа включается через `ResponsePlan::compression`, а
+`BodyPart::flush` может вывести накопленный фрагмент до EOF. Выбор кодирования
+принадлежит HTTP-слою и учитывает Accept-Encoding и ограничения ответа.
+
+
+== Реализованный контракт WS-6
+
+Хосты выбирают файл SQLite по ID. Выделенный DB-worker владеет соединениями,
+реестрами схем и pool каждой базы. Bootstrap проверяет схему и выполняет
+добавления и явные миграции в одной транзакции на файл. SQLite берётся из
+SDK в серверной сборке Linux и macOS. Сборка без вебсервера на macOS
+сохраняет выбор `-lsqlite3`. В проверенном SDK `+open` доступен архив SQLite.
+
+`DbStep` передаёт DB-worker принадлежащие заданию входные данные и снимок
+пользователя и роли. Bridge активен в pool задания. `RequestAction` переносит
+результат на исполнитель обработчика после commit или rollback. Ожидание
+следующего шага, подготовка ответа и его запись идут вне DB-транзакции.
+SQLite progress handler учитывает дедлайн, отмену и принудительную остановку.
+
+
+== Реализованный контракт WS-7
+
+Включённый хост создаёт сессии через JSON-вход и разрешает Basic по TLS
+на выбранных маршрутах. Заголовочная фаза загружает аутентификацию через
+DB-worker. Обработчик получает снимок пользователя и роли. Origin и CSRF
+проверяются до приёма тела изменяющего запроса.
+
+Версия строки сессии связывает её изменение с прикладными записями в
+одной SQLite-транзакции. Cookie для входа, продления или отзыва публикуется
+после commit. Таймер на DB-worker ограниченными порциями удаляет
+просроченные сессии и старые строки аудита.

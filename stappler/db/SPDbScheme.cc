@@ -1004,6 +1004,10 @@ Value &Scheme::transform(Value &d, TransformAction a) const {
 }
 
 Value Scheme::createFile(const Transaction &t, const Field &field, InputFile &file) const {
+	auto app = t.getAdapter().getApplicationInterface();
+	if (app->usesManagedFiles()) {
+		return file.prepared ? app->createManagedFile(t, field, file) : Value();
+	}
 	//check if content type is valid
 #if MODULE_STAPPLER_BITMAP
 	if (field.getType() == Type::Image) {
@@ -1027,6 +1031,7 @@ Value Scheme::createFile(const Transaction &t, const Field &field, InputFile &fi
 
 Value Scheme::createFile(const Transaction &t, const Field &field, const BytesView &data,
 		const StringView &itype, int64_t mtime) const {
+	if (t.getAdapter().getApplicationInterface()->usesManagedFiles()) { return Value(); }
 	//check if content type is valid
 	String type(itype.str<Interface>());
 #if MODULE_STAPPLER_BITMAP

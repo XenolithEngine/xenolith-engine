@@ -57,6 +57,7 @@ struct ColRec {
 
 	Type type = Type::Unknown;
 	String custom;
+	String defaultValue;
 	Flags flags = Flags::None;
 
 	bool isNotNull() const;
@@ -71,6 +72,7 @@ struct ColRec {
 SP_DEFINE_ENUM_AS_MASK(ColRec::Flags)
 
 struct IndexRec {
+	String sql;
 	Vector<String> fields;
 	bool unique = false;
 
@@ -81,6 +83,7 @@ struct IndexRec {
 };
 
 struct TriggerRec {
+	String sql;
 	enum Type {
 		Delete,
 		Update,
@@ -213,9 +216,9 @@ struct TableRec {
 			const BackendInterface::Config &cfg, const Map<StringView, const Scheme *> &s);
 	static Map<StringView, TableRec> get(Handle &h, StringStream &stream);
 
-	static void writeCompareResult(Handle &h, StringStream &stream,
+	static bool writeCompareResult(Handle &h, StringStream &stream,
 			Map<StringView, TableRec> &required, Map<StringView, TableRec> &existed,
-			const Map<StringView, const db::Scheme *> &s);
+			const Map<StringView, const db::Scheme *> &s, bool additive = false);
 
 	TableRec();
 	TableRec(const Driver *driver, const BackendInterface::Config &cfg, const db::Scheme *scheme);
@@ -253,9 +256,9 @@ static StringView getStorageTypeName(BackendInterface::StorageType type, StringV
 
 bool ColRec::isNotNull() const { return (flags & Flags::IsNotNull) != Flags::None; }
 
-void TableRec::writeCompareResult(Handle &h, StringStream &outstream,
+bool TableRec::writeCompareResult(Handle &h, StringStream &outstream,
 		Map<StringView, TableRec> &required, Map<StringView, TableRec> &existed,
-		const Map<StringView, const db::Scheme *> &s) {
+		const Map<StringView, const db::Scheme *> &s, bool additive) {
 
 	auto writeTriggerHeader = [&](StringView name, TriggerRec &t, StringView updateField) {
 		outstream << "CREATE TRIGGER IF NOT EXISTS \"" << name << "\"";
@@ -435,10 +438,30 @@ void TableRec::writeCompareResult(Handle &h, StringStream &outstream,
 		}
 	};
 
+	auto incompatible = [&](StringView object) {
+		h.getDriver()->getApplicationInterface()->error("SQLite schema",
+				toString("Incompatible object: ", object));
+		return false;
+	};
+	auto ddlMatches = [](StringView generated, StringView stored) {
+		auto extra = generated.find(" IF NOT EXISTS");
+		if (extra == maxOf<size_t>() || !stored.starts_with(generated.sub(0, extra))) {
+			return false;
+		}
+		generated = generated.sub(extra + " IF NOT EXISTS"_len);
+		stored = stored.sub(extra);
+		while (!generated.empty() && (generated.back() == '\n' || generated.back() == ';')) {
+			generated = generated.sub(0, generated.size() - 1);
+		}
+		return generated == stored;
+	};
 	for (auto &ex_it : existed) {
 		auto req_it = required.find(ex_it.first);
 		if (req_it != required.end()) {
 			if (ex_it.second.version > req_it->second.version) {
+				if (additive) {
+					return incompatible(ex_it.first);
+				}
 				continue;
 			}
 
@@ -446,6 +469,36 @@ void TableRec::writeCompareResult(Handle &h, StringStream &outstream,
 			auto &req_t = req_it->second;
 			auto &ex_t = ex_it.second;
 			req_t.exists = true;
+			if (additive) {
+				if (req_t.withOids) {
+					auto oid = ex_t.cols.find("__oid");
+					if (oid == ex_t.cols.end() || oid->second.type != ColRec::Type::Int4
+							|| ((oid->second.flags & ColRec::PrimaryKey) != ColRec::None)
+									!= req_t.detached
+							|| (!req_t.detached
+									&& oid->second.defaultValue != "sp_sqlite_next_oid()")) {
+						return incompatible(ex_it.first);
+					}
+				}
+				for (const auto &[name, actual] : ex_t.cols) {
+					auto expected = req_t.cols.find(name);
+					if (expected == req_t.cols.end()) {
+						if (name != "__oid" && actual.isNotNull() && actual.defaultValue.empty()) {
+							return incompatible(toString(ex_it.first, ".", name));
+						}
+						continue;
+					}
+					if (actual.type != expected->second.type
+							|| actual.flags != expected->second.flags
+							|| (actual.type == ColRec::Type::Unknown
+									&& actual.custom != expected->second.custom)) {
+						return incompatible(toString(ex_it.first, ".", name));
+					}
+					req_t.cols.erase(expected);
+				}
+				continue;
+			}
+
 
 			for (auto &ex_idx_it : ex_t.indexes) {
 				auto req_idx_it = req_t.indexes.find(ex_idx_it.first);
@@ -508,6 +561,35 @@ void TableRec::writeCompareResult(Handle &h, StringStream &outstream,
 		}
 	}
 
+	if (additive) {
+		bool namesMatch = true;
+		bool listed = h.performSimpleSelect(
+				"SELECT type, name, tbl_name FROM sqlite_schema WHERE type != 'table';",
+				[&](db::sql::Result &objects) {
+			for (auto object : objects) {
+				auto type = object.at(0), name = object.at(1), owner = object.at(2);
+				if (type == "view" && required.find(name) != required.end()) {
+					namesMatch = incompatible(name);
+					return;
+				}
+				for (const auto &[table, expected] : required) {
+					if (table != owner
+							&& ((type == "index"
+										&& expected.indexes.find(name) != expected.indexes.end())
+									|| (type == "trigger"
+											&& expected.triggers.find(name)
+													!= expected.triggers.end()))) {
+						namesMatch = incompatible(name);
+						return;
+					}
+				}
+			}
+		});
+		if (!listed || !namesMatch) {
+			return false;
+		}
+	}
+
 	// write table structs
 	for (auto &it : required) {
 		auto &t = it.second;
@@ -564,7 +646,9 @@ void TableRec::writeCompareResult(Handle &h, StringStream &outstream,
 
 	// indexes
 	for (auto &it : required) {
+		auto oldTable = existed.find(it.first);
 		for (auto &cit : it.second.indexes) {
+			auto offset = outstream.weak().size();
 			outstream << "CREATE";
 			if (cit.second.unique) {
 				outstream << " UNIQUE";
@@ -585,10 +669,27 @@ void TableRec::writeCompareResult(Handle &h, StringStream &outstream,
 				}
 				outstream << ");\n";
 			}
+			if (additive && oldTable != existed.end()) {
+				auto old = oldTable->second.indexes.find(cit.first);
+				if (old != oldTable->second.indexes.end()
+						&& !ddlMatches(outstream.weak().sub(offset), old->second.sql)) {
+					return incompatible(cit.first);
+				}
+			}
 		}
 
 		if (!it.second.triggers.empty()) {
-			for (auto &tit : it.second.triggers) { writeTrigger(tit.first, tit.second); }
+			for (auto &tit : it.second.triggers) {
+				auto offset = outstream.weak().size();
+				writeTrigger(tit.first, tit.second);
+				if (additive && oldTable != existed.end()) {
+					auto old = oldTable->second.triggers.find(tit.first);
+					if (old != oldTable->second.triggers.end()
+							&& !ddlMatches(outstream.weak().sub(offset), old->second.sql)) {
+						return incompatible(tit.first);
+					}
+				}
+			}
 
 			/*auto scheme_it = s.find(it.first);
 			if (scheme_it != s.end()) {
@@ -606,6 +707,7 @@ void TableRec::writeCompareResult(Handle &h, StringStream &outstream,
 			}*/
 		}
 	}
+	return true;
 }
 
 Map<StringView, TableRec> TableRec::parse(const Driver *driver, const BackendInterface::Config &cfg,
@@ -934,7 +1036,14 @@ Map<StringView, TableRec> TableRec::get(Handle &h, StringStream &stream) {
 
 	for (auto &it : ret) {
 		auto &table = it.second;
-		h.performSimpleSelect(toString("PRAGMA table_info('", it.first, "');"),
+		String quotedName;
+		for (auto c : it.first) {
+			quotedName.push_back(c);
+			if (c == '\'') {
+				quotedName.push_back(c);
+			}
+		}
+		h.performSimpleSelect(toString("PRAGMA table_info('", quotedName, "');"),
 				[&](db::sql::Result &columns) {
 			for (auto col : columns) {
 				auto name = col.at(1);
@@ -948,12 +1057,10 @@ Map<StringView, TableRec> TableRec::get(Handle &h, StringStream &stream) {
 					flags |= ColRec::Flags::PrimaryKey;
 				}
 
-				if (t == BackendInterface::StorageType::Unknown) {
-					table.cols.emplace(name.str<Interface>(),
-							ColRec(col.at(2).str<Interface>(), flags));
-				} else {
-					table.cols.emplace(name.str<Interface>(), ColRec(t, flags));
-				}
+				auto storage = t == BackendInterface::StorageType::Unknown
+						? ColRec(col.at(2), flags) : ColRec(t, flags);
+				storage.defaultValue = col.at(4).str<Interface>();
+				table.cols.emplace(name.str<Interface>(), sp::move(storage));
 			}
 		});
 	}
@@ -992,7 +1099,7 @@ Map<StringView, TableRec> TableRec::get(Handle &h, StringStream &stream) {
 							}
 						}
 						table.indexes.emplace(it.at(1).str<Interface>(),
-								IndexRec(sp::move(fields), unique));
+								IndexRec(sp::move(fields), unique)).first->second.sql = it.at(2).str<Interface>();
 					}
 				}
 			}
@@ -1013,6 +1120,7 @@ Map<StringView, TableRec> TableRec::get(Handle &h, StringStream &stream) {
 				triggerName += "ST_TRIGGER:"_len;
 
 				TriggerRec trigger(triggerName);
+				trigger.sql = it.at(2).str<Interface>();
 				f->second.triggers.emplace(it.at(1).str<Interface>(), sp::move(trigger));
 			}
 		}
@@ -1216,9 +1324,34 @@ TableRec::TableRec(const Driver *driver, const BackendInterface::Config &cfg,
 	}
 }
 
+bool Handle::initAdditive(const BackendInterface::Config &cfg,
+		const Map<StringView, const Scheme *> &schemes, const Callback<bool(Handle &)> &migrate) {
+	Scheme::initSchemes(schemes);
+	level = TransactionLevel::Immediate;
+	if (!beginTransaction()) {
+		return false;
+	}
+	bool ok = performSimpleQuery(StringView(DATABASE_DEFAULTS)) && migrate(*this);
+	if (ok) {
+		StringStream diagnostics;
+		auto existed = TableRec::get(*this, diagnostics);
+		auto required = TableRec::parse(driver, cfg, schemes);
+		StringStream sql;
+		ok = !lastError
+				&& TableRec::writeCompareResult(*this, sql, required, existed, schemes, true)
+				&& performSimpleQuery(sql.weak());
+	}
+	if (!ok) {
+		cancelTransaction();
+	}
+	return endTransaction() && ok;
+}
+
 bool Handle::init(const BackendInterface::Config &cfg, const Map<StringView, const Scheme *> &s) {
 	level = TransactionLevel::Exclusive;
-	beginTransaction();
+	if (!beginTransaction()) {
+		return false;
+	}
 
 	if (!performSimpleQuery(StringView(DATABASE_DEFAULTS))) {
 		endTransaction();
@@ -1267,8 +1400,7 @@ bool Handle::init(const BackendInterface::Config &cfg, const Map<StringView, con
 		query.clear();
 	}
 
-	endTransaction();
-	return true;
+	return endTransaction();
 }
 
 } // namespace stappler::db::sqlite

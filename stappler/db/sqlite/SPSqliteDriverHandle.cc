@@ -104,7 +104,9 @@ struct DriverSym : AllocBase {
 	decltype(&sqlite3_value_int64) _value_int64;
 
 	decltype(&sqlite3_user_data) _user_data;
-	decltype(&sqlite3_shutdown) _shutdown;
+	decltype(&sqlite3_get_autocommit) _get_autocommit;
+	decltype(&sqlite3_progress_handler) _progress_handler;
+	decltype(&sqlite3_set_authorizer) _set_authorizer;
 
 	StringView name;
 	sprt::Dso ptr;
@@ -143,7 +145,7 @@ struct DriverLibStorage {
 	void closeLib(DriverSym *sym);
 };
 
-static DriverLibStorage *s_libStorage = nullptr;
+
 static thread_local const DriverSym *tl_currentSym = nullptr;
 
 const DriverSym *DriverSym::getCurrent() { return tl_currentSym; }
@@ -192,7 +194,9 @@ DriverSym::DriverSym(StringView n, sprt::Dso &&d) : name(n) {
 	_value_int64 = d.sym<decltype(_value_int64)>("sqlite3_value_int64");
 	_changes = d.sym<decltype(_changes)>("sqlite3_changes");
 	_user_data = d.sym<decltype(_user_data)>("sqlite3_user_data");
-	_shutdown = d.sym<decltype(_shutdown)>("sqlite3_shutdown");
+	_get_autocommit = d.sym<decltype(_get_autocommit)>("sqlite3_get_autocommit");
+	_progress_handler = d.sym<decltype(_progress_handler)>("sqlite3_progress_handler");
+	_set_authorizer = d.sym<decltype(_set_authorizer)>("sqlite3_set_authorizer");
 
 	ptr = move(d);
 }
@@ -242,7 +246,9 @@ DriverSym::DriverSym(StringView n) : name(n) {
 	_value_int64 = &sqlite3_value_int64;
 	_changes = &sqlite3_changes;
 	_user_data = &sqlite3_user_data;
-	_shutdown = &sqlite3_shutdown;
+	_get_autocommit = &sqlite3_get_autocommit;
+	_progress_handler = &sqlite3_progress_handler;
+	_set_authorizer = &sqlite3_set_authorizer;
 #endif
 }
 
@@ -250,7 +256,7 @@ DriverSym::~DriverSym() { }
 
 DriverSym::operator bool() const {
 	void **begin = (void **)&this->_initialize;
-	void **end = (void **)&this->_shutdown + 1;
+	void **end = (void **)&this->_set_authorizer + 1;
 	while (begin != end) {
 		if (*begin == nullptr) {
 			return false;
@@ -310,10 +316,8 @@ int DriverSym::finalize(sqlite3_stmt *pStmt) const {
 }
 
 DriverLibStorage *DriverLibStorage::getInstance() {
-	if (!s_libStorage) {
-		s_libStorage = new (sprt::nothrow) DriverLibStorage;
-	}
-	return s_libStorage;
+	static auto storage = new (sprt::nothrow) DriverLibStorage;
+	return storage;
 }
 
 DriverSym *DriverLibStorage::openSelf() {

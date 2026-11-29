@@ -1,0 +1,257 @@
+= Embedded webserver tests
+
+`stappler_webserver` provides raw TCP and UDP endpoints, and two independent
+console projects. The library depends on `stappler_core` and runtime. The host
+additionally uses `stappler_data` and `stappler_filesystem` for JSON configuration.
+There are no GUI, curl, DB or TLS dependencies in this module at this stage.
+
+== Build and run
+
+From the engine root (replace the absolute checkout path when necessary):
+
+[source,sh]
+----
+xenolith-cli build "$PWD/tests/webserver/unit" --engine "$PWD" --target x86_64-unknown-linux-gnu
+xenolith-cli build "$PWD/tests/webserver/host" --engine "$PWD" --target x86_64-unknown-linux-gnu
+python3 tests/run-checks.py suite webserver --keep-stale
+----
+
+`webservertest` checks owned/borrowed lifecycle, two independent servers,
+exactly-once deferred callbacks, cancelled startup, reverse component rollback,
+held operation leases at timeout, nested pool scopes, callback reentrancy and an
+unexpected owned-reactor exit. `functional.py` drives the host with real TCP
+clients: echo, disconnect, half-close, graceful/forced stop, occupied ports,
+startup rollback, configuration rejection, connection/output budgets, mixed TCP/UDP bind and rollback, wildcard UDP replies and IPv6
+when loopback is available. The driver uses only Python's standard library.
+
+Each process gets a temporary working directory and a stderr log. Server ports
+are assigned by bind(port=0) and read from readiness; the driver does not reserve
+server ports in advance. The occupied-port test intentionally holds a listening
+socket. Startup has a 30-second monotonic deadline. Missing webserver binaries
+fail the suite instead of being skipped. The unit harness also participates in
+`console`; functional checks participate in the webserver suite, relevant `fast`
+runs and `full`.
+
+For macOS compile verification use the same two build commands with targets
+`aarch64-apple-macosx+open` and `x86_64-apple-macosx+open`. On a native macOS runner,
+build for its native target and run the same Python suite. Linux cross-builds
+verify compilation/linkage only; native KQueue execution remains outstanding.
+
+== Host protocol
+
+[source,sh]
+----
+tests/webserver/host/stappler-build/x86_64-unknown-linux-gnu/debug/cc/webserver-host \
+  --config tests/webserver/host/example.json
+----
+
+The example uses the built-in host `main`, component `echo`. Each endpoint accepts
+`id`, `protocol`, numeric `address` (IPv4/IPv6) and `port`. Omitted address/port
+mean loopback/0. `ingress` is `owned` or `borrowed`; `execution` is `inline`,
+`connection` or `logic`. TCP supports `inline`, `connection` and `logic`. Configure positive
+`connectionWorkers` or `logicWorkers` when the corresponding execution mode requires workers.
+UDP uses `datagramDelivery: "inline"` by default. Set it to `"worker"` and configure
+`logicWorkers` to process datagrams in order on a worker. HTTP/3 endpoints return
+`MissingCapability`.
+An empty endpoint list is invalid. Application configuration uses the same
+public `ServerConfig`; JSON parsing lives entirely in the test host.
+
+Stdout contains newline-delimited JSON events: `ready` with actual endpoints
+and protocol/backend capabilities, `error` with an error category and endpoint,
+`pong`, `timeout` and `stopped` with `drained=true`. Diagnostics go to stderr.
+Stdin accepts `{"command":"ping"}` and
+`{"command":"stop","timeoutMs":1000}`. EOF requests graceful stop.
+A timeout event is followed by stopped only after actual drain.
+
+TCP writes report how many bytes were accepted. `connectionOutput` and
+`serverOutput` limit queued TCP bytes. Socket progress returns credit to both
+budgets, so long-lived connections can continue after each drain. The echo
+component retains one partial read and resumes input when its echo fits.
+
+For UDP, set an endpoint's `protocol` to `datagram`. Use optional positive
+`maxPayload`, `queuePackets` and `queueBytes` values to control receive size
+and the outbound FIFO. Readiness reports the endpoint protocol and UDP
+`packetInfo`, `ecnReceive` and `ecnSend` capabilities. The echo component
+answers from the packet's local destination and discards truncated packets.
+
+== WS-4 HTTP/1.1
+
+Use `"protocol": "http"` on an endpoint and list its virtual host IDs in
+`"hosts"`. The test host's top-level `"httpHosts"` maps each ID to an array
+of allowed authorities. A selector without a port matches any port. A request
+whose authority omits its port uses 80. The fixture host names the matched
+virtual host in the response to `GET /`.
+
+Applications register `HostConfig::authorities` and `RouteConfig` entries in
+`ServerConfig`, then select hosts with `EndpointConfig::httpHosts`. Route
+handlers run on the configured executor with a scoped request context.
+`handleHeaders` chooses the body mode. Streaming body callbacks borrow one
+fragment at a time. Buffered JSON and form modes expose their parsed value in
+the request. The response producer runs only when the socket owner has output
+credit. Keep its state valid through the final call, and observe cancellation
+before expensive work.
+
+HTTP limits configurable in the test host are `httpBufferedBody`,
+`httpServerBufferedBody`, `httpWireBody`, `httpBody`, `httpHeaderMs`, and
+`httpProgressMs` under `limits`. The unit suite tests exact fragmentation and
+strict JSON. The functional suite exercises all three execution modes, virtual
+hosts, sequential pipelining, both trailer directions, body modes, partial
+writes, timeouts, and graceful and forced shutdown.
+
+== WS-5 HTTPS and content coding
+
+Use `"protocol": "https"` and the same `"hosts"` syntax as for HTTP. Set
+`"tlsIdentities"` to entries with `id`, `chain` and `key`. The latter two
+name PEM files, with the leaf first in the chain and an unencrypted key.
+Each HTTPS endpoint supplies a `tls.default` object with `host` and `identity`,
+and a `tls.sni` map from DNS name to the same object. The selected binding
+restricts HTTP authority to that host and its aliases for the connection.
+
+Applications supply the PEM bytes with `TlsIdentity`. Set
+`ResponsePlan::compression` to `CompressionPolicy::Auto` for responses that
+can be compressed. A producer can set `BodyPart::flush` on a fragment to
+deliver it before EOF. Streaming request callbacks receive provisional
+decoded bytes. Successful body validation precedes the final request callback.
+
+Optional test-host limits include `tlsHandshakes`, `tlsHandshakeMs`,
+`httpExpansionRatio` and `httpCodecMemory`. The TLS suite uses a temporary CA
+and an independent gzip and Brotli client. Build the host and unit harnesses
+as above before running it.
+
+[source,sh]
+----
+python3 -m venv tests/webserver/stappler-build/tls-venv
+tests/webserver/stappler-build/tls-venv/bin/python -m pip install \
+  --require-hashes -r tests/webserver/requirements-tls.lock
+tests/run-checks.py suite webserver webserver-tls
+----
+
+== WS-6 SQLite
+
+The test host accepts `databases`, an array of entries with `id`, an absolute
+`path`, and optional `migrations` containing SQL scripts in version order.
+The fixture registers an `items` scheme. Set `extra` on a database to add the
+fixture's `note` field. Map virtual host IDs to database IDs in
+`hostDatabases`. The optional `documentRoots` map overrides the default
+document root for each host.
+
+Application handlers return a `DbStep` from `handleRequestStep` when a request
+needs database work. An explicit status from `execute` controls commit or
+rollback. Keep pool data within that callback. `resume` receives owned bytes
+after the transaction finishes and can return another step or a response.
+
+Use `dbJobs`, `dbBytes`, `dbQueueMs` and `dbExecutionMs` under `limits`
+to configure DB admission and deadlines. `webserver-db` uses Python SQLite
+for independent inspection of database state and external writer contention.
+
+[source,sh]
+----
+tests/run-checks.py suite webserver webserver-db webserver-tls
+----
+
+== WS-7 Session and authorization
+
+The test host accepts a `sessions` object on configurations with
+`hostDatabases`. Set `prefix` to change the default `/auth` path. Sessions
+require HTTPS, unless `allowHttp` explicitly enables a separate plaintext
+cookie. The test fixture accepts `idleMs`, `absoluteMs` and `cleanupMs`.
+
+The built-in routes are `POST /auth/login`, `GET /auth/session`,
+`POST /auth/touch` and `POST /auth/logout`. Login accepts JSON fields
+`name` and `password`. All three POST routes require a matching `Origin`.
+Touch and logout require `X-CSRF-Token` for an active session. Login and
+session inspection return the token in JSON. Applications provision users
+through the Stappler DB API.
+
+Applications choose session requirements and role allowlists on each route.
+Basic is opt-in for each route and requires TLS. The current authenticated
+principal is available from `RequestContext`. Call `saveSession`,
+`touchSession` or `revokeSession` within a `DbStep` to commit the session change
+together with application writes. A version conflict rolls back both writes
+and produces HTTP 409.
+
+[source,sh]
+----
+tests/run-checks.py suite webserver webserver-db webserver-tls webserver-auth
+----
+
+The auth suite uses the same venv and certificate fixture as the TLS suite.
+
+== WS-3 QUIC and worker scenarios
+
+Build `tests/webserver/quic` with the same CLI and target as the host.
+
+[source,sh]
+----
+xenolith-cli build "$PWD/tests/webserver/quic" --engine "$PWD" --target x86_64-unknown-linux-gnu
+tests/run-checks.py suite webserver webserver-quic
+WS_TEST_BACKEND=epoll tests/run-checks.py suite webserver webserver-quic
+WS_TEST_BACKEND=uring tests/run-checks.py suite webserver webserver-quic
+----
+
+`WS_TEST_BACKEND` forces the relevant reactor in the test hosts. The QUIC probe runs on
+loopback with an ephemeral port. The independent aioquic client verifies QUIC v1, TLS
+verification, the selected ALPN and a 64 KiB stream with FIN. The suite also stops the
+probe before traffic, during handshake and after stream exchange. The fixture links
+ngtcp2 and OpenSSL directly using installed SDK archives. Build it for both macOS
+architectures and run on native KQueue when a runner is available.
+
+`suite webserver-quic` uses the lock below. Set `WS_QUIC_PYTHON` to the Python executable
+if the environment is installed elsewhere. A missing interpreter, fixture binary or
+client dependency fails the suite.
+
+== HTTP/3 client environment (WS-0)
+
+WS-0 fixes the independent HTTP/3 client to aioquic 1.9.2 and locks its transitive
+dependencies, including distribution hashes, for CPython >=3.10 on Linux/macOS.
+These are test-only dependencies; the C++ server does not consume them.
+
+[source,sh]
+----
+python3 -m venv tests/webserver/stappler-build/h3-venv
+tests/webserver/stappler-build/h3-venv/bin/python -m pip install \
+  --require-hashes --index-url https://pypi.org/simple -r tests/webserver/requirements-h3.lock
+----
+
+The transport tests use the locked client and verify the test CA and hostname. HTTP/3
+interoperability scenarios start at WS-10 and require the h3 ALPN.
+The current SDK capability driver is
+link:../thirdparty/webserver-capabilities.py[webserver-capabilities.py].
+
+To intentionally update the lock, use uv 0.13.10 with a local Python interpreter:
+
+[source,sh]
+----
+uv pip compile tests/webserver/requirements-h3.in --python python3 \
+  --python-version 3.10 --universal --generate-hashes --no-python-downloads \
+  --index-url https://pypi.org/simple --output-file tests/webserver/requirements-h3.lock
+----
+
+Review changed versions and hashes before committing. The universal lock records
+Python-version markers; installation needs only the matching wheels for the host.
+
+The initial lock was installed with hash verification on Linux CPython 3.14.
+An aioquic HTTP/3 client was initialized and generated its first QUIC datagram
+without sending network traffic. This validates the client environment, not
+interoperability with the future server.
+
+
+== Resource API and files
+
+The test host accepts `hostResources`, a map from virtual host IDs to arrays
+of routes. Each route has a `path` and either a `scheme` or a `schemes` alias
+map. With sessions configured, `legacyMethods` enables the query overrides for
+that route.
+
+The file fixture uses `resourceFixture: true` on a database entry and a
+`storage` object with absolute `root` and `stagingRoot` paths and an optional
+`maxFileBytes`. Create the private directories before starting the host. The
+functional test creates its own databases, directories and sessions. It uses
+the dependencies from `requirements-tls.lock`.
+
+[source,bash]
+----
+tests/run-checks.py suite webserver-resource
+WS_TEST_BACKEND=epoll tests/run-checks.py suite webserver-resource
+WS_TEST_BACKEND=uring tests/run-checks.py suite webserver-resource
+----

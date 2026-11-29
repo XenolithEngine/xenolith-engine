@@ -29,6 +29,7 @@ STAPPLER_CRYPTO_DEFAULT ?= openssl
 
 TOOLKIT_MODULE_LIST += \
 	$(STAPPLER_MODULE_DIR)/core/core.mk \
+	$(STAPPLER_MODULE_DIR)/webserver/webserver.mk \
 	$(STAPPLER_MODULE_DIR)/bitmap/bitmap.mk \
 	$(STAPPLER_MODULE_DIR)/data/data.mk \
 	$(STAPPLER_MODULE_DIR)/db/db.mk \

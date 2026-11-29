@@ -1,0 +1,3 @@
+# Independent WS-5 codecs and ephemeral certificate fixtures, Python >=3.10.
+Brotli==1.2.0
+cryptography==50.0.2

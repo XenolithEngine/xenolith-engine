@@ -1,0 +1,14 @@
+{
+  "ingress": "owned",
+  "execution": "inline",
+  "httpHosts": {"primary": ["localhost", "127.0.0.1"]},
+  "endpoints": [
+    {"id": "echo", "protocol": "tcp", "address": "127.0.0.1", "port": 0},
+    {"id": "http", "protocol": "http", "hosts": ["primary"], "port": 0}
+  ],
+  "limits": {
+    "connections": 1024,
+    "connectionOutput": 1048576,
+    "serverOutput": 67108864
+  }
+}

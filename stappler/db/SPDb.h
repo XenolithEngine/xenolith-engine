@@ -114,9 +114,12 @@ struct SP_PUBLIC InputFile : public AllocBase {
 	bool isBinary = false;
 	size_t writeSize;
 	size_t headerSize;
+	bool prepared = false;
+	bool registered = false;
+	Value managed;
 	int64_t id;
 
-	InputFile(String &&name, String &&type, String &&enc, String &&orig, size_t s, int64_t id);
+	InputFile(String &&name, String &&type, String &&enc, String &&orig, size_t s, int64_t id, bool prepared = false);
 	~InputFile();
 
 	bool isOpen() const;
