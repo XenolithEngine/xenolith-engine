@@ -39,8 +39,6 @@ namespace STAPPLER_VERSIONIZED stappler::git {
 
 namespace dispatch = sprt::dispatch;
 
-static constexpr auto DEFAULT_URL = "https://github.com/XenolithEngine/xenolith-engine";
-
 static int s_failures = 0;
 
 static void check(bool cond, StringView name) {
@@ -346,7 +344,15 @@ static void runLiveTest(StringView url) {
 	}
 
 	String destDir("/tmp/stappler-git-clone-test");
-	filesystem::remove(FileInfo(StringView(destDir)), true); // clean any previous run
+	if (const auto *checkout = ::getenv("GIT_TEST_CHECKOUT")) {
+		destDir = checkout;
+		if (filesystem::exists(FileInfo(StringView(destDir)))) {
+			check(false, "test checkout does not already exist");
+			return;
+		}
+	} else {
+		filesystem::remove(FileInfo(StringView(destDir)), true); // clean any previous run
+	}
 
 	sprt::cout << "-- shallow clone (" << targetRef << ") into " << destDir << " --\n";
 
@@ -439,7 +445,7 @@ static void runLiveTest(StringView url) {
 			   << cres.submodulesFailed << "\n";
 	check(cres.submodulesFound >= 1, "at least one submodule discovered (.gitmodules gitlink)");
 	check(cres.submodulesFailed == 0, "no submodule hard failures");
-	check(cres.submodulesCloned >= 1, "at least one submodule cloned (musl-libc)");
+	check(cres.submodulesCloned >= 1, "at least one submodule cloned");
 
 	// --- progress callback ---
 	sprt::cout << "progress: " << progressEvents << " events\n";
@@ -491,9 +497,12 @@ static int run(int argc, const char *argv[]) {
 		sprt::cout << "-- live test skipped (GIT_SKIP_LIVE set) --\n";
 	} else {
 		const char *env = ::getenv("GIT_REMOTE_TEST_URL");
-		StringView url = (argc > 1) ? StringView(argv[1])
-									: (env ? StringView(env) : StringView(DEFAULT_URL));
-		runLiveTest(url);
+		StringView url = (argc > 1) ? StringView(argv[1]) : (env ? StringView(env) : StringView());
+		if (url.empty()) {
+			sprt::cout << "-- run tests/run-checks.py suite gittest for local Smart HTTP --\n";
+		} else {
+			runLiveTest(url);
+		}
 	}
 
 	// Optional authenticated clone against a private repo.

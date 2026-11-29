@@ -11,6 +11,7 @@
 | `tests/libc-freestanding` | `lfstest` | `runtime/libc_freestanding` (the freestanding memcpy/strlen/... set) against a byte-loop reference - the C version, the assembly at each of its levels (general registers, SSE2, AVX2 and the run-time choice between them on x86_64; NEON and SVE on aarch64; Zbb and RVV on riscv64; LSX on loongarch64) and its `<fenv.h>`, musl's C and assembly versions and the host libc, in one binary under renamed symbols: lengths, alignments, overlaps, byte values and data against `PROT_NONE` pages. `lfstest --full` is the gate's sweep and adds the host libc; `lfstest bench` (release, not in any tier) times every implementation on the same data; `run.sh --target <triple>` runs it under qemu-user | CLI, self-checking |
 | `tests/stappler` | `stapplertest` | the `stappler_*` app modules (core/data/bitmap/crypto/db/document/font/vg/pug/makefile/layout/network) — **fast smoke build** | CLI |
 | `tests/webserver/unit`, `tests/webserver/host` | `webservertest`, `webserver-host` | embedded raw TCP server: lifecycle, contexts, operation leases, rollback and actual TCP clients; `tests/run-checks.py suite webserver` runs unit + Python functional checks; build both projects first | CLI, self-checking |
+| `tests/git` | `gittest` | Git object and protocol parsing, Smart HTTP v2 refs, shallow clone, checkout and submodules | CLI, loopback Git server |
 | `tests/particles` | `particlestest` | `runtime` only + the header-only `XL2dGlslParticleSim.h` — the CPU reference of the GPU particle emission cycle, the same text the particle update shader compiles | CLI, self-checking |
 | `tests/tess` | `tesstest` | the tesselator (`stappler/tess`) and the vector layer, against the whole 2d icon set — a pinned digest per icon **and** a pinned raster per icon, plus a deterministic wire benchmark. No device, no window, no frame | CLI, golden |
 | `tests/vstore` | `vstoretest` | `stappler_vstore`: the arena (growth, relocation, the write barrier and its shadow validator, out-of-memory, arena kinds, write views) and the journal (pages, rollback, keyframes, codecs). Without arguments a REDUCED run sized for iteration; `vstoretest --full` is the complete sweep the `full` gate runs | CLI, self-checking |
@@ -29,6 +30,9 @@
 **Which to use:**
 - Changed a `stappler/` module → build `tests/window` (preferred — full stack) or
   `tests/stappler` (faster smoke). Drive either through the CLI ([Golden rules](golden-rules.md) / [the quick reference](quick-reference.md)).
+- Changed `stappler/git` → build `tests/git` and run `tests/run-checks.py suite gittest`.
+  The runner uses system Git to serve temporary fixture repositories over loopback.
+  Set `GIT_REMOTE_TEST_URL` for an external repository or `GIT_SKIP_LIVE=1` for offline checks.
 - Changed `stappler/flow` → `tests/flow`: `flowtest` while iterating, `flowtest --full` before a commit;
   a change to the generator's text also owes `flowtest --emit=tests/flow/gen flow-codegen` and
   `flowtest --emit=tests/flow/codegen/gen codegen-emit`, then a rebuild. How the kernel works:

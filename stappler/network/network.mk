@@ -42,6 +42,13 @@ ifdef EMBOX
 MODULE_STAPPLER_NETWORK_LIBS += -l:libz.a
 endif
 
+ifneq ($(filter Darwin MacOS,$(TARGET_SYSTEM)),)
+ifeq ($(findstring +open,$(TARGET_SYSROOT)),)
+# Standard macOS SDK curl archives can use ICU for IDN.
+MODULE_STAPPLER_NETWORK_LIBS += -licucore
+endif
+endif
+
 ifdef MACOS
 MODULE_STAPPLER_NETWORK_GENERAL_LDFLAGS += -framework SystemConfiguration -framework CoreFoundation -framework Security -liconv
 endif

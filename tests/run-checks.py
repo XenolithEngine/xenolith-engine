@@ -172,6 +172,8 @@ OWES = [
     ("tests/tau-wsi", ["tauwsitest"]),
     ("stappler/webserver", ["webservertest"]),
     ("tests/webserver", ["webservertest"]),
+    ("stappler/git", ["gittest"]),
+    ("tests/git", ["gittest"]),
     ("stappler/tess", ["tesstest"]),
     ("stappler/vg", ["tesstest", "stapplertest"]),
     ("stappler/vstore", ["vstoretest", "flowtest"]),
@@ -391,8 +393,16 @@ def cli_jobs(names=None, console_only=False, gate=False):
         if gate:
             args = args + GATE_ARGS.get(name, [])
         label = name + (" " + " ".join(args) if args else "")
-        jobs.append(Job(label, [binary(proj, name)] + args, cwd=os.path.join(ROOT, proj),
-                        required=name == "webservertest"))
+        executable = binary(proj, name)
+        cwd = os.path.join(ROOT, proj)
+        if name == "gittest":
+            if "-apple-macosx" in TARGET and not os.path.exists(executable):
+                executable += ".app/Contents/MacOS/gittest"
+            jobs.append(Job(label, [sys.executable, os.path.join(cwd, "local_check.py"), executable],
+                            cwd=cwd, requires=executable, timeout=300))
+        else:
+            jobs.append(Job(label, [executable] + args, cwd=cwd,
+                            required=name == "webservertest"))
     if names is None or any(name in names for name in ("uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check")):
         tool = binary("utils/xluigen", "xluigen")
         jobs.append(Job("uigen-cli-check", [sys.executable, os.path.join(ROOT, "tests/uigen/cli-check.py"), tool], requires=tool))
