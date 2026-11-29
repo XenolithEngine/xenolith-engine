@@ -21,6 +21,11 @@ THE SOFTWARE.
 **/
 
 #include "SPWebServer.h"
+#include "SPWebQuic.h"
+#include <ngtcp2/ngtcp2_crypto.h>
+#include <ngtcp2/ngtcp2_crypto_ossl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include "SPString.h"
 #include "SPUrl.h"
 #include "SPData.h"
@@ -190,6 +195,12 @@ struct WorkerActor final : Ref {
 	bool signalled = false;
 	sprt::__malloc_list<Function<void()>> queue;
 	Vector<Rc<TcpConnection>> clients; // owner only
+	mem_std::Map<const void *, Function<void()>> quicShutdown;
+
+	void closeQuic() {
+		auto pending = sprt::move(quicShutdown);
+		for (auto &entry : pending) { entry.second(); }
+	}
 	size_t writableWaiters = 0;
 	sprt::atomic<bool> writablePending = false;
 	Rc<NetworkThread> thread;
@@ -291,6 +302,8 @@ struct Handoff final : Ref {
 #include "SPWebFileStore.cc"
 #include "SPWebDatabase.cc"
 
+struct QuicEndpoint;
+
 struct ServerData {
 	struct Component {
 		Rc<Host> host;
@@ -307,6 +320,7 @@ struct ServerData {
 		size_t index = 0;
 		Rc<sprt::dispatch::Handle> handle;
 		Rc<DatagramEndpoint> datagram;
+		Rc<QuicEndpoint> quic;
 		Status status = Status::Pending;
 		void completed(Status);
 		bool terminal = false;
@@ -359,6 +373,8 @@ struct ServerData {
 	Vector<Rc<Host>> hosts;
 	Vector<Vector<HttpHostBinding>> httpBindings;
 	Vector<TlsHosts> tlsBindings;
+	mem_std::Map<String, QuicServerAccess::Factory> quicFactories;
+	Vector<TlsHosts> quicBindings;
 	sprt::atomic<size_t> handshakes = 0;
 	sprt::atomic<size_t> codecBytes = 0;
 	sprt::atomic<size_t> httpBuffered = 0;
@@ -392,6 +408,7 @@ struct ServerData {
 	size_t logicCount = 0, logicBytes = 0;
 	size_t udpInCount = 0, udpInBytes = 0;
 	size_t udpOutCount = 0, udpOutBytes = 0;
+	sprt::atomic<bool> quicWritablePending = false;
 	uint64_t nextClient = 1;
 	bool stoppingNetwork = false;
 	bool emptySent = false;
@@ -423,6 +440,7 @@ struct ServerData {
 			sprt::thread::id, uint64_t);
 	void forceWorkers();
 	void flushUdp(Listener &);
+	void notifyQuicWritable();
 	void bootstrap(Looper *);
 	void open();
 	void startupComplete(StartResult);
@@ -442,6 +460,7 @@ struct ServerData {
 	void transportFailed(Status);
 };
 
+#include "SPWebQuic.cc"
 #include "SPWebResourceHandler.cc"
 #include "SPWebHttp.cc"
 
@@ -644,6 +663,7 @@ StartResult ServerData::validate() {
 	httpBindings.resize(config.endpoints.size());
 	tlsBindings.resize(config.endpoints.size());
 	Vector<Rc<TlsContext>> identities;
+	quicBindings.resize(config.endpoints.size());
 	for (const auto &identity : config.tlsIdentities) {
 		for (size_t i = 0; i < identities.size(); ++i) {
 			if (config.tlsIdentities[i].id == identity.id) {
@@ -726,6 +746,14 @@ StartResult ServerData::validate() {
 								e.id);
 					}
 				}
+			}
+		} else if (auto factory = quicFactories.find(e.id); factory != quicFactories.end()) {
+			if (e.datagramDelivery != DatagramDelivery::Inline || e.datagramMaxPayload < 1200
+					|| e.datagramQueueBytes < 1200 || config.maxDatagramBytes < 1200) {
+				return failure(Error::InvalidConfig, "Invalid QUIC UDP limits", e.id);
+			}
+			if (const auto error = setupQuicTls(*this, i); error != Error::None) {
+				return failure(error, "Invalid QUIC TLS bindings or unavailable SDK", e.id);
 			}
 		} else if (!found) {
 			return failure(Error::InvalidConfig, "Unknown host/component", e.id);
@@ -817,6 +845,7 @@ void ServerData::launchWorker(WorkerActor &actor, Looper *borrowedLoop) {
 		postControl([this, &actor, ok = loop != nullptr] { workerReady(actor, ok); });
 	}, [this, &actor](Status status) {
 		actor.close();
+		actor.closeQuic();
 		if (!databaseActors.empty() && databaseActors.front().get() == &actor) { databases.clear(); }
 		auto clients = actor.clients;
 		for (auto &client : clients) { client->cancel(); }
@@ -1005,6 +1034,9 @@ void ServerData::startIngress() {
 	}, [this](Status status) {
 		ingressActor->close();
 		stopNetwork(true);
+		for (auto &slot : listeners) {
+			if (slot->quic) { slot->quic->abortIngress(); }
+		}
 		listeners.clear();
 		emptySent = true;
 		postControl([this, status] {
@@ -1176,6 +1208,13 @@ void ServerData::open() {
 					result = failure(error, "Unable to bind socket", e.id);
 					break;
 				}
+				if (auto factory = quicFactories.find(e.id); factory != quicFactories.end()) {
+					slot->quic = Rc<QuicEndpoint>::create(this, slot.get(), factory->second);
+					if (!slot->quic) {
+						result = failure(Error::IoError, "Unable to initialize QUIC", e.id);
+						break;
+					}
+				}
 				slot->armed = true;
 				result.endpoints.emplace_back(sprt::move(bound));
 			}
@@ -1203,6 +1242,10 @@ void ServerData::Listener::completed(Status st) {
 }
 
 void ServerData::packet(Listener &slot, const sprt::dispatch::DatagramPacket &packet) {
+	if (slot.quic) {
+		slot.quic->receive(packet);
+		return;
+	}
 	if (stoppingNetwork || state.load() != ServerState::Ready || !slot.datagram) {
 		return;
 	}
@@ -1370,9 +1413,12 @@ Rc<WorkCredit> ServerData::credit(size_t &count, size_t &bytes, size_t amount, s
 	auto ticket = Rc<WorkCredit>::alloc();
 	ticket->lease = sprt::move(lease);
 	ticket->release = [this, &count, &bytes, amount] {
-		sprt::unique_lock lock(workMutex);
-		--count;
-		bytes -= amount;
+		{
+			sprt::unique_lock lock(workMutex);
+			--count;
+			bytes -= amount;
+		}
+		if (&count == &udpOutCount) { notifyQuicWritable(); }
 	};
 	return ticket;
 }
@@ -1668,6 +1714,10 @@ void ServerData::stopNetwork(bool force) {
 	}
 	auto snapshot = listeners;
 	for (auto &l : snapshot) {
+		if (l->quic) {
+			l->quic->stop(force);
+			continue;
+		}
 		if (l->cancellation) {
 			l->cancellation->cancel();
 			l->output.clear();

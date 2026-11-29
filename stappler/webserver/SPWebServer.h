@@ -655,6 +655,7 @@ public:
 
 private:
 	friend struct ServerData;
+	friend struct QuicServerAccess;
 	friend class TcpConnection;
 	friend class OperationLease;
 	ServerData *_data = nullptr;
