@@ -517,6 +517,7 @@ void InputDispatcher::updateEventInfo(InputEvent &event, const InputEventData &d
 	event.previousModifiers = event.data.getModifiers();
 
 	event.data.event = data.event;
+	event.data.trace = data.trace;
 	if (event.data.hasInput()) {
 		event.data.input.x = data.input.x;
 		event.data.input.y = data.input.y;
