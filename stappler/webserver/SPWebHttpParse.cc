@@ -448,6 +448,11 @@ struct HttpRequestParser {
 					? 505
 					: 400;
 		}
+		return setTarget(method, target);
+	}
+
+	uint16_t setTarget(StringView method, StringView target) {
+		if (!httpToken(method) || target.empty()) { return 400; }
 		if (target.size() > limits.target) {
 			return 414;
 		}
@@ -485,7 +490,7 @@ struct HttpRequestParser {
 		return 0;
 	}
 
-	uint16_t fieldsDone() {
+	uint16_t fieldsDone(bool h3 = false) {
 		HttpAuthority host;
 		bool length = false, transfer = false, upgrade = false, encoded = false, badExpect = false;
 		bool hasEncoding = false;
@@ -544,7 +549,7 @@ struct HttpRequestParser {
 			return 400;
 		}
 		for (const auto &name : declaredTrailers) {
-			if (!transfer || !httpTrailer(name) || httpHas(connection, name)) {
+			if ((!transfer && !h3) || !httpTrailer(name) || httpHas(connection, name)) {
 				return 400;
 			}
 		}
@@ -568,7 +573,7 @@ struct HttpRequestParser {
 			authority.port = head.secure ? 443 : 80;
 		}
 		head.authority = mem_std::toString(authority.name, ":", authority.port);
-		head.acceptsTrailers = !te.empty() && httpHas(connection, "te");
+		head.acceptsTrailers = !te.empty() && (h3 || httpHas(connection, "te"));
 		close = httpHas(connection, "close");
 		chunked = transfer;
 		state = transfer ? State::Size : (remaining ? State::Fixed : State::Complete);

@@ -212,6 +212,11 @@ struct TlsEndpointConfig {
 	TlsBinding fallback;
 	Vector<TlsName> names;
 };
+struct Http3Limits {
+	size_t requestStreams = 64;
+	size_t qpackCapacity = 4 * 1024;
+	size_t qpackBlockedStreams = 8;
+};
 struct EndpointConfig {
 	String id;
 	String address = "127.0.0.1";
@@ -222,6 +227,8 @@ struct EndpointConfig {
 	uint32_t backlog = 128;
 	Vector<String> httpHosts;
 	TlsEndpointConfig tls;
+	String advertiseHttp3Endpoint;
+	String sharePortWithHttps;
 	DatagramDelivery datagramDelivery = DatagramDelivery::Inline;
 	size_t datagramMaxPayload = 65'507;
 	size_t datagramQueuePackets = 1'024;
@@ -241,6 +248,7 @@ struct ServerConfig {
 	Vector<HostConfig> hosts;
 	Vector<EndpointConfig> endpoints;
 	HttpLimits http;
+	Http3Limits http3;
 	Vector<DatabaseConfig> databases;
 	DatabaseLimits databaseLimits;
 	Vector<TlsIdentity> tlsIdentities;

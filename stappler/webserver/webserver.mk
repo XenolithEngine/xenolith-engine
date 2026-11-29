@@ -23,7 +23,7 @@ MODULE_STAPPLER_WEBSERVER_PRIVATE_INCLUDE_PCH := SPCommon.h
 MODULE_STAPPLER_WEBSERVER_SRCS_DIRS := $(STAPPLER_MODULE_DIR)/webserver
 MODULE_STAPPLER_WEBSERVER_INCLUDES_OBJS := $(STAPPLER_MODULE_DIR)/webserver
 MODULE_STAPPLER_WEBSERVER_DEPENDS_ON := stappler_core stappler_data stappler_filesystem stappler_brotli_lib stappler_db stappler_bitmap
-MODULE_STAPPLER_WEBSERVER_LIBS := -l:libngtcp2_crypto_ossl.a -l:libngtcp2.a -l:libssl.a -l:libcrypto.a -l:libz.a
-MODULE_STAPPLER_WEBSERVER_LIBS_SHARED := -lngtcp2_crypto_ossl -lngtcp2 -lssl -lcrypto -lz
+MODULE_STAPPLER_WEBSERVER_LIBS := -l:libnghttp3.a -l:libngtcp2_crypto_ossl.a -l:libngtcp2.a -l:libssl.a -l:libcrypto.a -l:libz.a
+MODULE_STAPPLER_WEBSERVER_LIBS_SHARED := -lnghttp3 -lngtcp2_crypto_ossl -lngtcp2 -lssl -lcrypto -lz
 
 $(call define_module, stappler_webserver, MODULE_STAPPLER_WEBSERVER)

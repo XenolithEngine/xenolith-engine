@@ -22,6 +22,7 @@ THE SOFTWARE.
 
 #include "SPWebServer.h"
 #include "SPWebQuic.h"
+#include <nghttp3/nghttp3.h>
 #include <ngtcp2/ngtcp2_crypto.h>
 #include <ngtcp2/ngtcp2_crypto_ossl.h>
 #include <netinet/in.h>
@@ -38,6 +39,7 @@ THE SOFTWARE.
 #include <sprt/c/__sprt_stdlib.h>
 #include <sprt/c/sys/__sprt_stat.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #include <openssl/pem.h>
 #include <openssl/err.h>
 #include <brotli/encode.h>
@@ -196,6 +198,7 @@ struct WorkerActor final : Ref {
 	sprt::__malloc_list<Function<void()>> queue;
 	Vector<Rc<TcpConnection>> clients; // owner only
 	mem_std::Map<const void *, Function<void()>> quicShutdown;
+	mem_std::Map<const void *, Function<void()>> http3Writable;
 
 	void closeQuic() {
 		auto pending = sprt::move(quicShutdown);
@@ -410,6 +413,11 @@ struct ServerData {
 	size_t udpOutCount = 0, udpOutBytes = 0;
 	sprt::atomic<bool> quicWritablePending = false;
 	uint64_t nextClient = 1;
+	Vector<size_t> sharedPorts;
+	Vector<size_t> advertisedHttp3;
+	Vector<uint16_t> endpointPorts;
+	Rc<ClientContext> makeQuicClient(size_t, uint64_t, const sprt::dispatch::SocketAddress &,
+			WorkerActor &);
 	bool stoppingNetwork = false;
 	bool emptySent = false;
 
@@ -463,6 +471,7 @@ struct ServerData {
 #include "SPWebQuic.cc"
 #include "SPWebResourceHandler.cc"
 #include "SPWebHttp.cc"
+#include "SPWebHttp3.cc"
 
 StartResult ServerData::validate() {
 #if !(SPRT_LINUX || (SPRT_APPLE && !SPRT_IOS))
@@ -661,6 +670,13 @@ StartResult ServerData::validate() {
 		return failure(Error::InvalidConfig, "Invalid HTTP limits");
 	}
 	httpBindings.resize(config.endpoints.size());
+	sharedPorts.resize(config.endpoints.size(), SIZE_MAX);
+	advertisedHttp3.resize(config.endpoints.size(), SIZE_MAX);
+	endpointPorts.resize(config.endpoints.size());
+	if (!config.http3.requestStreams || config.http3.requestStreams > 1024
+			|| config.http3.qpackCapacity > 4 * 1024 || config.http3.qpackBlockedStreams > 8) {
+		return failure(Error::InvalidConfig, "Invalid HTTP/3 limits");
+	}
 	tlsBindings.resize(config.endpoints.size());
 	Vector<Rc<TlsContext>> identities;
 	quicBindings.resize(config.endpoints.size());
@@ -683,10 +699,26 @@ StartResult ServerData::validate() {
 	}
 	for (size_t i = 0; i < config.endpoints.size(); ++i) {
 		auto &e = config.endpoints[i];
-		if (e.protocol != EndpointProtocol::Tcp && e.protocol != EndpointProtocol::Http
-				&& e.protocol != EndpointProtocol::Datagram
-				&& e.protocol != EndpointProtocol::Https) {
-			return failure(Error::MissingCapability, "HTTP/3 is unavailable", e.id);
+		auto linked = [&](StringView id, EndpointProtocol protocol) {
+			for (size_t j = 0; j < config.endpoints.size(); ++j) {
+				const auto &target = config.endpoints[j];
+				if (target.id == id && target.protocol == protocol && target.address == e.address) {
+					return j;
+				}
+			}
+			return SIZE_MAX;
+		};
+		if (!e.advertiseHttp3Endpoint.empty()) {
+			advertisedHttp3[i] = linked(e.advertiseHttp3Endpoint, EndpointProtocol::Http3);
+			if (e.protocol != EndpointProtocol::Https || advertisedHttp3[i] == SIZE_MAX) {
+				return failure(Error::InvalidConfig, "Invalid advertised HTTP/3 endpoint", e.id);
+			}
+		}
+		if (!e.sharePortWithHttps.empty()) {
+			sharedPorts[i] = linked(e.sharePortWithHttps, EndpointProtocol::Https);
+			if (e.protocol != EndpointProtocol::Http3 || sharedPorts[i] == SIZE_MAX || e.port) {
+				return failure(Error::InvalidConfig, "Invalid shared HTTPS port", e.id);
+			}
 		}
 		if (e.id.empty() || e.address.empty()
 				|| (e.protocol != EndpointProtocol::Datagram && !e.backlog)
@@ -747,7 +779,10 @@ StartResult ServerData::validate() {
 					}
 				}
 			}
-		} else if (auto factory = quicFactories.find(e.id); factory != quicFactories.end()) {
+		} else if (e.protocol == EndpointProtocol::Http3 || quicFactories.find(e.id) != quicFactories.end()) {
+			if (e.protocol == EndpointProtocol::Http3 && !httpBindHosts(config, e, httpBindings[i])) {
+				return failure(Error::InvalidConfig, "Invalid HTTP/3 hosts", e.id);
+			}
 			if (e.datagramDelivery != DatagramDelivery::Inline || e.datagramMaxPayload < 1200
 					|| e.datagramQueueBytes < 1200 || config.maxDatagramBytes < 1200) {
 				return failure(Error::InvalidConfig, "Invalid QUIC UDP limits", e.id);
@@ -1097,8 +1132,9 @@ void ServerData::open() {
 	result.capabilities.backend = ingress->getQueue()->getEngine();
 	result.capabilities.datagram = true;
 	for (const auto &e : config.endpoints) {
-		result.capabilities.tls |= e.protocol == EndpointProtocol::Https;
-		result.capabilities.http |= e.protocol == EndpointProtocol::Http || e.protocol == EndpointProtocol::Https;
+		result.capabilities.tls |= e.protocol == EndpointProtocol::Https || e.protocol == EndpointProtocol::Http3;
+		result.capabilities.http |= e.protocol == EndpointProtocol::Http || e.protocol == EndpointProtocol::Https
+				|| e.protocol == EndpointProtocol::Http3;
 	}
 	result.capabilities.compression = result.capabilities.http;
 	result.capabilities.connectionWorker = true;
@@ -1128,7 +1164,15 @@ void ServerData::open() {
 			}
 		}
 		if (result.error == Error::None) {
+			Vector<size_t> bindOrder;
 			for (size_t i = 0; i < config.endpoints.size(); ++i) {
+				if (sharedPorts[i] == SIZE_MAX) { bindOrder.emplace_back(i); }
+			}
+			for (size_t i = 0; i < config.endpoints.size(); ++i) {
+				if (sharedPorts[i] != SIZE_MAX) { bindOrder.emplace_back(i); }
+			}
+			result.endpoints.resize(bindOrder.size());
+			for (size_t i : bindOrder) {
 				auto &e = config.endpoints[i];
 				auto slot = Rc<Listener>::create(this, i);
 				listeners.emplace_back(slot);
@@ -1137,11 +1181,11 @@ void ServerData::open() {
 						? sprt::dispatch::SocketAddress::Family::IPv4
 						: sprt::dispatch::SocketAddress::Family::IPv6;
 				info.address.host = e.address;
-				info.address.port = e.port;
+				info.address.port = sharedPorts[i] == SIZE_MAX ? e.port : endpointPorts[sharedPorts[i]];
 				BoundEndpoint bound;
 				bound.id = e.id;
 				bound.protocol = e.protocol;
-				if (e.protocol == EndpointProtocol::Datagram) {
+				if (e.protocol == EndpointProtocol::Datagram || e.protocol == EndpointProtocol::Http3) {
 					sprt::dispatch::DatagramInfo udp;
 					udp.address = sprt::move(info.address);
 					slot->cancellation = Rc<CancellationToken>::create();
@@ -1208,15 +1252,19 @@ void ServerData::open() {
 					result = failure(error, "Unable to bind socket", e.id);
 					break;
 				}
-				if (auto factory = quicFactories.find(e.id); factory != quicFactories.end()) {
-					slot->quic = Rc<QuicEndpoint>::create(this, slot.get(), factory->second);
+				auto factory = quicFactories.find(e.id);
+				if (e.protocol == EndpointProtocol::Http3 || factory != quicFactories.end()) {
+					slot->quic = Rc<QuicEndpoint>::create(this, slot.get(),
+							factory == quicFactories.end() ? QuicServerAccess::Factory{} : factory->second);
 					if (!slot->quic) {
 						result = failure(Error::IoError, "Unable to initialize QUIC", e.id);
 						break;
 					}
 				}
 				slot->armed = true;
-				result.endpoints.emplace_back(sprt::move(bound));
+				endpointPorts[i] = bound.port;
+				result.capabilities.http3 |= e.protocol == EndpointProtocol::Http3;
+				result.endpoints[i] = sprt::move(bound);
 			}
 		}
 	}
@@ -1371,6 +1419,8 @@ void ServerData::scheduleWritable(WorkerActor &actor) {
 	}
 	if (!actor.post([this, &actor] {
 		actor.writablePending.store(false);
+		auto h3 = actor.http3Writable;
+		for (auto &entry : h3) { entry.second(); }
 		if (!actor.writableWaiters) {
 			return;
 		}
@@ -1507,6 +1557,15 @@ void ServerData::accept(size_t i, Rc<sprt::dispatch::StreamHandle> &&stream) {
 	}
 	acceptOn(*ingressActor, i, sprt::move(stream), sprt::move(ticket), ingressActor->threadId,
 			nextClient++);
+}
+
+Rc<ClientContext> ServerData::makeQuicClient(size_t host, uint64_t id,
+		const sprt::dispatch::SocketAddress &peer, WorkerActor &actor) {
+	auto client = Rc<ClientContext>::create(hosts[host].get(), id);
+	client->_acceptThread = ingressActor->threadId;
+	client->_ownerThread = actor.threadId;
+	client->_peer = peer;
+	return client;
 }
 
 void ServerData::acceptOn(WorkerActor &actor, size_t i, Rc<sprt::dispatch::StreamHandle> &&stream,

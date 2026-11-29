@@ -147,10 +147,21 @@ StringView httpReason(uint16_t status) {
 	}
 }
 
+struct Http3Output : Ref {
+	virtual Status headers(const ResponseHead &, bool suppress) = 0;
+	virtual WriteResult data(BytesView) = 0;
+	virtual Status whenWritable(Function<void(Status)> &&) = 0;
+	virtual Status finish(const Vector<HttpField> &) = 0;
+	virtual void sendContinue() = 0;
+	virtual void consume(size_t) = 0;
+	virtual void cancel() = 0;
+};
+
 class HttpWriter final : public ResponseWriter {
 public:
 	static constexpr size_t maxFields = HttpBlock;
 	explicit HttpWriter(HttpTransport *client) : _client(client) { }
+	explicit HttpWriter(Http3Output *stream) : _h3(stream) { }
 
 	void reset(bool head, bool close, bool trailers) {
 		_head = head;
@@ -174,16 +185,27 @@ public:
 			}
 			namesBytes += name.size();
 			auto lower = httpLowercase(name);
-			if (!chunked || !_acceptTrailers || !httpTrailer(lower) || httpHas(names, lower)
+			if ((!chunked && !_h3) || suppressed || !_acceptTrailers || !httpTrailer(lower) || httpHas(names, lower)
 					|| names.size() >= 64) {
 				return Status::ErrorInvalidArguemnt;
 			}
 			names.emplace_back(sprt::move(lower));
 		}
+		_names = sprt::move(names);
+		_chunked = chunked && !_h3;
+		_suppressed = suppressed;
+		_fixed = !suppressed && bool(head.contentLength);
+		_remaining = head.contentLength ? *head.contentLength : 0;
+		if (_h3) {
+			if (!checkHttp3Fields(head.headers, true)) { return Status::ErrorInvalidArguemnt; }
+			auto status = _h3->headers(head, suppressed);
+			_started = status == Status::Ok;
+			return status;
+		}
 		auto text =
 				mem_std::toString("HTTP/1.1 ", head.status, " ", httpReason(head.status), "\r\n");
 		for (const auto &field : head.headers) {
-			if (!appendField(text, field, true)) {
+			if (!validName(field.name, true) || !appendField(text, field)) {
 				return Status::ErrorInvalidArguemnt;
 			}
 		}
@@ -197,13 +219,13 @@ public:
 		} else if (chunked) {
 			text.append("Transfer-Encoding: chunked\r\n");
 		}
-		if (!names.empty()) {
+		if (!_names.empty()) {
 			text.append("Trailer: ");
-			for (size_t i = 0; i < names.size(); ++i) {
+			for (size_t i = 0; i < _names.size(); ++i) {
 				if (i) {
 					text.append(", ");
 				}
-				text.append(names[i]);
+				text.append(_names[i]);
 			}
 			text.append("\r\n");
 		}
@@ -211,11 +233,6 @@ public:
 		if (text.size() > maxFields) {
 			return Status::ErrorBufferOverflow;
 		}
-		_names = sprt::move(names);
-		_chunked = chunked;
-		_suppressed = suppressed;
-		_fixed = !suppressed && bool(head.contentLength);
-		_remaining = head.contentLength ? *head.contentLength : 0;
 		_started = true;
 		_frame = sprt::move(text);
 		return Status::Ok;
@@ -249,10 +266,10 @@ public:
 		return {n == bytes.size() ? Status::Ok : Status::ErrorBusy, n};
 	}
 	Status whenWritable(Function<void(Status)> &&callback) override {
-		return _client->whenWritable(sprt::move(callback));
+		return _h3 ? _h3->whenWritable(sprt::move(callback)) : _client->whenWritable(sprt::move(callback));
 	}
 	Status finish(const Vector<HttpField> &trailers) override {
-		if (!_started || _finished || (_fixed && _remaining) || (!_chunked && !trailers.empty())) {
+		if (!_started || _finished || (_fixed && _remaining) || (!_chunked && !_h3 && !trailers.empty())) {
 			return Status::ErrorInvalidArguemnt;
 		}
 		if (busy()) {
@@ -265,30 +282,42 @@ public:
 			}
 			for (const auto &field : trailers) {
 				if (field.name.size() > maxFields || !httpHas(_names, httpLowercase(field.name))
-						|| !appendField(text, field, false)) {
+						|| !appendField(text, field)) {
 					return Status::ErrorInvalidArguemnt;
 				}
 			}
 			text.append("\r\n");
 			_frame = sprt::move(text);
 		}
+		if (_h3) {
+			if (trailers.size() > 64 || !checkHttp3Fields(trailers, false)) {
+				return Status::ErrorInvalidArguemnt;
+			}
+			for (const auto &field : trailers) {
+				if (!httpHas(_names, httpLowercase(field.name))) {
+					return Status::ErrorInvalidArguemnt;
+				}
+			}
+			auto result = _h3->finish(trailers);
+			if (result != Status::Ok) { return result; }
+		}
 		_finished = true;
 		return Status::Ok;
 	}
-	void cancel() override { _client->cancel(); }
+	void cancel() override { if (_h3) { _h3->cancel(); } else { _client->cancel(); } }
 
 	bool busy() const { return !_frame.empty(); }
 	bool suppressed() const { return _suppressed; }
 	bool started() const { return _started; }
-	void sendContinue() { _frame = "HTTP/1.1 100 Continue\r\n\r\n"; }
+	void sendContinue() { if (_h3) { _h3->sendContinue(); } else { _frame = "HTTP/1.1 100 Continue\r\n\r\n"; } }
 
 	WriteResult flush() {
 		if (!busy()) {
 			return {};
 		}
-		auto result =
-				_client->write(BytesView(reinterpret_cast<const uint8_t *>(_frame.data()) + _offset,
-						_frame.size() - _offset));
+		auto bytes = BytesView(reinterpret_cast<const uint8_t *>(_frame.data()) + _offset,
+				_frame.size() - _offset);
+		auto result = _h3 ? _h3->data(bytes) : _client->write(bytes);
 		_offset += result.acceptedBytes;
 		if (_offset == _frame.size()) {
 			_frame.clear();
@@ -298,20 +327,37 @@ public:
 	}
 
 private:
-	static bool appendField(String &text, const HttpField &field, bool head) {
+	static bool validName(StringView name, bool head) {
+		if (!httpToken(name)) { return false; }
+		if (head) {
+			auto lower = httpLowercase(name);
+			for (StringView reserved : {"connection", "content-length", "transfer-encoding",
+					 "trailer", "upgrade", "keep-alive", "proxy-connection", "te"}) {
+				if (lower == reserved) { return false; }
+			}
+		}
+		return true;
+	}
+
+	static bool checkHttp3Fields(const Vector<HttpField> &fields, bool head) {
+		// Reserve space for the status and generated Content-Length.
+		size_t remaining = maxFields - (head ? 128 : 0);
+		for (auto &field : fields) {
+			if (remaining < 32 || field.name.size() > remaining - 32
+					|| field.value.size() > remaining - 32 - field.name.size()
+					|| !validName(field.name, head) || !httpFieldValue(field.value)) {
+				return false;
+			}
+			remaining -= field.name.size() + field.value.size() + 32;
+		}
+		return true;
+	}
+
+	static bool appendField(String &text, const HttpField &field) {
 		if (text.size() + 6 > maxFields || field.name.size() > maxFields - text.size() - 6
 				|| field.value.size() > maxFields - text.size() - 6 - field.name.size()
 				|| !httpToken(field.name) || !httpFieldValue(field.value)) {
 			return false;
-		}
-		if (head) {
-			auto name = httpLowercase(field.name);
-			for (StringView reserved : {"connection", "content-length", "transfer-encoding",
-					 "trailer", "upgrade", "keep-alive", "proxy-connection", "te"}) {
-				if (name == reserved) {
-					return false;
-				}
-			}
 		}
 		text.append(field.name);
 		text.append(": ");
@@ -320,7 +366,8 @@ private:
 		return true;
 	}
 
-	HttpTransport *_client;
+	HttpTransport *_client = nullptr;
+	Http3Output *_h3 = nullptr;
 	String _frame;
 	size_t _offset = 0;
 	Vector<String> _names;
@@ -385,7 +432,7 @@ public:
 			releaseHandshake();
 			return false;
 		}
-		_parser.emplace(_server->config.http, _transport->secure());
+		_parser.emplace(_server->config.http, secureTransport());
 		_writer.emplace(_transport.get());
 		return true;
 	}
@@ -400,8 +447,74 @@ public:
 			self->releaseHandshake();
 			self->arm(Timer::Idle);
 		}) != Status::Ok) {
-			_client->cancel();
+			cancelTransport();
 		}
+	}
+
+	bool init(ServerData *server, size_t endpoint, size_t tlsHost, Rc<ClientContext> client,
+			Rc<WorkerActor> owner, Rc<WorkerActor> logic, Rc<WorkCredit> admission,
+			Rc<Http3Output> stream, uint64_t requestId) {
+		_server = server;
+		_endpoint = endpoint;
+		_h3Host = tlsHost;
+		_h3Client = sprt::move(client);
+		_h3Actor = sprt::move(owner);
+		_h3Logic = sprt::move(logic);
+		_h3Admission = sprt::move(admission);
+		_h3 = sprt::move(stream);
+		_nextRequest = requestId - 1;
+		_parser.emplace(_server->config.http, true);
+		_writer.emplace(_h3.get());
+		return true;
+	}
+
+	void h3Start(StringView method, StringView target, StringView authority, Vector<HttpField> fields,
+			bool fin, size_t fieldBytes, uint16_t error) {
+		if (_h3Closed || _parser->started()) { return; }
+		_parser->headBytes = fieldBytes ? fieldBytes : 1;
+		_parser->head.headers = sprt::move(fields);
+		_parser->head.headers.emplace_back(HttpField{"host", httpCopy(authority)});
+		if (!error) { error = _parser->setTarget(method, target); }
+		if (!error) { error = _parser->fieldsDone(true); }
+		_h3Fin = fin;
+		if (error) { _parser->error = error; fail(error); }
+		else { selectRoute(); }
+		postPump();
+	}
+
+	void h3Receive(Bytes bytes, bool fin) {
+		if (_h3Closed) { return; }
+		if (_phase != Phase::Reading) {
+			_h3->consume(bytes.size());
+			return;
+		}
+		if (bytes.size() > _server->config.http.wireBody - _parser->wireBytes) {
+			_h3->consume(bytes.size());
+			fail(413);
+			return;
+		}
+		_parser->wireBytes += bytes.size();
+		if (!bytes.empty()) { _h3Input.emplace_back(sprt::move(bytes)); }
+		_h3Fin |= fin;
+		postPump();
+	}
+
+	void h3Trailers(Vector<HttpField> fields) {
+		if (_h3Closed || _phase != Phase::Reading) { return; }
+		for (const auto &field : fields) {
+			if (!_route || !httpHas(_route->requestTrailers, field.name)) { fail(400); return; }
+		}
+		_parser->trailers = sprt::move(fields);
+		for (const auto &field : _parser->trailers) {
+			_parser->trailerBytes += field.name.size() + field.value.size() + 32;
+		}
+	}
+
+	void h3Cancel() {
+		if (_h3Closed) { return; }
+		_h3Closed = true;
+		closed();
+		_h3Input.clear();
 	}
 
 private:
@@ -421,8 +534,42 @@ private:
 		Closing
 	};
 
+	WorkerActor *ownerActor() const { return _h3 ? _h3Actor.get() : _client->_actor; }
+	ClientContext *clientContext() const { return _h3 ? _h3Client.get() : _client->getContext(); }
+	bool transportClosed() const { return _h3 ? _h3Closed : _client->isClosed(); }
+	bool secureTransport() const { return _h3 || _transport->secure(); }
+	size_t tlsHost() const { return _h3 ? _h3Host : _transport->host(); }
+	void resumeTransport() { if (!_h3) { _transport->resumeRead(); } }
+	void cancelTransport() { if (_h3) { _h3->cancel(); } else { _client->cancel(); } }
+
+	Status submitWork(size_t bytes, Rc<RequestContext> request,
+			Function<void(const CancellationToken &)> &&execute, Function<void()> &&complete,
+			bool http, WorkerActor *worker) {
+		if (!_h3) {
+			return _client->submitWork(bytes, sprt::move(request), sprt::move(execute),
+					sprt::move(complete), http, worker);
+		}
+		auto data = _server;
+		auto credit = data->credit(data->logicCount, data->logicBytes, bytes,
+				data->config.maxLogicJobs, data->config.maxLogicBytes, _h3Admission->lease);
+		if (!credit) { ++data->rejectedLogic; return Status::ErrorBusy; }
+		auto actor = worker ? worker : (_h3Logic ? _h3Logic.get() : _h3Actor.get());
+		return actor->post([self = Rc<HttpConnection>(this), request = sprt::move(request),
+				credit, execute = sprt::move(execute), complete = sprt::move(complete)]() mutable {
+			auto token = request->getCancellation();
+			if (!token->isCancelled()) {
+				ScopedContext scope(request->getHost(), request->getClient(), request);
+				execute(*token);
+			}
+			self->_h3Actor->post([self, request = sprt::move(request), credit,
+									 complete = sprt::move(complete)] {
+				if (!self->_h3Closed && !request->getCancellation()->isCancelled()) { complete(); }
+			});
+		}) ? Status::Ok : Status::ErrorCancelled;
+	}
+
 	bool arm(Timer type, bool refresh = false) {
-		if (_client->isClosed()) {
+		if (transportClosed()) {
 			return false;
 		}
 		if (type == _timerType && !refresh) {
@@ -439,7 +586,7 @@ private:
 			interval = TimeInterval::microseconds(sprt::min(remaining, interval.toMicros()));
 		}
 		_timerType = type;
-		_timer = _client->_actor->loop->schedule(interval, [this, type](auto *, bool ok) {
+		_timer = ownerActor()->loop->schedule(interval, [this, type](auto *, bool ok) {
 			if (!ok) {
 				return;
 			}
@@ -452,16 +599,16 @@ private:
 				_exchange->request.context->getCancellation()->cancel();
 				_job = false;
 				fail(504);
-			} else if (type == Timer::Idle && _transport->secure()) {
+			} else if (type == Timer::Idle && secureTransport()) {
 				_close = true;
 				endReply();
 			} else {
 				releaseHandshake();
-				_client->cancel();
+				cancelTransport();
 			}
 		}, this);
 		if (!_timer) {
-			_client->cancel();
+			cancelTransport();
 		}
 		return bool(_timer);
 	}
@@ -480,7 +627,7 @@ private:
 	}
 	void closed() {
 		releaseHandshake();
-		_transport->closed();
+		if (_transport) { _transport->closed(); }
 		if (!_sessionToken.empty()) {
 			OPENSSL_cleanse(_sessionToken.data(), _sessionToken.size());
 		}
@@ -497,12 +644,12 @@ private:
 	void drain() {
 		_draining = true;
 		if (_handshakeSlot) {
-			_client->cancel();
+			cancelTransport();
 		} else if (_phase == Phase::Reading && !_parser->started() && !_exchange) {
-			if (_transport->secure()) {
+			if (secureTransport()) {
 				endReply();
 			} else {
-				_client->cancel();
+				cancelTransport();
 			}
 		}
 	}
@@ -511,14 +658,14 @@ private:
 			_eof = true;
 			if (_dbPending) {
 				_dbPending->token->cancel();
-				_client->cancel();
+				cancelTransport();
 				return Status::ErrorCancelled;
 			}
 		} else if (_phase != Phase::Closing) {
 			_transport->pauseRead();
 			compact();
 			if (input.size() > HttpReadAhead - _input.size()) {
-				_client->cancel();
+				cancelTransport();
 				return Status::ErrorBufferOverflow;
 			}
 			_input.insert(_input.end(), input.data(), input.data() + input.size());
@@ -537,15 +684,15 @@ private:
 		}
 	}
 	void postPump() {
-		if (_scheduled || _client->isClosed()) {
+		if (_scheduled || transportClosed()) {
 			return;
 		}
 		_scheduled = true;
-		if (!_client->_actor->post([self = Rc<HttpConnection>(this)] {
+		if (!ownerActor()->post([self = Rc<HttpConnection>(this)] {
 			self->_scheduled = false;
 			self->pump();
 		})) {
-			_client->cancel();
+			cancelTransport();
 		}
 	}
 	template <typename Execute, typename Complete>
@@ -560,7 +707,7 @@ private:
 		if (_route && _route->resourceRoute && !_server->fileActors.empty()) {
 			executor = _server->fileActors.front().get();
 		}
-		auto status = _client->submitWork(charge, _exchange->request.context,
+		auto status = submitWork(charge, _exchange->request.context,
 				[exchange = _exchange, fn = sprt::forward<Execute>(execute)](
 						const CancellationToken &token) mutable { fn(*exchange, token); },
 				[self = Rc<HttpConnection>(this), fn = sprt::forward<Complete>(complete),
@@ -569,7 +716,7 @@ private:
 				self->_job = false;
 				self->disarm();
 				if (self->_writer->started()) {
-					self->_client->cancel();
+					self->cancelTransport();
 				} else {
 					self->fail(504);
 				}
@@ -585,7 +732,7 @@ private:
 			_job = false;
 			disarm();
 			if (_writer->started()) {
-				_client->cancel();
+				cancelTransport();
 			} else {
 				fail(503);
 			}
@@ -598,7 +745,7 @@ private:
 		postPump();
 	}
 	void reply(uint16_t code, String allow) {
-		if (_client->isClosed()) {
+		if (transportClosed()) {
 			return;
 		}
 		ResponseHead head;
@@ -615,12 +762,45 @@ private:
 		}
 		startReply(head, false);
 	}
+	void advertiseHttp3(ResponseHead &head) {
+		auto alternative = _server->advertisedHttp3[_endpoint];
+		if (alternative == SIZE_MAX || _server->state.load() != ServerState::Ready
+				|| !_server->endpointPorts[alternative] || _parser->authority.name.empty()) {
+			return;
+		}
+		const auto &authority = _parser->authority;
+		const auto &bindings = _server->httpBindings[alternative];
+		auto binding = sprt::find_if(bindings.begin(), bindings.end(), [&](const auto &item) {
+			return item.authority.name == authority.name
+					&& (!item.authority.port || item.authority.port == authority.port);
+		});
+		if (binding == bindings.end() || binding->host != tlsHost()) { return; }
+		const auto &tls = _server->quicBindings[alternative];
+		const TlsHost *identity = &tls.front();
+		for (const auto &candidate : tls) {
+			if (candidate.name == authority.name) { identity = &candidate; break; }
+		}
+		if (identity->host != binding->host) { return; }
+		auto cert = SSL_CTX_get0_certificate(identity->context->value);
+		const auto &name = authority.name;
+		auto valid = name.front() == '['
+				? X509_check_ip_asc(cert, name.substr(1, name.size() - 2).c_str(), 0)
+				: (name.find_first_not_of("0123456789.") == String::npos
+						? X509_check_ip_asc(cert, name.c_str(), 0)
+						: X509_check_host(cert, name.data(), name.size(), 0, nullptr));
+		if (valid == 1) {
+			head.headers.emplace_back(HttpField{"Alt-Svc",
+				mem_std::toString("h3=\":", _server->endpointPorts[alternative], "\"; ma=3600")});
+		}
+	}
+
 	void startReply(ResponseHead head, bool producer) {
+		advertiseHttp3(head);
 		if (_authConfig) {
 			head.headers.emplace_back(HttpField{"Cache-Control", "no-store"});
 			if (head.status == 401) {
 				head.headers.emplace_back(HttpField{"WWW-Authenticate",
-					_route && _route->basic && _transport->secure()
+					_route && _route->basic && secureTransport()
 							? "Basic realm=\"Stappler\", charset=\"UTF-8\""
 							: "Session"});
 			}
@@ -628,13 +808,18 @@ private:
 				head.headers.emplace_back(HttpField{"Set-Cookie", sprt::move(_responseCookie)});
 			}
 		}
+		if (_h3) {
+			for (const auto &part : _h3Input) { _h3Credit += part.size(); }
+			_h3Input.clear();
+			if (_h3Credit) { _h3->consume(sprt::exchange(_h3Credit, 0)); }
+		}
 		_phase = Phase::Reply;
 		_close |= _eof || _draining || _parser->close;
 		_writer->reset(_parser->head.method == "HEAD" || _headRequest, _close, _acceptTrailers);
 		if (_writer->start(head) != Status::Ok) {
 			_codec.reset();
 			if (head.status == 500 || _writer->busy()) {
-				_client->cancel();
+				cancelTransport();
 				return;
 			}
 			fail(500);
@@ -658,7 +843,7 @@ private:
 			}
 		}
 		if (index == _server->hosts.size()
-				|| (_transport->secure() && index != _transport->host())) {
+				|| (secureTransport() && index != tlsHost())) {
 			fail(421);
 			return;
 		}
@@ -769,7 +954,7 @@ private:
 		_acceptTrailers = _parser->head.acceptsTrailers;
 		_exchange = Rc<HttpExchange>::alloc();
 		_exchange->global = &_server->httpBuffered;
-		_exchange->request.context = Rc<RequestContext>::create(_client->getContext(),
+		_exchange->request.context = Rc<RequestContext>::create(clientContext(),
 				++_nextRequest, _server->hosts[index].get(), sprt::move(_parser->head));
 		if (_authConfig) {
 			authorizeHeaders();
@@ -950,7 +1135,7 @@ private:
 				return;
 			}
 		}
-		if (_parser->expect && _parser->hasBody()) {
+		if (_parser->expect && (_parser->hasBody() || (_h3 && !_h3Fin))) {
 			_writer->sendContinue();
 		}
 	}
@@ -1045,7 +1230,7 @@ private:
 		if (step.error
 				|| (step.produced
 						&& _writer->write(BytesView(output, step.produced)).status != Status::Ok)) {
-			_client->cancel();
+			cancelTransport();
 			return;
 		}
 		_codecOffset += step.consumed;
@@ -1227,7 +1412,7 @@ private:
 			dbFailure(Status::ErrorTimeout);
 			return;
 		}
-		_timer = _client->_actor->loop->schedule(TimeInterval::microseconds(until - now),
+		_timer = ownerActor()->loop->schedule(TimeInterval::microseconds(until - now),
 				[self = Rc<HttpConnection>(this), retained = Rc<PendingDbStep>(pending)](auto *,
 						bool ok) {
 			if (ok && self->_dbPending == retained) {
@@ -1260,7 +1445,7 @@ private:
 			dbFailure(Status::ErrorBusy);
 			return;
 		}
-		auto admission = static_cast<WorkCredit *>(_client->_admission.get());
+		auto admission = _h3 ? _h3Admission.get() : static_cast<WorkCredit *>(_client->_admission.get());
 		auto credit = data->credit(data->databaseJobs, data->databaseBytes,
 				step.input.size() + step.maxResultBytes + extra, limits.jobs, limits.bytes,
 				admission->lease);
@@ -1292,7 +1477,7 @@ private:
 		context.sessions = _authConfig;
 		context.authReply = &pending->auth;
 		context.internalAuth = bool(pending->authComplete);
-		auto owner = Rc<WorkerActor>(_client->_actor);
+		auto owner = Rc<WorkerActor>(ownerActor());
 		if (!data->databaseActors.front()->post(
 					[data, index, credit, pending, owner, context, handlerDeadline, limits,
 							self = Rc<HttpConnection>(this)]() mutable {
@@ -1328,11 +1513,11 @@ private:
 		}
 		armDatabase(pending);
 		if (_input.size() - _used <= HttpReadAhead - HttpBlock) {
-			_transport->resumeRead();
+			resumeTransport();
 		}
 	}
 	void databaseCompleted(PendingDbStep *pending, DbResult result, bool infrastructure) {
-		if (_client->isClosed() || _dbPending.get() != pending || pending->token->isCancelled()) {
+		if (transportClosed() || _dbPending.get() != pending || pending->token->isCancelled()) {
 			return;
 		}
 		if (infrastructure) {
@@ -1379,12 +1564,12 @@ private:
 		if (_writer->whenWritable([self = Rc<HttpConnection>(this)](Status status) {
 			self->_waiting = false;
 			if (status != Status::Ok) {
-				self->_client->cancel();
+				self->cancelTransport();
 				return;
 			}
 			self->postPump();
 		}) != Status::Ok) {
-			_client->cancel();
+			cancelTransport();
 		}
 	}
 	void pull() {
@@ -1400,13 +1585,13 @@ private:
 			if (_writer->whenWritable([self = Rc<HttpConnection>(this)](Status status) {
 				self->_waiting = false;
 				if (status != Status::Ok) {
-					self->_client->cancel();
+					self->cancelTransport();
 					return;
 				}
 				self->_pullCredit = true;
 				self->postPump();
 			}) != Status::Ok) {
-				_client->cancel();
+				cancelTransport();
 			}
 			return;
 		}
@@ -1418,14 +1603,14 @@ private:
 			auto &part = e.part;
 			if (part.status != Status::Ok || part.bytes.size() > HttpBlock
 					|| (!part.eof && (part.bytes.empty() || !part.trailers.empty()))) {
-				_client->cancel();
+				cancelTransport();
 				return;
 			}
 			if (_codec) {
 				if (_originalLength
 						&& (part.bytes.size() > *_originalLength
 								|| (part.eof && part.bytes.size() != *_originalLength))) {
-					_client->cancel();
+					cancelTransport();
 					return;
 				}
 				if (_originalLength) {
@@ -1435,7 +1620,7 @@ private:
 				return;
 			}
 			if (!part.bytes.empty() && _writer->write(BytesView(part.bytes)).status != Status::Ok) {
-				_client->cancel();
+				cancelTransport();
 				return;
 			}
 			_hasProducer = !part.eof;
@@ -1462,27 +1647,28 @@ private:
 			_exchange->request.context->getCancellation()->cancel();
 			_exchange = nullptr;
 		}
+		if (_h3) { _phase = Phase::Closing; return; }
 		if (_close || _eof || _draining || _server->state.load() == ServerState::Draining) {
 			_phase = Phase::Closing;
-			if (_transport->shutdownWrite() == Status::Ok && !_client->isClosed()) {
+			if (_transport->shutdownWrite() == Status::Ok && !transportClosed()) {
 				arm(Timer::Output, true);
-				_transport->resumeRead();
+				resumeTransport();
 			}
 			return;
 		}
 		_phase = Phase::Reading;
-		_parser.emplace(_server->config.http, _transport->secure());
+		_parser.emplace(_server->config.http, secureTransport());
 		_headRequest = _acceptTrailers = false;
 		postPump();
 	}
 	void pump() {
-		if (_client->isClosed() || _job || _waiting || _phase == Phase::Closing) {
+		if (transportClosed() || _job || _waiting || _phase == Phase::Closing) {
 			return;
 		}
 		if (_writer->busy()) {
 			auto result = _writer->flush();
 			if (result.status != Status::Ok && result.status != Status::ErrorBusy) {
-				_client->cancel();
+				cancelTransport();
 				return;
 			}
 			if (_writer->busy()) {
@@ -1509,19 +1695,53 @@ private:
 			}
 			static const Vector<HttpField> empty;
 			if (_writer->finish(_exchange ? _exchange->part.trailers : empty) != Status::Ok) {
-				_client->cancel();
+				cancelTransport();
 				return;
 			}
 			_phase = Phase::Ending;
 			postPump();
 			return;
 		}
+		if (_h3) {
+			if (_decodingPart) { decodePart(); return; }
+			if (_h3Credit) { _h3->consume(sprt::exchange(_h3Credit, 0)); }
+			if (!_h3Input.empty()) {
+				auto bytes = sprt::move(_h3Input.front());
+				_h3Input.pop_front();
+				_h3Credit = bytes.size();
+				if (_route && _route->resourceLegacyMethods
+						&& resourceMethodOverride(_exchange->request.getHead()) == "DELETE") {
+					fail(403);
+					return;
+				}
+				if (_authRoute != AuthRoute::None && _authRoute != AuthRoute::Login) {
+					fail(400);
+					return;
+				}
+				if (!arm(Timer::Body, true)) { return; }
+				if (_codec) {
+					_codecInput = sprt::move(bytes);
+					_decodingPart = true;
+				} else if (_parser->wireBytes > _server->config.http.body) {
+					fail(413);
+				} else {
+					body(bytes);
+				}
+				postPump();
+			} else if (_h3Fin) {
+				complete();
+				postPump();
+			} else {
+				arm(Timer::Body);
+			}
+			return;
+		}
 		if (!_parser->started() && _server->state.load() == ServerState::Draining) {
 			_draining = true;
-			if (_transport->secure()) {
+			if (secureTransport()) {
 				endReply();
 			} else {
-				_client->cancel();
+				cancelTransport();
 			}
 			return;
 		}
@@ -1540,15 +1760,15 @@ private:
 				if (_eof) {
 					if (_parser->started()) {
 						fail(400);
-					} else if (_transport->secure()) {
+					} else if (secureTransport()) {
 						endReply();
 					} else {
-						_client->cancel();
+						cancelTransport();
 					}
 					postPump();
 				} else if (arm(_exchange ? Timer::Body
 										 : (_parser->started() ? Timer::Headers : Timer::Idle))) {
-					_transport->resumeRead();
+					resumeTransport();
 				}
 				return;
 			case Event::Headers: selectRoute(); break;
@@ -1569,6 +1789,13 @@ private:
 		postPump();
 	}
 
+	Rc<Http3Output> _h3;
+	Rc<ClientContext> _h3Client;
+	Rc<WorkerActor> _h3Actor, _h3Logic;
+	Rc<WorkCredit> _h3Admission;
+	sprt::__malloc_list<Bytes> _h3Input;
+	size_t _h3Credit = 0, _h3Host = SIZE_MAX;
+	bool _h3Fin = false, _h3Closed = false;
 	Rc<TcpConnection> _client;
 	Rc<HttpTransport> _transport;
 	sprt::optional<HttpCodec> _codec;

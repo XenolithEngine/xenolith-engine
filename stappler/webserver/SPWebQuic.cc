@@ -157,6 +157,20 @@ struct QuicEndpoint final : Ref {
 
 namespace {
 
+struct QuicHttpApplication : QuicApplication {
+	virtual int vectors(int64_t &, bool &, ngtcp2_vec *, size_t) = 0;
+	virtual void written(int64_t, size_t) = 0;
+	virtual void blocked(int64_t, bool shut) = 0;
+	virtual void unblocked(int64_t) = 0;
+	virtual void acknowledged(int64_t, uint64_t) = 0;
+	virtual void streamClosed(int64_t, uint64_t) = 0;
+	virtual void stopSending(int64_t) = 0;
+	virtual void drain() = 0;
+	virtual void cancelRequests() = 0;
+};
+
+Rc<QuicHttpApplication> makeHttp3(QuicConnection &);
+
 struct QuicConnection final : Ref, QuicStreamTransport {
 	struct Chunk {
 		Bytes data;
@@ -176,6 +190,10 @@ struct QuicConnection final : Ref, QuicStreamTransport {
 	Rc<WorkerActor> logic;
 	Rc<WorkCredit> admission;
 	Rc<QuicApplication> app;
+	QuicHttpApplication *http = nullptr;
+	uint64_t clientId = 0;
+	SocketAddress peer;
+	uint64_t applicationError = 0;
 	Rc<sprt::dispatch::Handle> timer;
 	mem_std::Map<int64_t, Stream> streams;
 	Vector<Function<void()>> events;
@@ -232,14 +250,14 @@ struct QuicConnection final : Ref, QuicStreamTransport {
 };
 
 int selectQuicAlpn(SSL *, const unsigned char **out, unsigned char *len, const unsigned char *input,
-		unsigned int size, void *) {
+		unsigned int size, void *h3) {
 	while (size) {
 		auto length = *input++;
 		--size;
 		if (!length || length > size) {
 			break;
 		}
-		if (StringView(reinterpret_cast<const char *>(input), length) == QuicTestAlpn) {
+		if (StringView(reinterpret_cast<const char *>(input), length) == (h3 ? StringView("h3") : QuicTestAlpn)) {
 			*out = input;
 			*len = length;
 			return SSL_TLSEXT_ERR_OK;
@@ -291,7 +309,11 @@ Error setupQuicTls(ServerData &server, size_t index) {
 				break;
 			}
 		}
-		if (host == server.config.hosts.size()) {
+		if (host == server.config.hosts.size()
+				|| (endpoint.protocol == EndpointProtocol::Http3
+						&& sprt::none_of(server.httpBindings[index].begin(),
+								server.httpBindings[index].end(),
+								[host](const auto &item) { return item.host == host; }))) {
 			return Error::InvalidConfig;
 		}
 		for (const auto &identity : server.config.tlsIdentities) {
@@ -302,7 +324,8 @@ Error setupQuicTls(ServerData &server, size_t index) {
 			if (!tls) {
 				return Error::TlsIdentityInvalid;
 			}
-			SSL_CTX_set_alpn_select_cb(tls->value, selectQuicAlpn, nullptr);
+			SSL_CTX_set_alpn_select_cb(tls->value, selectQuicAlpn,
+					endpoint.protocol == EndpointProtocol::Http3 ? &server : nullptr);
 			SSL_CTX_set_tlsext_servername_callback(tls->value, selectQuicSni);
 			bindings.emplace_back(TlsHost{sprt::move(name), host, sprt::move(tls)});
 			return Error::None;
@@ -398,7 +421,18 @@ bool QuicConnection::open(const QuicInput &packet, const ngtcp2_cid &odcid) {
 			--self->endpoint->server->handshakes;
 		}
 		self->events.emplace_back([self] {
-			self->app = self->endpoint->factory();
+			if (self->endpoint->server->config.endpoints[self->endpoint->listener->index].protocol
+					== EndpointProtocol::Http3) {
+				auto http = makeHttp3(*self);
+				self->http = http.get();
+				self->app = sprt::move(http);
+				if (!self->http) {
+					self->applicationError = NGHTTP3_H3_INTERNAL_ERROR;
+					self->stop(false);
+				}
+			} else {
+				self->app = self->endpoint->factory();
+			}
 			if (self->app) {
 				self->app->handleReady(*self);
 			}
@@ -428,6 +462,11 @@ bool QuicConnection::open(const QuicInput &packet, const ngtcp2_cid &odcid) {
 	callbacks.acked_stream_data_offset = [](ngtcp2_conn *, int64_t id, uint64_t offset,
 												 uint64_t length, void *user, void *) {
 		auto self = static_cast<QuicConnection *>(user);
+		if (self->http) {
+			self->events.emplace_back([self, id, offset, length] {
+				self->http->acknowledged(id, offset + length);
+			});
+		}
 		if (auto stream = self->findStream(id); stream && offset <= stream->acknowledged) {
 			stream->acknowledged = offset + length;
 			while (!stream->output.empty()) {
@@ -451,9 +490,23 @@ bool QuicConnection::open(const QuicInput &packet, const ngtcp2_cid &odcid) {
 		});
 		return 0;
 	};
-	callbacks.stream_close = [](ngtcp2_conn *, uint32_t, int64_t id, uint64_t, void *user, void *) {
+	callbacks.stream_close = [](ngtcp2_conn *, uint32_t, int64_t id, uint64_t error,
+									 void *user, void *) {
 		auto self = static_cast<QuicConnection *>(user);
-		self->events.emplace_back([self, id] { self->retireStream(id); });
+		self->events.emplace_back([self, id, error] {
+			if (self->http) { self->http->streamClosed(id, error); }
+			self->retireStream(id);
+		});
+		return 0;
+	};
+	callbacks.extend_max_stream_data = [](ngtcp2_conn *, int64_t id, uint64_t, void *user, void *) {
+		auto self = static_cast<QuicConnection *>(user);
+		if (self->http) { self->events.emplace_back([self, id] { self->http->unblocked(id); }); }
+		return 0;
+	};
+	callbacks.recv_stop_sending = [](ngtcp2_conn *, int64_t id, uint64_t, void *user, void *) {
+		auto self = static_cast<QuicConnection *>(user);
+		if (self->http) { self->events.emplace_back([self, id] { self->http->stopSending(id); }); }
 		return 0;
 	};
 	QuicAddress local(packet.local), remote(packet.peer);
@@ -486,7 +539,9 @@ bool QuicConnection::open(const QuicInput &packet, const ngtcp2_cid &odcid) {
 	params.initial_max_stream_data_bidi_remote = 64 * 1'024;
 	params.initial_max_stream_data_bidi_local = 64 * 1'024;
 	params.initial_max_stream_data_uni = 64 * 1'024;
-	params.initial_max_streams_bidi = 64;
+	params.initial_max_streams_bidi =
+			endpoint->server->config.endpoints[endpoint->listener->index].protocol == EndpointProtocol::Http3
+			? endpoint->server->config.http3.requestStreams : 64;
 	params.initial_max_streams_uni = 8;
 	params.max_idle_timeout = 30 * NGTCP2_SECONDS;
 	params.disable_active_migration = 1;
@@ -513,7 +568,10 @@ bool QuicConnection::open(const QuicInput &packet, const ngtcp2_cid &odcid) {
 void QuicConnection::dispatchEvents() {
 	auto pendingEvents = sprt::move(events);
 	ScopedContext scope(endpoint->server->hosts[selectedHost]);
-	for (auto &event : pendingEvents) { event(); }
+	for (auto &event : pendingEvents) {
+		if (done || closing) { break; }
+		event();
+	}
 }
 
 void QuicConnection::receive(const QuicInput &packet) {
@@ -695,11 +753,33 @@ void QuicConnection::pump() {
 		packet = true;
 		break;
 	}
+	if (http && ngtcp2_conn_get_max_data_left2(conn)) {
+		int64_t id = -1;
+		bool fin = false;
+		ngtcp2_vec vectors[16];
+		const auto vectorCount = http->vectors(id, fin, vectors, 16);
+		if (done || closing) { return; }
+		if (vectorCount >= 0 && id != -1) {
+			length = ngtcp2_conn_writev_stream(conn, &path.path, &info, bytes, sizeof(bytes),
+					&count, fin ? NGTCP2_WRITE_STREAM_FLAG_FIN : 0, id, vectors,
+					size_t(vectorCount), stamp());
+			if (length == NGTCP2_ERR_STREAM_DATA_BLOCKED || length == NGTCP2_ERR_STREAM_SHUT_WR
+					|| length == NGTCP2_ERR_STREAM_NOT_FOUND) {
+				http->blocked(id, length != NGTCP2_ERR_STREAM_DATA_BLOCKED);
+				kick();
+			} else {
+				if (count >= 0) { http->written(id, size_t(count)); }
+				if (done || closing) { return; }
+				packet = true;
+			}
+		}
+	}
 	if (!packet) {
 		length = generate(-1, nullptr, false);
 	}
 	syncRoutes();
 	dispatchEvents();
+	if (done || closing) { return; }
 	if (randomFailed) {
 		finish();
 		return;
@@ -782,9 +862,12 @@ void QuicConnection::stop(bool force, int error) {
 		return;
 	}
 	closing = true;
+	if (http) { http->cancelRequests(); }
 	ngtcp2_ccerr cause;
 	ngtcp2_ccerr_default(&cause);
-	if (error == NGTCP2_ERR_CRYPTO) {
+	if (applicationError) {
+		ngtcp2_ccerr_set_application_error(&cause, applicationError, nullptr, 0);
+	} else if (error == NGTCP2_ERR_CRYPTO) {
 		ngtcp2_ccerr_set_tls_alert(&cause, ngtcp2_conn_get_tls_alert(conn), nullptr, 0);
 	} else if (error) {
 		ngtcp2_ccerr_set_liberr(&cause, error, nullptr, 0);
@@ -813,6 +896,7 @@ void QuicConnection::stop(bool force, int error) {
 
 void QuicConnection::closeFromPeer() {
 	draining = true;
+	if (http) { http->cancelRequests(); }
 	pending.clear();
 	closeAt = quicNow() + 3 * ngtcp2_conn_get_pto2(conn);
 	schedule();
@@ -827,6 +911,8 @@ void QuicConnection::finish() {
 		auto old = sprt::move(timer);
 		old->cancel();
 	}
+	// The transport can reference HTTP/3 vectors up to destruction.
+	if (conn) { ngtcp2_conn_del(sprt::exchange(conn, nullptr)); }
 	if (app) {
 		ScopedContext scope(endpoint->server->hosts[selectedHost]);
 		app->handleClosed(*this);
@@ -1225,6 +1311,8 @@ void QuicEndpoint::receive(const DatagramPacket &packet) {
 	connection->leaseListener = listener;
 	connection->admission = sprt::move(admission);
 	connection->actor = server->ingressActor;
+	connection->clientId = server->nextClient++;
+	connection->peer = packet.peer;
 	connection->resetSecret = resetSecret;
 	auto handshakes = server->handshakes.load();
 	do {
@@ -1370,7 +1458,10 @@ void QuicEndpoint::stop(bool force) {
 	}
 	auto snapshot = connections;
 	for (auto &conn : snapshot) {
-		if (!conn->actor->post([conn, force] { conn->stop(force); })) {
+		if (!conn->actor->post([conn, force] {
+			if (!force && conn->http && !conn->closing && !conn->draining) { conn->http->drain(); }
+			else { conn->stop(force); }
+		})) {
 			conn->detached.store(true);
 			if (conn->isOwner()) {
 				conn->finish();
