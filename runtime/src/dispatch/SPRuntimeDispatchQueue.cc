@@ -406,6 +406,11 @@ void Queue::shutdown() { _data->shutdown(); }
 QueueFlags Queue::getFlags() const { return _data->_flags; }
 
 QueueEngine Queue::getEngine() const { return _data->_engine; }
+bool Queue::supportsNativeSocketReadiness() const {
+	const auto engine = _data->_engine;
+	return engine == QueueEngine::EPoll || engine == QueueEngine::URing
+			|| engine == QueueEngine::KQueue || _data->_nativeRunLoopSocketPoll;
+}
 
 NativeHandle Queue::getHandle() const { return _data->_handle; }
 

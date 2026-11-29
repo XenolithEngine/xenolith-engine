@@ -345,11 +345,12 @@ def select_window(paths):
 
 
 class Job:
-    def __init__(self, name, argv, cwd=ROOT, timeout=1800, requires=None, required=False):
+    def __init__(self, name, argv, cwd=ROOT, timeout=1800, requires=None, required=False, env=None):
         self.name, self.argv, self.cwd, self.timeout = name, argv, cwd, timeout
         # the binary the job cannot run without: the harness itself, or a window check's own app
         self.requires = requires if requires else (None if argv[0] == sys.executable else argv[0])
         self.required = required
+        self.env = env
         self.cost = COST.get(name, 10)
         self.secs, self.rc, self.checks, self.fails = 0.0, None, None, []
 
@@ -357,8 +358,10 @@ class Job:
         t0 = time.time()
         try:
             p = subprocess.run(self.argv, cwd=self.cwd, capture_output=True, text=True,
-                               errors="replace", timeout=self.timeout)
+                               errors="replace", timeout=self.timeout, env=self.env)
             self.rc, text = p.returncode, p.stdout + p.stderr
+        except OSError as error:
+            self.rc, text = 1, f"FAIL {error}"
         except subprocess.TimeoutExpired:
             self.rc, text = -9, f"TIMEOUT after {self.timeout}s"
         self.secs = time.time() - t0
@@ -383,9 +386,16 @@ class Job:
         return self
 
 
-def cli_jobs(names=None, console_only=False, gate=False):
+def webserver_supported():
+    return re.search(r"-(?:unknown-linux-(?:gnu|musl)|apple-macosx)(?:\+[^ ]+)?$", TARGET) is not None
+
+
+def cli_jobs(names=None, console_only=False, gate=False, include_webserver=True):
     jobs = []
+    include_webserver = include_webserver and webserver_supported()
     for proj, name, args, in_console in CLI:
+        if name == "webservertest" and not include_webserver:
+            continue
         if console_only and not in_console:
             continue
         if names is not None and name not in names:
@@ -401,14 +411,14 @@ def cli_jobs(names=None, console_only=False, gate=False):
             jobs.append(Job(label, [sys.executable, os.path.join(cwd, "local_check.py"), executable],
                             cwd=cwd, requires=executable, timeout=300))
         else:
-            jobs.append(Job(label, [executable] + args, cwd=cwd,
-                            required=name == "webservertest"))
+            jobs.append(Job(label, [executable] + args, cwd=cwd, required=name == "webservertest",
+                            timeout=180 if name == "webservertest" else 1800))
     if names is None or any(name in names for name in ("uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check")):
         tool = binary("utils/xluigen", "xluigen")
         jobs.append(Job("uigen-cli-check", [sys.executable, os.path.join(ROOT, "tests/uigen/cli-check.py"), tool], requires=tool))
         jobs.append(Job("uigen-generate-check", [sys.executable, os.path.join(ROOT, "tests/uigen/generate-check.py"), tool], requires=tool))
         jobs.append(Job("uigen-preview-check", [sys.executable, os.path.join(ROOT, "tests/uigen/preview-check.py"), tool], requires=tool))
-    if not console_only and (names is None or "webservertest" in names):
+    if include_webserver and not console_only and (names is None or "webservertest" in names):
         host = binary("tests/webserver/host", "webserver-host")
         jobs.append(Job("webserver-functional", [sys.executable,
                         os.path.join(ROOT, "tests/webserver/functional.py"), host],
@@ -458,16 +468,72 @@ def quic_jobs():
                 probe, "--host", host], requires=required, required=True, timeout=120)]
 
 
-def h3_jobs():
-    host = binary("tests/webserver/host", "webserver-host")
+def sdk_curl():
     curl = binary("tests/thirdparty", "thirdpartytest")
     if "-apple-macosx" in TARGET and not os.path.exists(curl):
         curl += ".app/Contents/MacOS/thirdpartytest"
+    return curl
+
+
+def h3_jobs():
+    host = binary("tests/webserver/host", "webserver-host")
+    curl = sdk_curl()
     python = os.environ.get("WS_QUIC_PYTHON", os.path.join(
         ROOT, "tests/webserver/stappler-build/h3-venv/bin/python"))
     required = next((path for path in (python, host, curl) if not os.path.exists(path)), host)
     return [Job("webserver-h3", [python, os.path.join(ROOT, "tests/webserver/h3_check.py"),
                 host, "--curl", curl], requires=required, required=True, timeout=160)]
+
+
+def embedded_webserver_jobs():
+    example = binary("examples/window/webserver", "webserver-example")
+    return [Job("webserver-embedded", [sys.executable,
+                os.path.join(ROOT, "tests/webserver/embedded_check.py"), example],
+                requires=example, required=True, timeout=120)]
+
+
+def webserver_matrix(full, extra=()):
+    if not webserver_supported():
+        return []
+    mac = "-apple-macosx" in TARGET
+    supported = ("kqueue", "runloop") if mac else ("epoll", "uring")
+    forced = os.environ.get("WS_TEST_BACKEND")
+    backends = (forced,) if forced else supported if full else supported[:1]
+    if any(backend not in supported for backend in backends):
+        sys.exit(f"webserver: invalid backend {forced!r} for {TARGET}")
+    jobs = []
+    host = binary("tests/webserver/host", "webserver-host")
+    unit = binary("tests/webserver/unit", "webservertest")
+    probe = binary("tests/webserver/quic", "quic-probe")
+    example = binary("examples/window/webserver", "webserver-example")
+    h3_python = os.environ.get("WS_QUIC_PYTHON", os.path.join(
+        ROOT, "tests/webserver/stappler-build/h3-venv/bin/python"))
+    tls_python = os.environ.get("WS_TLS_PYTHON", os.path.join(
+        ROOT, "tests/webserver/stappler-build/tls-venv/bin/python"))
+    for backend in backends:
+        env = dict(os.environ, WS_TEST_BACKEND=backend)
+        if TARGET.split("+", 1)[0] != host_triple():
+            jobs.append(Job(f"webserver-preflight/{backend}", [sys.executable, "-c",
+                f"raise SystemExit('FAIL native execution required for {TARGET}')"]))
+            continue
+        preflight = Job("webserver-preflight", [h3_python,
+            os.path.join(ROOT, "tests/webserver/preflight.py"), host, unit, probe, sdk_curl(),
+            example, tls_python], required=True, timeout=60)
+        smoke = Job("webserver-smoke", [h3_python,
+            os.path.join(ROOT, "tests/webserver/smoke_check.py"), host, sdk_curl()],
+            required=True, timeout=100)
+        selected = [preflight, smoke] + cli_jobs(names={"webservertest"}, console_only=not full)
+        if full:
+            selected += tls_jobs() + db_jobs() + auth_jobs() + resource_jobs() + quic_jobs() + h3_jobs()
+        else:
+            selected += [job for group in extra for job in group()]
+        for job in dedup(selected):
+            job.name += "/" + backend
+            job.env = env
+            jobs.append(job)
+    if full:
+        jobs += embedded_webserver_jobs()
+    return jobs
 
 
 def generated_jobs(paths=None):
@@ -501,7 +567,7 @@ def plan(args):
     if args.tier == "console":
         return cli_jobs(console_only=True), "the console harnesses, no window"
     if args.tier == "full":
-        return (cli_jobs(gate=True) + quic_jobs() + h3_jobs() + tls_jobs() + db_jobs() + auth_jobs() + resource_jobs() + generated_jobs() + window_jobs(window_scripts()),
+        return (cli_jobs(gate=True, include_webserver=False) + webserver_matrix(True) + generated_jobs() + window_jobs(window_scripts()),
                 "the gate")
     if args.tier == "suite":
         jobs = []
@@ -522,8 +588,10 @@ def plan(args):
                 jobs += quic_jobs()
             elif n == "webserver-h3":
                 jobs += h3_jobs()
+            elif n == "webserver-embedded":
+                jobs += embedded_webserver_jobs()
             elif n == "webserver":
-                jobs += cli_jobs(names={"webservertest"})
+                jobs += webserver_matrix(True)
             elif n in ("generated", "xlkdl"):
                 jobs += generated_jobs()
             else:
@@ -538,35 +606,37 @@ def plan(args):
                        if any(p.startswith(prefix + "/") for p in all_paths)})
     # an example's generated files are owed their check like the engine's
     generated = generated_jobs(all_paths)
-    if any(p.startswith(("stappler/webserver/", "stappler/db/", "tests/webserver/host/",
-                         "tests/webserver/auth_check.py", "tests/webserver/tls_check.py",
-                         "tests/webserver/requirements-tls")) for p in all_paths):
-        generated += auth_jobs()
-    if any(p.startswith(("stappler/webserver/", "stappler/db/", "tests/webserver/host/",
-                         "tests/webserver/db_check.py")) for p in all_paths):
-        generated += db_jobs()
-    if any(p.startswith(("stappler/webserver/", "tests/webserver/tls_check",
-                         "tests/webserver/host/", "tests/webserver/requirements-tls"))
-           for p in all_paths):
-        generated += tls_jobs()
-    if any(p.startswith(("stappler/webserver/", "tests/webserver/host/", "tests/webserver/quic")) or p in (
-            "tests/webserver/requirements-h3.in", "tests/webserver/requirements-h3.lock")
-           for p in all_paths):
-        generated += quic_jobs()
-    if any(p.startswith(("stappler/webserver/", "tests/webserver/host/", "tests/webserver/h3_check",
-                         "tests/webserver/requirements-h3", "tests/thirdparty/lib/curl.cpp"))
-           for p in all_paths):
-        generated += h3_jobs()
-    if any(p.startswith(("stappler/webserver/", "stappler/db/", "tests/webserver/host/",
-                         "tests/webserver/resource_check.py")) for p in all_paths):
-        generated += resource_jobs()
+    def touches(prefixes):
+        return any(path.startswith(prefixes) for path in all_paths)
+
+    embedded_changed = touches(("xenolith/application/webserver/", "examples/window/webserver/",
+                               "tests/webserver/embedded_check.py"))
+    data_changed = touches(("stappler/db/", "stappler/sql/", "runtime/toolchains/common/sqlite",
+                            "tests/webserver/db_check", "tests/webserver/auth_check",
+                            "tests/webserver/resource_check"))
+    transport_changed = touches(("runtime/src/dispatch/", "runtime/include/sprt/runtime/dispatch/",
+        "runtime/toolchains/common/ngtcp2", "runtime/toolchains/common/nghttp3",
+        "runtime/toolchains/common/curl", "runtime/toolchains/common/brotli",
+        "runtime/toolchains/target-linux/openssl", "runtime/toolchains/target-apple/openssl",
+        "runtime/toolchains/src.mk", "tests/thirdparty/lib/curl"))
+    if webserver_supported() and (embedded_changed or data_changed or transport_changed
+            or touches(("stappler/webserver/", "tests/webserver/", "tests/run-checks.py"))):
+        extra = []
+        if data_changed:
+            extra += [db_jobs, auth_jobs, resource_jobs]
+        if transport_changed or touches(("tests/webserver/quic", "tests/webserver/h3_check",
+                "tests/webserver/tls_check", "tests/webserver/requirements-")):
+            extra += [tls_jobs, quic_jobs, h3_jobs]
+        generated += webserver_matrix(False, extra)
+        if embedded_changed:
+            generated += embedded_webserver_jobs()
     paths = [p for p in all_paths
              if not p.startswith(("docs/", "examples/")) and not p.endswith(".md")]
     if not paths:
         if examples:
             return (dedup(cli_jobs(console_only=True) + generated + window_jobs(examples)),
                     f"only examples changed - the console harnesses and {', '.join(examples)}")
-        return cli_jobs(console_only=True), "the working tree is clean - the console harnesses only"
+        return dedup(cli_jobs(console_only=True, include_webserver=False) + generated), "the console harnesses and affected checks"
     owed, wide = set(), None
     for p in paths:
         for prefix, names in OWES:
@@ -577,13 +647,13 @@ def plan(args):
             if not p.startswith(("tests/", "make/", "toolchains/", "utils/")):
                 wide = p
     if wide:
-        return (dedup(cli_jobs() + generated_jobs() + generated + window_jobs(window_scripts())),
+        return (dedup(cli_jobs(include_webserver=False) + generated_jobs() + generated + window_jobs(window_scripts())),
                 f"{wide} maps to nothing - running everything")
     scripts = select_window(paths)
     if not scripts and any(p.startswith("xenolith/") for p in paths):
         scripts = WINDOW_SMOKE
     scripts = scripts + [s for s in examples if s not in scripts]
-    jobs = dedup(cli_jobs(console_only=True) + cli_jobs(names=owed) + generated
+    jobs = dedup(cli_jobs(console_only=True, include_webserver=False) + cli_jobs(names=owed, include_webserver=False) + generated
                  + window_jobs(scripts))
     return jobs, f"{len(paths)} changed paths -> {len(jobs)} jobs"
 
@@ -624,7 +694,14 @@ def main():
 
     jobs, note = plan(args)
     if args.only:
-        jobs = [j for j in jobs if any(o in j.name for o in args.only)]
+        selected = [j for j in jobs if any(o in j.name for o in args.only)]
+        backends = {j.name.rsplit("/", 1)[1] for j in selected
+                    if "/" in j.name and j.name.startswith(("webserver-", "webservertest/"))}
+        keep_native_error = not selected and any(
+            "webserver" in name or name in ("preflight", "smoke") for name in args.only)
+        jobs = [j for j in jobs if j in selected or (
+            j.name.startswith("webserver-preflight/")
+            and (keep_native_error or j.name.rsplit("/", 1)[1] in backends))]
     print(f"* {note}")
     if args.list:
         for j in sorted(jobs, key=lambda j: -j.cost):
@@ -652,8 +729,15 @@ def main():
 
     print(f"* {len(jobs)} jobs, -j{args.jobs}")
     t0 = time.time()
+    preflight = [j for j in jobs if j.name.startswith("webserver-preflight/")]
+    for job in preflight:
+        job.run()
+    blocked = {j.name.rsplit("/", 1)[1] for j in preflight if j.rc}
+    runnable = [j for j in jobs if j not in preflight and not (
+        j.name.rsplit("/", 1)[-1] in blocked and j.name.startswith(("webserver-", "webservertest/")))]
+    jobs = preflight + runnable
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
-        list(ex.map(lambda j: j.run(), sorted(jobs, key=lambda j: -j.cost)))
+        list(ex.map(lambda j: j.run(), sorted(runnable, key=lambda j: -j.cost)))
     wall = time.time() - t0
 
     red = [j for j in jobs if j.rc != 0]

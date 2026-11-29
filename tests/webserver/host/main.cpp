@@ -40,6 +40,27 @@ static void emit(const Json &value) {
 	sprt::fflush(stdout);
 }
 
+static Json runtimeStats(Server &server) {
+	const auto stats = server.getRuntimeStats();
+	Json data;
+	data.setInteger(int64_t(stats.connections), "connections");
+	data.setInteger(int64_t(stats.requests), "requests");
+	data.setInteger(int64_t(stats.handshakes), "handshakes");
+	data.setInteger(int64_t(stats.handoffs), "handoffs");
+	data.setInteger(int64_t(stats.logicJobs), "logicJobs");
+	data.setInteger(int64_t(stats.logicBytes), "logicBytes");
+	data.setInteger(int64_t(stats.databaseJobs), "databaseJobs");
+	data.setInteger(int64_t(stats.databaseBytes), "databaseBytes");
+	data.setInteger(int64_t(stats.datagramsIn), "datagramsIn");
+	data.setInteger(int64_t(stats.datagramBytesIn), "datagramBytesIn");
+	data.setInteger(int64_t(stats.datagramsOut), "datagramsOut");
+	data.setInteger(int64_t(stats.datagramBytesOut), "datagramBytesOut");
+	data.setInteger(int64_t(stats.outputBytes), "outputBytes");
+	data.setInteger(int64_t(stats.bufferedBodyBytes), "bufferedBodyBytes");
+	data.setInteger(int64_t(stats.codecBytes), "codecBytes");
+	return data;
+}
+
 struct EchoStream : Ref {
 	Rc<TcpConnection> client;
 	memory::StandardInterface::BytesType remaining;
@@ -449,6 +470,9 @@ public:
 			row.setInteger(context->getPrincipal().userId, "owner");
 			if (!items->create(tx, sprt::move(row))) { return LogicResult{Status::ErrorUnknown, {}}; }
 			if (path == "/auth-fixture/wait") {
+				auto marker = sprt::fopen("auth-write-active", "wb");
+				if (!marker) { return LogicResult{Status::ErrorUnknown, {}}; }
+				sprt::fclose(marker);
 				for (int i = 0; i < 75 && !token.isCancelled(); ++i) {
 					sprt::this_thread::sleep_for(10'000'000);
 				}
@@ -559,7 +583,11 @@ static bool decode(const Json &json, ServerConfig &config) {
 		config.ownedBackends = Engine::EPoll;
 	} else if (backend == "uring") {
 		config.ownedBackends = Engine::URing;
-	} else if (backend == "kqueue") {
+	} else if (backend == "kqueue"
+#if SPRT_MACOS
+			|| backend == "runloop"
+#endif
+	) {
 		config.ownedBackends = Engine::KQueue;
 	} else if (!backend.empty()) {
 		return false;
@@ -907,6 +935,11 @@ int main(int argc, const char **argv) {
 		info.engineMask = sprt::dispatch::QueueEngine::KQueue;
 #endif
 		info.engineMask &= config.ownedBackends;
+#if SPRT_MACOS
+		if (json.getString("backend") == "runloop") {
+			info.engineMask = sprt::dispatch::QueueEngine::RunLoop;
+		}
+#endif
 		auto loop = Looper::acquire(sprt::move(info));
 		if (!loop) {
 			bad.setString("Unable to acquire selected reactor", "message");
@@ -918,6 +951,20 @@ int main(int argc, const char **argv) {
 		Rc<sprt::dispatch::PollHandle> commands;
 		int exitCode = 0;
 		bool stopSent = false;
+		auto mode = config.execution;
+		if (json.getBool("diagnostics")) {
+			config.requestCompleted = [](const RequestCompletion &completion) {
+				Json value;
+				value.setString("request-completed", "event");
+				value.setInteger(int64_t(completion.connectionId), "connectionId");
+				value.setInteger(int64_t(completion.requestId), "requestId");
+				value.setString(completion.endpoint, "endpoint");
+				value.setInteger(int64_t(completion.protocol), "protocol");
+				value.setInteger(completion.responseStatus, "responseStatus");
+				value.setBool(completion.cancelled, "cancelled");
+				emit(value);
+			};
+		}
 		config.errorCallback = [&](Error error, Status status) {
 			Json value;
 			value.setString("error", "event");
@@ -962,6 +1009,7 @@ int main(int argc, const char **argv) {
 				Json value;
 				value.setString("stopped", "event");
 				value.setBool(true, "drained");
+				value.setValue(runtimeStats(*server), "stats");
 				emit(value);
 				loop->wakeup();
 			});
@@ -981,6 +1029,8 @@ int main(int argc, const char **argv) {
 			}
 			Json value;
 			value.setString("ready", "event");
+			value.setBool(borrowed, "borrowed");
+			value.setInteger(int64_t(mode), "execution");
 			value.setInteger(int64_t(result.capabilities.backend), "backend");
 			value.setBool(result.capabilities.tcp, "tcp");
 			value.setBool(result.capabilities.http, "http");
@@ -1000,7 +1050,7 @@ int main(int argc, const char **argv) {
 				e.setString(endpoint.protocol == EndpointProtocol::Http3 ? "http3" : udp ? "datagram" : (endpoint.protocol == EndpointProtocol::Http ? "http"
 						: (endpoint.protocol == EndpointProtocol::Https ? "https" : "tcp")),
 						"protocol");
-				if (udp) {
+				if (udp || endpoint.protocol == EndpointProtocol::Http3) {
 					e.setBool(endpoint.datagram.packetInfo, "packetInfo");
 					e.setBool(endpoint.datagram.ecnReceive, "ecnReceive");
 					e.setBool(endpoint.datagram.ecnSend, "ecnSend");
@@ -1031,6 +1081,11 @@ int main(int argc, const char **argv) {
 						Json pong;
 						pong.setString("pong", "event");
 						emit(pong);
+					} else if (command.getString("command") == "stats") {
+						Json value;
+						value.setString("stats", "event");
+						value.setValue(runtimeStats(*server), "stats");
+						emit(value);
 					} else if (command.getString("command") == "stop") {
 						auto timeout = command.getInteger("timeoutMs", 1'000);
 						stop(timeout < 0 ? 0 : uint64_t(timeout));

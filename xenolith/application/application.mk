@@ -87,3 +87,10 @@ endef
 
 # module name resolution
 MODULE_xenolith_application_main := MODULE_XENOLITH_APPLICATION_MAIN
+
+MODULE_XENOLITH_WEBSERVER_DEFINED_IN := $(TOOLKIT_MODULE_PATH)
+MODULE_XENOLITH_WEBSERVER_SRCS_OBJS := $(XENOLITH_MODULE_DIR)/application/webserver/XLWebserverExtension.scu.cpp
+MODULE_XENOLITH_WEBSERVER_INCLUDES_OBJS := $(XENOLITH_MODULE_DIR)/application/webserver
+MODULE_XENOLITH_WEBSERVER_DEPENDS_ON := xenolith_application stappler_webserver
+
+MODULE_xenolith_webserver := MODULE_XENOLITH_WEBSERVER

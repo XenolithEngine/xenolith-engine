@@ -101,6 +101,8 @@ async def reject(port, config):
 def run(binary, cert, key, ca, wrong_ca):
     def probe():
         backend = os.environ.get("WS_TEST_BACKEND")
+        if backend == "runloop":
+            backend = "kqueue"
         return functional.Host(binary, args=(str(cert), str(key), *([backend] if backend else [])))
 
     with probe() as host:
@@ -296,6 +298,8 @@ async def idle_release(port, ca):
 def integrated(binary, cert, key, ca, wrong_ca):
     def config(mode, address):
         cfg = functional.http_settings(mode)
+        if os.environ.get("WS_TEST_BACKEND") == "runloop":
+            cfg["ingress"] = "borrowed"
         cfg["tlsIdentities"] = [{"id": "quic", "chain": str(cert), "key": str(key)}]
         binding = {"host": "primary", "identity": "quic"}
         cfg["endpoints"] = [{"id": "quic", "protocol": "quic-test", "address": address,

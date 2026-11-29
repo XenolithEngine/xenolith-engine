@@ -243,6 +243,7 @@ public:
 
 	// Returns actual engine of the queue
 	QueueEngine getEngine() const;
+	bool supportsNativeSocketReadiness() const;
 
 	// Schedule task for execution after current event
 	// Can be used only from within event processing, returns Declined otherwise

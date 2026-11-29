@@ -291,3 +291,80 @@ WS_TEST_BACKEND=uring tests/run-checks.py suite webserver-h3
 с `CURL_HTTP_VERSION_3ONLY`, проверяет сертификат, ALPN, параллельные потоки,
 trailers, сжатие, общий вход HTTPS/HTTP/3, Resource API, загрузку файлов
 и GOAWAY. На macOS те же проверки запускаются с `WS_TEST_BACKEND=kqueue`.
+
+
+== Встраивание в Xenolith (WS-11)
+
+Модуль `xenolith_webserver` подключает `WebserverExtension` к AppThread.
+Приложение передаёт конфигурацию сервера и выбирает его собственный или
+предоставленный приложением Looper. Команда выхода и закрытие окна
+должны вызвать `shutdown()` до остановки AppThread. Первый callback сообщает
+результат остановки, а второй разрешает завершить приложение после drain.
+
+[source,sh]
+----
+xenolith-cli build "$PWD/examples/window/webserver" --engine "$PWD"
+tests/run-checks.py suite webserver-embedded
+----
+
+Пример слушает loopback и выводит фактический порт. Переменная
+`XL_WEBSERVER_BORROWED=1` выбирает Looper приложения. Для прогона с настоящим
+окном передайте путь собранного бинарника и `--native-window` в
+`tests/webserver/embedded_check.py`.
+
+На macOS `WS_TEST_BACKEND=kqueue` выбирает KQueue. Режим
+`WS_TEST_BACKEND=runloop` включает CFRunLoop в тестовом хосте и проверяет HTTP/3
+на borrowed ingress.
+
+[source,sh]
+----
+WS_TEST_BACKEND=kqueue tests/run-checks.py suite webserver --only webserver-h3
+WS_TEST_BACKEND=runloop tests/run-checks.py suite webserver --only webserver-h3
+----
+
+== Приёмка и диагностика (WS-12)
+
+Соберите `tests/webserver/unit`, `tests/webserver/host`, `tests/webserver/quic`,
+`tests/thirdparty` и `examples/window/webserver` через `xenolith-cli`. Установите
+Python-зависимости из lock-файлов. Запускайте проверки на нативной ОС и
+архитектуре. Для запуска macOS-бинарников используйте обычный SDK macOS.
+
+[source,sh]
+----
+tests/run-checks.py suite webserver
+tests/run-checks.py full
+----
+
+Общий набор запускает оба реактора платформы. `WS_TEST_BACKEND` оставляет
+один реактор для целевого прогона. `--list` показывает выбранные проверки.
+Короткий набор проверяет HTTP, HTTPS и HTTP/3 во всех трёх режимах исполнения.
+Нативное окно проверяется отдельным запуском `embedded_check.py --native-window`
+с путём к бинарнику примера.
+
+`host/example.json` включает HTTP на loopback, TCP и UDP. В stdin можно
+послать `{"command":"stats"}` для снимка очередей, ресурсов и соединений.
+`diagnostics: true` включает строки `request-completed` с числовыми
+идентификаторами. После `{"command":"stop"}` событие `stopped` содержит
+финальный снимок. C++-пример включает диагностику через
+`XL_WEBSERVER_DIAGNOSTICS=1`.
+
+Для HTTPS и HTTP/3 укажите PEM-файлы в `tlsIdentities` и привяжите
+`tls.default.host` и `tls.default.identity` к host и сертификату. Для SQLite
+укажите `databases`, назначьте базу через `hostDatabases` и подключите схемы
+Resource API через `hostResources`. Встраивающее приложение передаёт аналогичные
+настройки в `ServerConfig` и завершает свой Looper после `whenDrained()`.
+
+На Linux `ASAN=1 xenolith-cli build ...` пишет host и unit в
+`stappler-build/asan`. На Linux и macOS `WS_TSAN=1` пишет их в
+`stappler-build/tsan`.
+Для ASan добавьте каталог compiler-rt из SDK в `LD_LIBRARY_PATH`, задайте
+`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1` и запустите unit,
+`smoke_check.py` и `resource_check.py` с инструментированным хостом.
+`WS_TEST_SLOW=1` увеличивает таймауты тестовых клиентов и хоста для прогона
+под инструментами. Если символизатор блокирует завершение хоста, используйте
+`symbolize=0` в `ASAN_OPTIONS` и разбирайте адреса отдельно.
+Для проверки гонок соберите host и unit с `WS_TSAN=1` и запустите unit и
+`smoke_check.py` с `TSAN_OPTIONS=halt_on_error=1:symbolize=0`. В этом профиле
+`qlock` сообщает TSan о захвате и освобождении мьютекса. Для отдельной проверки
+соберите `tests/runtime` с `TSAN=1` и передайте бинарнику `runtimetest`
+аргумент `libcxx_qlock`.

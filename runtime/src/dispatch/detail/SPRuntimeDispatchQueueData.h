@@ -138,6 +138,7 @@ struct SPRT_API QueueData : public PerformEngine {
 	WatchFileCallback _watchFile = nullptr;
 	AddressWaitCallback _addressWait = nullptr;
 	SocketPollCallback _socketPoll = nullptr;
+	bool _nativeRunLoopSocketPoll = false;
 	MakeSocketListenCallback _makeSocketListen = nullptr;
 	MakeSocketStreamCallback _makeSocketStream = nullptr;
 

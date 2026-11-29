@@ -35,6 +35,24 @@ static constexpr bool RUNLOOP_THREAD_NONBLOCK = false;
 
 struct RunLoopData;
 
+struct RunLoopSocketSource {
+	int fd = -1;
+	PollFlags flags = PollFlags::None;
+	uintptr_t key = 0;
+	RunLoopData *owner = nullptr;
+	void cancel();
+};
+
+class RunLoopSocketHandle final : public PollHandle {
+public:
+	bool init(HandleClass *, int, PollFlags, CompletionHandle<PollHandle> &&);
+	Status rearm(RunLoopData *, RunLoopSocketSource *);
+	Status disarm(RunLoopData *, RunLoopSocketSource *);
+	void notify(RunLoopData *, RunLoopSocketSource *, const NotifyData &);
+	NativeHandle getNativeHandle() const override;
+	bool reset(PollFlags) override;
+};
+
 struct SPRT_API RunLoopTimerSource {
 	_CFRunLoopTimerRef timer = nullptr;
 	TimeInterval timeout;
@@ -65,6 +83,13 @@ public:
 struct SPRT_API RunLoopData : public PlatformQueueData {
 	_CFRunLoopRef _runLoop = nullptr;
 	_CFStringRef _runMode = nullptr;
+	struct SocketBridge;
+	SocketBridge *_socketBridge = nullptr;
+
+	bool initSocketBridge();
+	void notifySocket(RunLoopSocketHandle *, const NotifyData &);
+	Status armSocket(RunLoopSocketHandle *, RunLoopSocketSource *);
+	void disarmSocket(RunLoopSocketSource *);
 
 	void addTimer(RunLoopTimerHandle *handle, RunLoopTimerSource *);
 	void removeTimer(RunLoopTimerHandle *handle, RunLoopTimerSource *);
@@ -86,10 +111,7 @@ struct SPRT_API RunLoopData : public PlatformQueueData {
 	~RunLoopData();
 };
 
-// Timer-driven child-process handle. The RunLoop backend has no pollable-fd or
-// process-exit primitive (CFFileDescriptor/CFSocket/EVFILT_PROC are unavailable
-// here), so — exactly like the inline file handle — a repeating reactor timer
-// drives the work: each fire drains the merged stdout/stderr pipe into the user
+// A timer drives the RunLoop child-process handle and its nonblocking waitpid: each fire drains the merged stdout/stderr pipe into the user
 // reader and waitpid(WNOHANG)s the child. The handle completes once, with the
 // exit code in the completion value, when the child is reaped. The shared
 // ProcessState (reader / read fd) is held as the handle's userdata.

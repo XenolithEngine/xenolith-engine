@@ -25,6 +25,13 @@
 #include "../fd/SPEventProcess.h"
 
 #include <unistd.h>
+#if SPRT_MACOS
+#include <sys/event.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sprt/cxx/map>
+#endif
 
 // macOS provides waitpid() in libSystem, but the runtime's freestanding include path does not expose
 // <sys/wait.h>; declare the prototype directly (the exit code is decoded via decodeWaitStatus()). The
@@ -202,6 +209,7 @@ Status RunLoopData::wakeup(WakeupFlags flags) {
 	  stopContext(nullptr, flags, true);
 	  sprt::release(_queue, refId);
 	});
+	_CFRunLoopWakeUp(_runLoop);
 	return Status::Ok;
 }
 
@@ -213,6 +221,7 @@ void RunLoopData::cancel() {
 		  stopRootContext(WakeupFlags::ContextDefault, true);
 		  sprt::release(_queue, refId);
 		});
+		_CFRunLoopWakeUp(_runLoop);
 	}
 }
 
@@ -229,7 +238,206 @@ RunLoopData::RunLoopData(QueueRef *q, Queue::Data *data, const QueueInfo &info)
 	_CFRunLoopAddCommonMode(_runLoop, _runMode);
 }
 
+#if SPRT_MACOS
+struct RunLoopData::SocketBridge {
+	// CFFileDescriptor is available on macOS, including when compiled with the open SDK.
+	// Resolve this small ABI at runtime so source setup can fail without disabling CFRunLoop.
+	struct Context {
+		intptr_t version = 0;
+		void *info = nullptr;
+		const void *(*retain)(const void *) = nullptr;
+		void (*release)(const void *) = nullptr;
+		const void *(*describe)(const void *) = nullptr;
+	};
+	using Callback = void (*)(void *, uintptr_t, void *);
+	void *(*create)(const void *, int, unsigned char, Callback, const Context *) = nullptr;
+	void *(*sourceCreate)(const void *, void *, intptr_t) = nullptr;
+	void (*enable)(void *, uintptr_t) = nullptr;
+	void (*invalidate)(void *) = nullptr;
+	void (*addSource)(void *, void *, const void *) = nullptr;
+	void (*removeSource)(void *, void *, const void *) = nullptr;
+	RunLoopData *owner = nullptr;
+	int fd = -1;
+	void *descriptor = nullptr;
+	void *source = nullptr;
+
+	struct Registration {
+		RunLoopSocketHandle *handle;
+		uint8_t filters;
+	};
+	sprt::__malloc_map<uintptr_t, Registration> sockets;
+	uintptr_t sequence = 0;
+
+	~SocketBridge() {
+		if (descriptor) { invalidate(descriptor); }
+		if (source) {
+			removeSource(owner->_runLoop, source, _kCFRunLoopCommonModes);
+			_CFRelease(source);
+		}
+		if (descriptor) { _CFRelease(descriptor); }
+		if (fd >= 0) { ::close(fd); }
+	}
+
+	bool init(RunLoopData *loop) {
+		owner = loop;
+		auto process = ::dlopen(nullptr, RTLD_LAZY);
+		if (!process) { return false; }
+		auto resolve = [process](auto &fn, const char *name) {
+			fn = reinterpret_cast<sprt::remove_reference_t<decltype(fn)>>(::dlsym(process, name));
+			return fn != nullptr;
+		};
+		const bool available = resolve(create, "CFFileDescriptorCreate")
+				&& resolve(sourceCreate, "CFFileDescriptorCreateRunLoopSource")
+				&& resolve(enable, "CFFileDescriptorEnableCallBacks")
+				&& resolve(invalidate, "CFFileDescriptorInvalidate")
+				&& resolve(addSource, "CFRunLoopAddSource")
+				&& resolve(removeSource, "CFRunLoopRemoveSource");
+		::dlclose(process);
+		if (!available) { return false; }
+		fd = kqueue();
+		if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { return false; }
+		Context context;
+		context.info = this;
+		descriptor = create(_kCFAllocatorDefault, fd, 0, [](void *, uintptr_t, void *info) {
+			static_cast<SocketBridge *>(info)->ready();
+		}, &context);
+		if (!descriptor) { return false; }
+		source = sourceCreate(_kCFAllocatorDefault, descriptor, 0);
+		if (!source) { return false; }
+		addSource(owner->_runLoop, source, _kCFRunLoopCommonModes);
+		enable(descriptor, 1); // kCFFileDescriptorReadCallBack
+		return true;
+	}
+
+	Status change(int socket, int16_t filter, uint16_t flags, uintptr_t key) {
+		struct kevent event;
+		EV_SET(&event, socket, filter, flags, 0, 0, reinterpret_cast<void *>(key));
+		struct timespec timeout{};
+		int result;
+		do { result = kevent(fd, &event, 1, nullptr, 0, &timeout); }
+		while (result < 0 && __sprt_errno == EINTR);
+		return result == 0 ? Status::Ok : sprt::status::errnoToStatus(__sprt_errno);
+	}
+
+	void ready() {
+		auto ref = sprt::retain(owner->_queue);
+		struct kevent events[32];
+		struct timespec timeout{};
+		int count = kevent(fd, nullptr, 0, events, 32, &timeout);
+		for (int i = 0; i < count; ++i) {
+			const auto &event = events[i];
+			const auto key = reinterpret_cast<uintptr_t>(event.udata);
+			auto it = sockets.find(key);
+			if (it == sockets.end()) { continue; }
+			auto handle = Rc<RunLoopSocketHandle>(it->second.handle);
+			NotifyData data;
+			data.result = event.data;
+			data.queueFlags = event.flags;
+			data.userFlags = uint32_t(int32_t(event.filter));
+			owner->notifySocket(handle, data);
+		}
+		enable(descriptor, 1);
+		sprt::release(owner->_queue, ref);
+	}
+};
+
+bool RunLoopData::initSocketBridge() {
+	auto bridge = new (sprt::nothrow) SocketBridge;
+	if (!bridge || !bridge->init(this)) {
+		if (bridge) { sprt::__delete(bridge); }
+		return false;
+	}
+	_socketBridge = bridge;
+	return true;
+}
+
+void RunLoopData::notifySocket(RunLoopSocketHandle *handle, const NotifyData &data) {
+	if (_runContext) { ++_runContext->nevents; }
+	_data->notify(handle, data);
+}
+
+Status RunLoopData::armSocket(RunLoopSocketHandle *handle, RunLoopSocketSource *source) {
+	auto &bridge = *_socketBridge;
+	const bool write = hasFlag(source->flags, PollFlags::Out);
+	const bool read = !write || hasFlag(source->flags, PollFlags::In);
+	auto key = ++bridge.sequence;
+	source->owner = this;
+	source->key = key;
+	auto &registration = bridge.sockets.try_emplace(key,
+			SocketBridge::Registration{handle, 0}).first->second;
+	for (const auto filter : {EVFILT_READ, EVFILT_WRITE}) {
+		if (!(filter == EVFILT_READ ? read : write)) { continue; }
+		auto status = bridge.change(source->fd, filter, EV_ADD | EV_CLEAR, key);
+		if (status != Status::Ok) {
+			disarmSocket(source);
+			return status;
+		}
+		registration.filters |= filter == EVFILT_READ ? 1 : 2;
+	}
+	return Status::Ok;
+}
+
+void RunLoopData::disarmSocket(RunLoopSocketSource *source) {
+	auto &bridge = *_socketBridge;
+	auto it = bridge.sockets.find(source->key);
+	if (it != bridge.sockets.end()) {
+		auto filters = it->second.filters;
+		bridge.sockets.erase(it);
+		if (filters & 1) { bridge.change(source->fd, EVFILT_READ, EV_DELETE, 0); }
+		if (filters & 2) { bridge.change(source->fd, EVFILT_WRITE, EV_DELETE, 0); }
+	}
+	source->key = 0;
+	source->owner = nullptr;
+}
+
+void RunLoopSocketSource::cancel() {
+	if (owner) { owner->disarmSocket(this); }
+}
+
+bool RunLoopSocketHandle::init(HandleClass *cl, int fd, PollFlags flags,
+		CompletionHandle<PollHandle> &&cb) {
+	if (!Handle::init(cl, sprt::move(cb))) { return false; }
+	auto source = reinterpret_cast<RunLoopSocketSource *>(_data);
+	source->fd = fd;
+	source->flags = flags;
+	return true;
+}
+
+Status RunLoopSocketHandle::rearm(RunLoopData *queue, RunLoopSocketSource *source) {
+	auto status = prepareRearm();
+	return status == Status::Ok ? queue->armSocket(this, source) : status;
+}
+
+Status RunLoopSocketHandle::disarm(RunLoopData *queue, RunLoopSocketSource *source) {
+	auto status = prepareDisarm();
+	if (status == Status::Ok) { queue->disarmSocket(source); }
+	return status == Status::ErrorAlreadyPerformed ? Status::Ok : status;
+}
+
+void RunLoopSocketHandle::notify(RunLoopData *, RunLoopSocketSource *, const NotifyData &data) {
+	if (_status != Status::Ok) { return; }
+	auto flags = int32_t(data.userFlags) == EVFILT_WRITE ? PollFlags::Out : PollFlags::In;
+	if (data.queueFlags & EV_EOF) { flags |= PollFlags::HungUp; }
+	if ((data.queueFlags & EV_ERROR) || ((data.queueFlags & EV_EOF) && data.result < 0)) {
+		flags |= PollFlags::Err;
+	}
+	sendCompletion(toInt(flags), Status::Ok);
+}
+
+NativeHandle RunLoopSocketHandle::getNativeHandle() const {
+	return reinterpret_cast<const RunLoopSocketSource *>(_data)->fd;
+}
+
+bool RunLoopSocketHandle::reset(PollFlags flags) {
+	reinterpret_cast<RunLoopSocketSource *>(_data)->flags = flags;
+	return Handle::reset();
+}
+#endif
+
 RunLoopData::~RunLoopData() {
+#if SPRT_MACOS
+	if (_socketBridge) { sprt::__delete(_socketBridge); }
+#endif
 	_CFRelease(_runMode);
 	_runLoop = nullptr;
 }
@@ -303,6 +511,7 @@ void RunLoopTimerHandle::notify(RunLoopData *queue, RunLoopTimerSource *source,
 		_status = Status::Ok;
 	} else {
 		cancel(Status::Done, source->value);
+		return;
 	}
 
 	sendCompletion(current, _status == Status::Suspended ? Status::Ok : _status);

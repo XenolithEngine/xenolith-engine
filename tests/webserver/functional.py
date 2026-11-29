@@ -31,6 +31,9 @@ class Host:
             backend = os.environ.get("WS_TEST_BACKEND")
             if backend:
                 config = dict(config, backend=backend)
+            if os.environ.get("WS_TEST_SLOW"):
+                config = dict(config, limits={"dbExecutionMs": 30_000,
+                    "httpProgressMs": 60_000, **config.get("limits", {})})
             path.write_text(json.dumps(config))
             args = ("--config", str(path))
         self.log = open(Path(self.root.name) / "stderr.log", "w+")
@@ -95,7 +98,8 @@ def config(ingress="owned", address="127.0.0.1", **kwargs):
 
 def connect(ready, index=0):
     endpoint = ready["endpoints"][index]
-    return socket.create_connection((endpoint["address"], endpoint["port"]), timeout=5)
+    return socket.create_connection((endpoint["address"], endpoint["port"]),
+                                    timeout=30 if os.environ.get("WS_TEST_SLOW") else 5)
 
 
 def receive(client, count):

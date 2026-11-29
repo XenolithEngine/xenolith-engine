@@ -218,8 +218,9 @@ Status DatagramState::sendOne(DatagramSend &packet) {
 	msg.msg_namelen = packet.peerLength;
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
-	msg.msg_control = control;
 	auto add = [&](int level, int type, const void *ptr, size_t size) {
+		// Darwin rejects a non-null control pointer with an empty control region.
+		msg.msg_control = control;
 		auto header = reinterpret_cast<__SPRT_CMSGHDR_NAME *>(control + msg.msg_controllen);
 		header->cmsg_level = level;
 		header->cmsg_type = type;
@@ -420,9 +421,7 @@ Rc<DatagramHandle> Queue::bindDatagram(DatagramInfo &&info, Ref *ref) {
 	if (_data->_threadId != Thread::getCurrentThreadId()) {
 		return fail(Status::ErrorNotPermitted);
 	}
-	if (!_data->_socketPoll
-			|| (_data->_engine != QueueEngine::EPoll && _data->_engine != QueueEngine::URing
-					&& _data->_engine != QueueEngine::KQueue)) {
+	if (!_data->_socketPoll || !supportsNativeSocketReadiness()) {
 		return fail(Status::ErrorNotSupported);
 	}
 	bool ipv6 = info.address.family == SocketAddress::Family::IPv6;

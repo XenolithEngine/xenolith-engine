@@ -47,6 +47,7 @@ struct SPRT_API Queue::Data : public QueueData {
 	HandleClass _runloopProcessClass;
 	HandleClass _runloopFileClass;
 	HandleClass _runloopWatchClass;
+	HandleClass _runloopSocketClass;
 
 	Data(QueueRef *q, const QueueInfo &info);
 };

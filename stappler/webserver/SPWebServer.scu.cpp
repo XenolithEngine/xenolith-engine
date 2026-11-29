@@ -398,6 +398,7 @@ struct ServerData {
 	size_t nextWorker = 0;
 	size_t nextLogic = 0;
 	sprt::atomic<size_t> sessions = 0;
+	sprt::atomic<size_t> requests = 0;
 	sprt::atomic<size_t> handoffs = 0;
 	sprt::atomic<size_t> reserved = 0;
 	sprt::atomic<bool> forceStop = false;
@@ -806,13 +807,8 @@ StartResult ServerData::validate() {
 			return failure(Error::InvalidConfig, "Invalid numeric address", e.id);
 		}
 	}
-	if (borrowed) {
-		auto engine = ingress->getQueue()->getEngine();
-		using sprt::dispatch::QueueEngine;
-		if (engine != QueueEngine::URing && engine != QueueEngine::EPoll
-				&& engine != QueueEngine::KQueue) {
-			return failure(Error::UnsupportedBackend, "A native socket reactor is required");
-		}
+	if (borrowed && !ingress->getQueue()->supportsNativeSocketReadiness()) {
+		return failure(Error::UnsupportedBackend, "A native socket reactor is required");
 	}
 	return StartResult();
 }
@@ -862,10 +858,7 @@ void ServerData::launchWorker(WorkerActor &actor, Looper *borrowedLoop) {
 	if (borrowedLoop) {
 		auto status = borrowedLoop->performOnThread([this, &actor, borrowedLoop] {
 			actor.attach(borrowedLoop);
-			auto engine = borrowedLoop->getQueue()->getEngine();
-			using Engine = sprt::dispatch::QueueEngine;
-			bool ok =
-					engine == Engine::EPoll || engine == Engine::URing || engine == Engine::KQueue;
+			bool ok = borrowedLoop->getQueue()->supportsNativeSocketReadiness();
 			postControl([this, &actor, ok] { workerReady(actor, ok); });
 		}, owner, false);
 		if (status != Status::Ok) {
@@ -2272,6 +2265,28 @@ Status Server::whenDrained(Function<void()> &&cb) {
 ExecutionStats Server::getExecutionStats() const {
 	return {_data->rejectedHandoffs.load(), _data->rejectedLogic.load(),
 		_data->droppedDatagrams.load()};
+}
+
+RuntimeStats Server::getRuntimeStats() const {
+	auto data = _data;
+	sprt::unique_lock lock(data->workMutex);
+	return {
+		.connections = data->sessions.load(),
+		.requests = data->requests.load(),
+		.handshakes = data->handshakes.load(),
+		.handoffs = data->handoffs.load(),
+		.logicJobs = data->logicCount,
+		.logicBytes = data->logicBytes,
+		.databaseJobs = data->databaseJobs,
+		.databaseBytes = data->databaseBytes,
+		.datagramsIn = data->udpInCount,
+		.datagramBytesIn = data->udpInBytes,
+		.datagramsOut = data->udpOutCount,
+		.datagramBytesOut = data->udpOutBytes,
+		.outputBytes = data->reserved.load(),
+		.bufferedBodyBytes = data->httpBuffered.load(),
+		.codecBytes = data->codecBytes.load(),
+	};
 }
 
 Rc<OperationLease> Server::acquireOperation() {

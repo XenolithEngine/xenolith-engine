@@ -20,6 +20,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 **/
 
+#include <stdlib.h>
 #include "SPWebServer.h"
 #include "SPString.h"
 #include "SPDbSimpleServer.h"
@@ -157,10 +158,16 @@ static ServerConfig makeConfig(History *history = nullptr, bool failSecond = fal
 	return config;
 }
 
-static void run(Looper *loop, Results &results) {
+static void run(Looper *loop, Results &results,
+		const char *scenario = __builtin_FUNCTION()) {
+	if (getenv("WS_TRACE_TESTS")) {
+		sprt::printf("scenario %s\n", scenario);
+		sprt::fflush(stdout);
+	}
 	auto watchdog =
 			loop->schedule(TimeInterval::seconds(10), [&](sprt::dispatch::Handle *, bool ok) {
 		if (ok) {
+			sprt::printf("FAIL %s timed out\n", scenario);
 			results.check(false, "scenario completion deadline");
 			loop->wakeup();
 		}
@@ -715,7 +722,13 @@ static void datagramLifecycle(Looper *loop, Results &results) {
 		sprt::dispatch::DatagramDestination dest;
 		dest.peer = SocketAddress::parse("127.0.0.1:0");
 		dest.peer.port = start.endpoints[0].port;
-		results.check(sender && sender->send({}, dest) == Status::Ok, "send empty UDP packet");
+		results.check(sender && sender->send({}, dest, [&](Status status) {
+			if (status != Status::Ok) {
+				sprt::printf("FAIL empty UDP send returned %d\n", int(status));
+				results.check(false, "empty UDP send completion");
+				server->stopAsync(TimeInterval::seconds(1), [&](StopResult) { loop->wakeup(); });
+			}
+		}) == Status::Ok, "send empty UDP packet");
 	});
 	run(loop, results);
 }
@@ -999,7 +1012,13 @@ static void boundedDatagrams(Looper *loop, Results &results) {
 		const uint8_t payload[] = {42, 43, 44};
 		if (peer) {
 			peer->send(BytesView(payload, 3), destination);
-			peer->send(BytesView(payload, 2), destination);
+			peer->send(BytesView(payload, 2), destination, [&](Status status) {
+				if (status != Status::Ok) {
+					sprt::printf("FAIL bounded UDP send returned %d\n", int(status));
+					results.check(false, "bounded UDP send completion");
+					server->stopAsync(TimeInterval::seconds(1), [&](StopResult) { loop->wakeup(); });
+				}
+			});
 		}
 	});
 	run(loop, results);
@@ -1133,8 +1152,22 @@ int main(int argc, const char **argv) {
 #else
 		info.engineMask = sprt::dispatch::QueueEngine::KQueue;
 #endif
+		if (auto value = getenv("WS_TEST_BACKEND")) {
+			using Engine = sprt::dispatch::QueueEngine;
+			StringView backend(value);
+			if (backend == "uring") { info.engineMask = Engine::URing; }
+			if (backend == "epoll") { info.engineMask = Engine::EPoll; }
+			if (backend == "kqueue") { info.engineMask = Engine::KQueue; }
+			if (backend == "runloop") { info.engineMask = Engine::RunLoop; }
+		}
+		const auto expectedBackend = info.engineMask;
 		auto loop = Looper::acquire(sprt::move(info));
 		Results results;
+		if (!loop || loop->getQueue()->getEngine() != expectedBackend
+				|| !loop->getQueue()->supportsNativeSocketReadiness()) {
+			sprt::printf("FAIL selected backend is unavailable\n");
+			return 1;
+		}
 		httpParser(results);
 		scopes(loop, results);
 		for (bool borrowed : {false, true}) {

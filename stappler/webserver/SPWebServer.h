@@ -234,6 +234,15 @@ struct EndpointConfig {
 	size_t datagramQueuePackets = 1'024;
 	size_t datagramQueueBytes = 4 * 1'024 * 1'024;
 };
+struct RequestCompletion {
+	uint64_t connectionId = 0;
+	uint64_t requestId = 0;
+	StringView endpoint;
+	EndpointProtocol protocol = EndpointProtocol::Http;
+	uint16_t responseStatus = 0;
+	bool cancelled = false;
+};
+
 struct ServerConfig {
 	ExecutionMode execution = ExecutionMode::Inline;
 	WorkerConfig connectionWorkers;
@@ -258,6 +267,9 @@ struct ServerConfig {
 	// Limits for TCP bytes queued in user space.
 	size_t connectionOutputLimit = 1'024 * 1'024;
 	size_t serverOutputLimit = 64 * 1'024 * 1'024;
+	// Invoked on the request's network owner after response submission or cancellation.
+	// Connection workers can invoke it concurrently. The endpoint view is scoped to the call.
+	Function<void(const RequestCompletion &)> requestCompleted;
 };
 struct ServerCapabilities {
 	sprt::dispatch::QueueEngine backend = sprt::dispatch::QueueEngine::None;
@@ -296,6 +308,13 @@ struct ExecutionStats {
 	size_t rejectedLogic = 0;
 	size_t droppedDatagrams = 0;
 };
+struct RuntimeStats {
+	size_t connections = 0, requests = 0, handshakes = 0, handoffs = 0;
+	size_t logicJobs = 0, logicBytes = 0, databaseJobs = 0, databaseBytes = 0;
+	size_t datagramsIn = 0, datagramBytesIn = 0, datagramsOut = 0, datagramBytesOut = 0;
+	size_t outputBytes = 0, bufferedBodyBytes = 0, codecBytes = 0;
+};
+
 struct WriteResult {
 	Status status = Status::Ok;
 	size_t acceptedBytes = 0;
@@ -659,6 +678,8 @@ public:
 	Status whenDrained(Function<void()> &&);
 	ServerState getState() const;
 	ExecutionStats getExecutionStats() const;
+	// Independent gauges sampled during this call. All gauges are zero after drain.
+	RuntimeStats getRuntimeStats() const;
 	Rc<OperationLease> acquireOperation();
 
 private:

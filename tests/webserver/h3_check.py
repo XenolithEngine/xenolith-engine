@@ -92,8 +92,9 @@ class H3Client(QuicConnectionProtocol):
 
 
 async def requests(port, ca, cookie, snapshot, admin):
+    tickets = []
     async with connect("127.0.0.1", port, configuration=configuration(ca, "one.test", "h3"),
-                       create_protocol=H3Client) as client:
+                       create_protocol=H3Client, session_ticket_handler=tickets.append) as client:
         check(client.alpn == "h3" and client._quic._version == 1, "HTTP/3 over QUIC v1")
         settings = await client.request("/")
         check(settings[0] == 200 and settings[2] == b"primary", "virtual host dispatch")
@@ -169,6 +170,7 @@ async def requests(port, ca, cookie, snapshot, admin):
         code, _, _ = await client.request("/auth/logout", method="POST",
                                           fields=credentials + [(b"origin", b"https://one.test")])
         check(code == 204, "revoke the HTTPS session over HTTP/3")
+        check(not tickets, "server issues no tickets to enable 0-RTT resumption")
 
 
 async def drain(host, port, ca):
@@ -194,6 +196,8 @@ async def drain(host, port, ca):
 
 def run(binary, curl, root, ca, ids, mode):
     cfg = auth.settings(root / f"{mode}.sqlite", mode, ids)
+    if os.environ.get("WS_TEST_BACKEND") == "runloop":
+        cfg["ingress"] = "borrowed"
     cfg["limits"]["connectionOutput"] = 4096
     blobs, staging = root / f"{mode}-blobs", root / f"{mode}-staging"
     blobs.mkdir(mode=0o700)
@@ -259,7 +263,7 @@ def main():
     parser.add_argument("--curl")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as path:
-        root = Path(path)
+        root = Path(path).resolve()
         ca, _, ids = tls.identities(root)
         separate_ports(Path(args.host).resolve(), ca, ids)
         for mode in ("inline", "connection", "logic"):

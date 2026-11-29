@@ -1039,9 +1039,7 @@ static int runSocketSuite(dispatch::Looper *looper) {
 	}
 
 #if SPRT_LINUX || SPRT_MACOS
-	auto engine = looper->getQueue()->getEngine();
-	if (engine == dispatch::QueueEngine::EPoll || engine == dispatch::QueueEngine::URing
-			|| engine == dispatch::QueueEngine::KQueue) {
+	if (looper->getQueue()->supportsNativeSocketReadiness()) {
 		testSocketTransfer(looper, failed);
 		testAcceptCancellation(looper, failed);
 		testBoundedStream(looper, failed);
@@ -1102,6 +1100,10 @@ void performSocketTests() {
 		}
 	}
 #elif SPRT_MACOS
+	if (looper->getQueue()->getEngine() == dispatch::QueueEngine::RunLoop) {
+		report(looper->getQueue()->supportsNativeSocketReadiness(),
+				"CFRunLoop installs the native socket bridge", failed);
+	}
 	if (looper->getQueue()->getEngine() != dispatch::QueueEngine::KQueue) {
 		int kqueueFailed = 0;
 		sprt::thread th([&] {

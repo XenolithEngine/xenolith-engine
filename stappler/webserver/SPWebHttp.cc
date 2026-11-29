@@ -626,6 +626,7 @@ private:
 		}
 	}
 	void closed() {
+		finishDiagnostics(true);
 		releaseHandshake();
 		if (_transport) { _transport->closed(); }
 		if (!_sessionToken.empty()) {
@@ -825,9 +826,13 @@ private:
 			fail(500);
 			return;
 		}
+		_responseStatus = head.status;
 		_hasProducer = producer && !_writer->suppressed();
 	}
 	void selectRoute() {
+		_requestActive = true;
+		++_server->requests;
+		++_nextRequest;
 		_quality = {};
 		if (!_quality.parse(_parser->head)) {
 			fail(400);
@@ -955,7 +960,7 @@ private:
 		_exchange = Rc<HttpExchange>::alloc();
 		_exchange->global = &_server->httpBuffered;
 		_exchange->request.context = Rc<RequestContext>::create(clientContext(),
-				++_nextRequest, _server->hosts[index].get(), sprt::move(_parser->head));
+				_nextRequest, _server->hosts[index].get(), sprt::move(_parser->head));
 		if (_authConfig) {
 			authorizeHeaders();
 		} else {
@@ -1627,7 +1632,19 @@ private:
 			part.bytes.clear();
 		});
 	}
+	void finishDiagnostics(bool cancelled) {
+		if (!sprt::exchange(_requestActive, false)) { return; }
+		--_server->requests;
+		auto status = sprt::exchange(_responseStatus, 0);
+		if (auto &callback = _server->config.requestCompleted) {
+			auto &endpoint = _server->config.endpoints[_endpoint];
+			callback(RequestCompletion{clientContext()->getId(), _nextRequest,
+				StringView(endpoint.id), endpoint.protocol, status, cancelled});
+		}
+	}
+
 	void endReply() {
+		finishDiagnostics(false);
 		disarm();
 		_handlerDeadline = 0;
 		_authConfig = nullptr;
@@ -1824,6 +1841,8 @@ private:
 	Bytes _input;
 	size_t _used = 0;
 	uint64_t _nextRequest = 0;
+	uint16_t _responseStatus = 0;
+	bool _requestActive = false;
 	bool _scheduled = false, _job = false, _waiting = false, _pullCredit = false;
 	bool _eof = false, _close = false, _draining = false;
 	bool _headRequest = false, _acceptTrailers = false, _hasProducer = false;

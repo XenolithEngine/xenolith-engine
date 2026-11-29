@@ -917,6 +917,7 @@ void QuicConnection::finish() {
 		ScopedContext scope(endpoint->server->hosts[selectedHost]);
 		app->handleClosed(*this);
 		app = nullptr;
+		http = nullptr;
 	}
 	actor->quicShutdown.erase(this);
 	destroy();
@@ -1439,7 +1440,11 @@ void QuicEndpoint::erase(QuicConnection *connection) {
 	auto it = sprt::find_if(connections.begin(), connections.end(),
 			[&](const auto &entry) { return entry.get() == connection; });
 	if (it != connections.end()) {
+		auto retained = sprt::move(*it);
 		connections.erase(it);
+		// Expired timer callbacks may still retain the closed connection. Routes
+		// are gone and outstanding I/O retains its own operation leases.
+		retained->admission = nullptr;
 	}
 	if (stopping && connections.empty() && !listener->terminal) {
 		listener->handle->cancel();

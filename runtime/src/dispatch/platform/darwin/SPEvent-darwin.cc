@@ -63,15 +63,8 @@ Queue::Data::Data(QueueRef *q, const QueueInfo &info) : QueueData(q, info.flags)
 				return Rc<RunLoopThreadHandle>::create(&data->_runloopThreadClass);
 			};
 
-			// The RunLoop backend has no pollable-fd / process-exit primitive of its
-			// own (CFFileDescriptor/CFSocket are outside the freestanding CF surface),
-			// so the child process is reaped and its output drained by a repeating
-			// reactor timer — the same inline strategy used for file I/O below.
-			// Socket readiness follows the same pattern: the portable probe poller
-			// (a repeating reactor timer + zero-timeout poll(2)) backs _socketPoll,
-			// so listenSocket/connectSocket work on the main RunLoop too — with
-			// probe-interval latency; latency-sensitive socket work is still better
-			// placed on a KQueue-engine looper (e.g. the app thread).
+			// Keep the portable TCP probe for Apple targets without the native bridge.
+			// The macOS readiness source below replaces this hook when it initializes.
 			_socketPoll = [](QueueData *d, void *ptr, SocketHandle sock, PollFlags flags,
 									 CompletionHandle<PollHandle> &&cb) -> Rc<PollHandle> {
 				return makeSocketProbeHandle(d, sock, flags, sprt::move(cb));
@@ -105,6 +98,25 @@ Queue::Data::Data(QueueRef *q, const QueueInfo &info) : QueueData(q, info.flags)
 			setupStatWatchClass(&_info, &_runloopWatchClass);
 			setupSocketHandleClasses(&_info, this);
 			setupSocketProbeClass(&_info, &_socketProbeClass);
+#if SPRT_MACOS
+			if (runloop->initSocketBridge()) {
+				setupRunLoopHandleClass<RunLoopSocketHandle, RunLoopSocketSource>(
+						&_info, &_runloopSocketClass, true);
+				_nativeRunLoopSocketPoll = true;
+				_listenHandle = [](QueueData *d, void *, NativeHandle handle, PollFlags flags,
+											CompletionHandle<PollHandle> &&cb) -> Rc<PollHandle> {
+					auto data = static_cast<Queue::Data *>(d);
+					return Rc<RunLoopSocketHandle>::create(&data->_runloopSocketClass,
+							handle.fd, flags, sprt::move(cb));
+				};
+				_socketPoll = [](QueueData *d, void *, SocketHandle sock, PollFlags flags,
+										 CompletionHandle<PollHandle> &&cb) -> Rc<PollHandle> {
+					auto data = static_cast<Queue::Data *>(d);
+					return Rc<RunLoopSocketHandle>::create(&data->_runloopSocketClass,
+							int(sock), flags, sprt::move(cb));
+				};
+			}
+#endif
 
 			_platformQueue = runloop;
 			_engine = QueueEngine::RunLoop;

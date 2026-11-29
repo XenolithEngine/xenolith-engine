@@ -139,16 +139,18 @@ def flow(binary, path, ctx, mode, ids):
         code, _, body = call(ready, ctx, "/auth/session", cookie=cookie)
         check(code == 200, "sessions survive restart")
         csrf = json.loads(body)["csrfToken"]
+        write_marker = Path(host.root.name) / "auth-write-active"
         with pause_mutation(ready, ctx, cookie, csrf, "wait") as cancelled:
             cancelled.sendall(b"x")
-            wait_until(lambda: writer_is_busy(path))
+            wait_until(write_marker.exists)
+        write_marker.unlink()
         wait_until(lambda: not writer_is_busy(path))
         with sqlite3.connect(path) as db:
             check(db.execute("SELECT count(*) FROM items").fetchone() == (1,),
                   "disconnect before commit rolls back session and application write")
         with pause_mutation(ready, ctx, cookie, csrf, "wait") as active:
             active.sendall(b"x")
-            wait_until(lambda: writer_is_busy(path))
+            wait_until(write_marker.exists)
             host.send("stop", timeoutMs=5)
             check(not host.event("timeout")["drained"], "stop interrupts active session write")
             host.event("stopped")
@@ -159,7 +161,7 @@ def flow(binary, path, ctx, mode, ids):
 
 
 def expiry(binary, path, ids, ctx):
-    cfg = settings(path, "logic", ids, allowHttp=True, idleMs=550, absoluteMs=1000, cleanupMs=80)
+    cfg = settings(path, "logic", ids, allowHttp=True, idleMs=1200, absoluteMs=2200, cleanupMs=80)
     origin = "http://one.test"
     with Host(binary, cfg) as host:
         ready = host.event("ready")
@@ -174,15 +176,19 @@ def expiry(binary, path, ids, ctx):
         with sqlite3.connect(path) as db:
             check(db.execute("SELECT expires,absolute FROM __webserver_sessions_v1").fetchone()
                   == original, "read does not extend lifetime")
-        time.sleep(0.20)
+        def wait_wall(micros):
+            time.sleep(max(0, (micros - time.time_ns() // 1000) / 1_000_000))
+
+        wait_wall(original[0] - 500_000)
         csrf = data["csrfToken"]
         check(call(ready, None, "/auth/touch", "POST", cookie, csrf, origin)[0] == 200, "touch extends idle time")
-        time.sleep(0.23)
+        # Move past the cap threshold with enough headroom for scheduling jitter.
+        wait_wall(original[1] - 850_000)
         check(call(ready, None, "/auth/touch", "POST", cookie, csrf, origin)[0] == 200, "touch reaches cap")
         with sqlite3.connect(path) as db:
             expires, absolute = db.execute("SELECT expires,absolute FROM __webserver_sessions_v1").fetchone()
         check(expires == absolute == original[1], "touch preserves absolute deadline")
-        time.sleep(max(0, (absolute - time.time_ns() // 1000) / 1_000_000) + 0.15)
+        wait_wall(absolute + 100_000)
         check(call(ready, None, "/auth/session", cookie=cookie)[0] == 401, "expired session rejected")
         with sqlite3.connect(path) as db:
             check(db.execute("SELECT count(*) FROM __webserver_sessions_v1").fetchone() == (0,),

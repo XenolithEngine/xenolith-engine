@@ -52,7 +52,10 @@ def writer_is_busy(path):
         try:
             db.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+            # Python 3.10 exposes the SQLite message but no numeric error code.
+            code = getattr(error, "sqlite_errorcode", None)
+            busy = str(error) == "database is locked" if code is None else code == sqlite3.SQLITE_BUSY
+            if busy:
                 return True
             raise
         db.rollback()

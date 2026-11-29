@@ -393,6 +393,7 @@ void KQueueTimerHandle::notify(KQueueData *queue, KQueueTimerSource *source,
 		_status = Status::Ok;
 	} else {
 		cancel(Status::Done, source->value);
+		return;
 	}
 
 	sendCompletion(current, _status == Status::Suspended ? Status::Ok : _status);
