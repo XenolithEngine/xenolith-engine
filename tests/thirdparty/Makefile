@@ -51,9 +51,25 @@ LOCAL_ROOT = $(abspath $(dir $(LOCAL_MAKEFILE)))
 LOCAL_SRCS_DIRS := lib
 LOCAL_SRCS_OBJS :=
 
+ifeq ($(WS0_PROFILE),1)
+LOCAL_OUTDIR := $(dir $(LOCAL_MAKEFILE))stappler-build/ws0
+LOCAL_MODULES := runtime_libc_wrapper runtime thirdparty_webserver
+LOCAL_SRCS_DIRS :=
+LOCAL_SRCS_OBJS := lib/webserver.cpp lib/openssl.cpp
+LOCAL_CXXFLAGS += -DWS0_PROFILE=1
+endif
+
 LOCAL_INCLUDES_DIRS :=
 LOCAL_INCLUDES_OBJS :=
 
 LOCAL_MAIN := main.cpp
 
 include $(STAPPLER_BUILD_ROOT)/universal.mk
+
+# The capability driver records the resolved build graph, not the CLI's SDK registry.
+ifeq ($(WS0_REPORT_METADATA),1)
+$(info WS0_META target=$(STAPPLER_TARGET) WS0_END)
+$(info WS0_META sysroot=$(TARGET_SYSROOT) WS0_END)
+$(info WS0_META compiler=$(GLOBAL_CXX) WS0_END)
+$(info WS0_META executable=$(BUILD_EXECUTABLE) WS0_END)
+endif

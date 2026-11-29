@@ -93,3 +93,12 @@ ifeq ($(TARGET_SYSTEM),Linux)
 MODULE_THIRDPARTY_DATA_LIBS += -l:libexpat.a -l:libffi.a
 endif
 $(call define_module, thirdparty_data, MODULE_THIRDPARTY_DATA)
+
+# Server dependency probes deliberately do not consume the curl client module.
+MODULE_THIRDPARTY_WEBSERVER_DEFINED_IN := $(THIRDPARTY_MODULE_DIR)/thirdparty-modules.mk
+MODULE_THIRDPARTY_WEBSERVER_LIBS := -l:libngtcp2_crypto_ossl.a -l:libngtcp2.a \
+	-l:libnghttp3.a -l:libz.a -l:libbrotlienc.a -l:libbrotlidec.a \
+	-l:libbrotlicommon.a -l:libsqlite3.a
+MODULE_THIRDPARTY_WEBSERVER_DEPENDS_ON := thirdparty_openssl
+MODULE_THIRDPARTY_WEBSERVER_FLAGS := -DNGHTTP3_STATICLIB -DNGTCP2_STATICLIB
+$(call define_module, thirdparty_webserver, MODULE_THIRDPARTY_WEBSERVER)

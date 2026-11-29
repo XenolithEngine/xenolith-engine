@@ -29,6 +29,15 @@ THE SOFTWARE.
 namespace thirdparty::test {
 
 static const TestCase s_tests[] = {
+#if SPRT_LINUX || SPRT_MACOS
+	{"webserver_versions", &performWebserverVersionsTest, TestDefault},
+	{"webserver_quic_api", &performWebserverQuicApiTest, TestDefault},
+	{"webserver_compression", &performWebserverCompressionTest, TestDefault},
+	{"webserver_sqlite", &performWebserverSqliteTest, TestDefault},
+#endif
+#if WS0_PROFILE
+	{"openssl_tls_memory", &performOpensslTlsMemoryTest, TestDefault},
+#else
 	{"dependency_data", &performDependencyDataTest, TestDefault},
 	{"openssl_gcm_siv_regression", &performOpensslGcmSivRegressionTest, TestDefault},
 #if SPRT_LINUX
@@ -66,6 +75,7 @@ static const TestCase s_tests[] = {
 	{"curl_tls_loopback", &performCurlTlsLoopbackTest, TestSockets},
 	// curl over TLS, against the public internet
 	{"curl_https", &performCurlHttpsTest, TestNetwork},
+#endif
 
 	{nullptr, nullptr, 0},
 };

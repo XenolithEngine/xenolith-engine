@@ -46,6 +46,50 @@ say -- naming it *is* the opt-in.
 
 == What is covered
 
+=== Webserver SDK capabilities WS-0
+
+The isolated WS-0 profile links OpenSSL, ngtcp2's ossl helper, nghttp3, zlib,
+Brotli and SDK SQLite directly. It does not depend on curl or its IDN backend.
+The normal thirdparty suite also includes these tests on Linux and macOS.
+
+[source,sh]
+----
+python3 tests/thirdparty/webserver-capabilities.py \
+  --target x86_64-unknown-linux-gnu \
+  --target aarch64-apple-macosx+open \
+  --target x86_64-apple-macosx+open
+----
+
+The driver always builds through `xenolith-cli --engine <this checkout>`.
+Its default report is `tests/thirdparty/stappler-build/ws0/report.json`, with
+per-target build/run logs beside it. The profile binary lives under
+`stappler-build/ws0/<target>/debug/cc/thirdpartytest`, separate from the full suite.
+Pass `--report <path>` to preserve another report and `--require-run` to fail
+when native execution is unavailable. Targets build sequentially because they
+share the project's compilation database.
+
+The report records effective build-graph paths, hashes of headers/archives/binary,
+recipe/header/runtime versions and individual assertions. Recipe drift is recorded
+without updating the SDK. Missing libraries, header/runtime mismatch, incomplete
+probe output and failed checks return a nonzero status. A successful cross-build
+has status `compile-verified`, runtime `not-run`, and report `complete=false`;
+it does not prove runtime behaviour. Run the driver on a Mac for native macOS evidence.
+Public Brotli headers expose no version macro: its header version is null and
+the probes compare encoder/decoder versions and exercise the streaming ABI.
+
+[cols="1,3"]
+|===
+| `webserver_versions` | Direct header/runtime versions for OpenSSL/ngtcp2/nghttp3/zlib/SQLite, Brotli encoder/decoder agreement, structured version records
+| `webserver_quic_api` | Server SSL with TLS 1.3, ngtcp2 ossl context, registration of OpenSSL third-party QUIC TLS callbacks, nghttp3 server context
+| `webserver_compression` | Fragmented gzip/Brotli streaming with different input/output chunk sizes, exact content, truncated/corrupt input
+| `webserver_sqlite` | Threadsafe SDK build, temporary file, WAL, JSON, reader isolation, competing writer BUSY, rollback and commit
+|===
+
+The WS-0 run also includes the existing `openssl_tls_memory` TLS 1.3 handshake.
+The QUIC API probe does not claim a complete QUIC handshake: that requires the
+runtime DatagramHandle and is implemented at WS-3. Server API/lifetime contracts
+and Resource compatibility are in link:../../docs/design/webserver.adoc[the design].
+
 === OpenSSL (`lib/openssl.cpp`)
 
 Where a published test vector exists it is checked byte for byte, so a

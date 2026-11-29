@@ -97,6 +97,12 @@ void performOpensslTlsMemoryTest();
 //
 // Additional dependency and security regression tests
 void performDependencyDataTest();
+#if SPRT_LINUX || SPRT_MACOS
+void performWebserverVersionsTest();
+void performWebserverQuicApiTest();
+void performWebserverCompressionTest();
+void performWebserverSqliteTest();
+#endif
 void performOpensslGcmSivRegressionTest();
 #if SPRT_LINUX
 void performDependencyLinuxTest();
