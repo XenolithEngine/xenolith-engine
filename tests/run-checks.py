@@ -442,8 +442,10 @@ def quic_jobs():
     python = os.environ.get("WS_QUIC_PYTHON", os.path.join(
         ROOT, "tests/webserver/stappler-build/h3-venv/bin/python"))
     # Missing interpreter and missing probe must both produce an explicit failure.
-    return [Job("webserver-quic", [python, os.path.join(ROOT, "tests/webserver/quic_check.py"), probe],
-                requires=python if not os.path.exists(python) else probe, required=True, timeout=120)]
+    host = binary("tests/webserver/host", "webserver-host")
+    required = next((path for path in (python, probe, host) if not os.path.exists(path)), probe)
+    return [Job("webserver-quic", [python, os.path.join(ROOT, "tests/webserver/quic_check.py"),
+                probe, "--host", host], requires=required, required=True, timeout=120)]
 
 
 def generated_jobs(paths=None):
@@ -523,7 +525,7 @@ def plan(args):
                          "tests/webserver/host/", "tests/webserver/requirements-tls"))
            for p in all_paths):
         generated += tls_jobs()
-    if any(p.startswith("tests/webserver/quic") or p in (
+    if any(p.startswith(("stappler/webserver/", "tests/webserver/host/", "tests/webserver/quic")) or p in (
             "tests/webserver/requirements-h3.in", "tests/webserver/requirements-h3.lock")
            for p in all_paths):
         generated += quic_jobs()

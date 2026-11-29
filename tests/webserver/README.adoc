@@ -255,3 +255,17 @@ tests/run-checks.py suite webserver-resource
 WS_TEST_BACKEND=epoll tests/run-checks.py suite webserver-resource
 WS_TEST_BACKEND=uring tests/run-checks.py suite webserver-resource
 ----
+
+== QUIC transport in webserver-host
+
+The QUIC suite runs the standalone SDK probe and the embedded host. The host
+accepts a private fixture protocol named `quic-test`. Configure a numeric UDP
+address, a port, and a TLS default binding and SNI map as for HTTPS. The fixture
+uses the same `stappler-ws3-quic/1` ALPN as the SDK probe. This profile exercises
+a QUIC stream adapter and reports the HTTP/3 capability as unavailable.
+
+The client checks Retry, v1 version negotiation, multiple streams and clients,
+CID rotation, a change of UDP source port through a local relay, packet
+impairments, TLS failures and shutdown. Run `suite webserver-quic` with
+`WS_TEST_BACKEND=epoll`, `WS_TEST_BACKEND=uring` or
+`WS_TEST_BACKEND=kqueue` on the matching platform.

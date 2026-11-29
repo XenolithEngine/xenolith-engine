@@ -21,6 +21,7 @@ THE SOFTWARE.
 **/
 
 #include "SPWebServer.h"
+#include "SPWebQuic.h"
 #include "SPData.h"
 #include "SPDbUser.h"
 #include "sql/SPSqlHandle.h"
@@ -526,6 +527,28 @@ static bool tlsBinding(const Json &value, TlsBinding &binding) {
 	return true;
 }
 
+class QuicEcho final : public QuicApplication {
+public:
+	bool init() { return true; }
+
+	void handleData(QuicStreamTransport &stream, int64_t id, BytesView bytes, bool fin) override {
+		Bytes input;
+		if (!bytes.empty()) { input.assign(bytes.data(), bytes.data() + bytes.size()); }
+		auto status = stream.dispatchLogic(bytes.size(), [id, fin, input = sprt::move(input)] {
+			return QuicStreamTransport::Resume([id, fin, input](QuicStreamTransport &transport) {
+				if ((id & 2) == 0 && transport.writeStream(id, input, fin) != Status::Ok) {
+					transport.resetStream(id, 1);
+				}
+				transport.consumeStream(id, input.size());
+			});
+		});
+		if (status != Status::Ok) {
+			stream.consumeStream(id, bytes.size());
+			stream.resetStream(id, 1);
+		}
+	}
+};
+
 static bool decode(const Json &json, ServerConfig &config) {
 	if (!json.isDictionary() || !json.isArray("endpoints")) {
 		return false;
@@ -776,9 +799,10 @@ static bool decode(const Json &json, ServerConfig &config) {
 		auto protocol = entry.getString("protocol");
 		if (protocol.empty() || protocol == "tcp") {
 			e.protocol = EndpointProtocol::Tcp;
-		} else if (protocol == "http" || protocol == "https") {
-			e.protocol = protocol == "http" ? EndpointProtocol::Http : EndpointProtocol::Https;
-			if (!entry.isArray("hosts")) {
+		} else if (protocol == "http" || protocol == "https" || protocol == "quic-test") {
+			e.protocol = protocol == "quic-test" ? EndpointProtocol::Datagram
+					: protocol == "http" ? EndpointProtocol::Http : EndpointProtocol::Https;
+			if (protocol != "quic-test" && !entry.isArray("hosts")) {
 				return false;
 			}
 			for (const auto &id : entry.getArray("hosts")) {
@@ -787,7 +811,7 @@ static bool decode(const Json &json, ServerConfig &config) {
 				}
 				e.httpHosts.emplace_back(id.getString());
 			}
-			if (e.protocol == EndpointProtocol::Https) {
+			if (e.protocol == EndpointProtocol::Https || protocol == "quic-test") {
 				auto &tls = entry.getValue("tls");
 				if (!tlsBinding(tls.getValue("default"), e.tls.fallback)
 						|| (tls.hasValue("sni") && !tls.isDictionary("sni"))) {
@@ -898,6 +922,15 @@ int main(int argc, const char **argv) {
 			server->whenDrained([&] { loop->wakeup(); });
 		};
 		server = Rc<Server>::create(sprt::move(config), loop, borrowed ? loop : nullptr);
+		for (const auto &entry : json.getArray("endpoints")) {
+			if (entry.getString("protocol") == "quic-test"
+					&& QuicServerAccess::attach(*server, entry.getString("id"),
+							[] { return Rc<QuicEcho>::create(); }) != Status::Ok) {
+				bad.setString("Unable to configure QUIC fixture", "message");
+				emit(bad);
+				return 2;
+			}
+		}
 		auto stop = [&](uint64_t timeout) {
 			if (stopSent) {
 				return;
