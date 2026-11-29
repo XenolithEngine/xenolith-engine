@@ -138,6 +138,13 @@ public:
 	using AppMessageHandler =
 			Function<void(NotNull<RemoteSession>, Value &&, Rc<AppReply> &&reply)>;
 	void setAppMessageHandler(AppMessageHandler &&);
+	using ClientVideoHandler = Function<bool(NotNull<RemoteSession>, uint64_t window, Extent2, BytesView,
+			const Rc<core::InputTraceBatch> &)>;
+	void setClientVideoHandler(ClientVideoHandler &&handler) { _clientVideoHandler = sp::move(handler); }
+	bool handleClientVideo(NotNull<RemoteSession> session, uint64_t window, Extent2 extent, BytesView pixels,
+			const Rc<core::InputTraceBatch> &trace) {
+		return _clientVideoHandler && _clientVideoHandler(session, window, extent, pixels, trace);
+	}
 
 	// False when the session is closed or does not receive application messages. A request's
 	// callback runs once with the answer, a timeout or a refusal (see getAppReplyStatus), but not
@@ -346,6 +353,7 @@ protected:
 	bool _requireLabelledKeys = false;
 
 	AppMessageHandler _appMessageHandler;
+	ClientVideoHandler _clientVideoHandler;
 	SessionObserver _sessionObserver;
 
 	// Accepted connections still in their setup handshake, stepped from pumpListener.

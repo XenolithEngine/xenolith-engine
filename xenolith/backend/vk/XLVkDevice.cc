@@ -25,6 +25,7 @@
 #include "XLVkDevice.h"
 
 #include <sprt/c/__sprt_stdlib.h>
+#include <sprt/c/__sprt_stdio.h>
 #include "XLVk.h"
 #include "XLVkPipeline.h"
 #include "XLVkTextureSet.h"
@@ -340,6 +341,10 @@ bool Device::init(const vk::Instance *inst, DeviceInfo &&info, const Features &f
 VkPhysicalDevice Device::getPhysicalDevice() const { return _info.device; }
 
 void Device::end() {
+	{
+		sprt::unique_lock lock(_videoTransferMutex);
+		_videoTransferBuffers.clear();
+	}
 	for (auto &it : _families) {
 		for (auto &b : it.pools) { b->invalidate(); }
 		it.queries.clear();
@@ -602,8 +607,6 @@ void Device::compileImage(const Loop &loop, const Rc<core::DynamicImage> &img,
 	doImageTransfer(loop, img, Bytes(), false, sp::move(cb));
 }
 
-// Per-frame video: bytes from the caller, swapped through updateInstance. Takes the buffer by
-// value - the staging copy is made on the calling thread, before any hop (see Loop::updateImage).
 void Device::updateImage(const Loop &loop, const Rc<core::DynamicImage> &img, Bytes &&data,
 		Function<void(bool)> &&cb) {
 	doImageTransfer(loop, img, sp::move(data), true, sp::move(cb));
@@ -618,9 +621,13 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 		Rc<Device> device;
 		Bytes updateData;
 		bool isUpdate = false;
+		bool inPlace = false;
+		bool inlineTransfer = false;
+		uint64_t begin = 0, allocated = 0, queueReady = 0, submitted = 0;
 
 		Rc<Buffer> transferBuffer;
 		Rc<Image> resultImage;
+		Rc<core::DynamicImageInstance> target;
 		Rc<CommandPool> pool;
 		Rc<DeviceQueue> queue;
 		Rc<Fence> fence;
@@ -633,16 +640,52 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 	task->device = this;
 	task->isUpdate = isUpdate;
 	task->updateData = sp::move(data);
+	static sprt::atomic<uint32_t> remoteUpdates = 0;
+	if (isUpdate && img->getInfo().key == "remote-video") {
+		auto n = remoteUpdates.fetch_add(1);
+		if ((n % 32) == 0 && n < 4096) {
+			task->begin = sp::platform::clock(ClockType::Monotonic);
+		}
+		auto graphics = getQueueFamily(core::QueueFlags::Graphics);
+		if (graphics && graphics->count == 1 && graphics == getQueueFamily(core::QueueFlags::Transfer)) {
+			if (auto instance = img->getInstance()) {
+				task->resultImage = ref_cast<Image>(instance->data.image);
+				task->inPlace = bool(task->resultImage);
+				task->target = sp::move(instance);
+#if SPRT_TAU
+				task->inlineTransfer = task->inPlace && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER");
+#endif
+			}
+		}
+	}
 
 	loop.performInQueue([this, task]() {
-		// make transfer buffer
-
 		if (task->isUpdate) {
-			task->transferBuffer = task->device->getAllocator()->spawnPersistent(
-					AllocationUsage::HostTransitionSource,
-					BufferInfo(core::ForceBufferUsage(core::BufferUsage::TransferSrc),
-							core::PassType::Transfer),
-					BytesView(task->updateData));
+			const auto pixels = BytesView(task->updateData);
+			if (task->inPlace) {
+				sprt::unique_lock lock(_videoTransferMutex);
+				// Command buffers retain a reference until the GPU finishes reading their staging data.
+				for (auto it = _videoTransferBuffers.begin(); it != _videoTransferBuffers.end(); ++it) {
+					if ((*it)->getInfo().size != pixels.size() || (*it)->getReferenceCount() != 1) { continue; }
+					task->transferBuffer = *it;
+					if (!task->inlineTransfer) { _videoTransferBuffers.erase(it); }
+					break;
+				}
+			}
+			if (task->transferBuffer && !task->transferBuffer->setData(pixels)) {
+				task->transferBuffer = nullptr;
+			}
+			if (!task->transferBuffer) {
+				task->transferBuffer = _allocator->spawnPersistent(AllocationUsage::HostTransitionSource,
+						BufferInfo(core::ForceBufferUsage(core::BufferUsage::TransferSrc),
+								core::PassType::Transfer), pixels);
+				if (task->inlineTransfer && task->transferBuffer && pixels.size() <= 512 * 1024) {
+					sprt::unique_lock lock(_videoTransferMutex);
+					if (_videoTransferBuffers.size() < 4) {
+						_videoTransferBuffers.emplace_back(task->transferBuffer);
+					}
+				}
+			}
 		} else {
 			task->image->acquireData([&](BytesView view) {
 				task->transferBuffer = task->device->getAllocator()->spawnPersistent(
@@ -655,34 +698,69 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 
 		sprt_passert(!task->image->getInfo().key.empty(), "Unnamed dynamic image");
 
-		task->resultImage =
-				task->device->getAllocator()->spawnPersistent(AllocationUsage::DeviceLocal,
-						task->image->getInfo().key, task->image->getInfo(), false);
+		if (!task->inPlace) {
+			task->resultImage = task->device->getAllocator()->spawnPersistent(AllocationUsage::DeviceLocal,
+					task->image->getInfo().key, task->image->getInfo(), false);
+		}
 
-		if (!task->transferBuffer) {
+		if (!task->transferBuffer || !task->resultImage) {
 			task->loop->performOnThread([task] { if (task->callback) { task->callback(false); } });
 			return;
 		}
+		if (task->begin) { task->allocated = sp::platform::clock(ClockType::Monotonic); }
 
 		task->loop->performOnThread([this, task] {
+			if (task->inlineTransfer) {
+				static bool announced = false;
+				if (!announced) {
+					::printf("TAU-VK inline video staging active\n");
+					announced = true;
+				}
+				task->resultImage->stageVideoUpload(sp::move(task->transferBuffer));
+				task->target->contentVersion.fetch_add(1);
+				if (task->callback) { task->callback(true); }
+				return;
+			}
 			task->device->acquireQueue(core::QueueFlags::Transfer, *task->loop,
 					[this, task](core::Loop &loop, const Rc<core::DeviceQueue> &queue) {
+				if (task->begin) { task->queueReady = sp::platform::clock(ClockType::Monotonic); }
 				task->fence = ref_cast<Fence>(task->loop->acquireFence(core::FenceType::Default));
 				task->pool = ref_cast<CommandPool>(
 						task->device->acquireCommandPool(core::QueueFlags::Transfer));
 				task->queue = ref_cast<DeviceQueue>(queue);
+				if (task->begin) {
+					task->fence->addRelease([task](bool ok) {
+						if (!task->submitted) { return; }
+						auto done = sp::platform::clock(ClockType::Monotonic);
+						::printf("TAU-VK video ts=%llu alloc=%llu queue=%llu submit=%llu fence=%llu ok=%d inplace=%d\n",
+								(unsigned long long)task->begin,
+								(unsigned long long)(task->allocated - task->begin),
+								(unsigned long long)(task->queueReady - task->allocated),
+								(unsigned long long)(task->submitted - task->queueReady),
+								(unsigned long long)(done - task->submitted), int(ok), int(task->inPlace));
+					}, this, "remote video upload timing");
+				}
 
-				task->fence->addRelease([task](bool) {
-					task->device->releaseCommandPool(*task->loop, move(task->pool));
-					task->transferBuffer
-							->dropPendingBarrier(); // hold reference while commands is active
-				}, this, "TextureSetLayout::compileImage transferBuffer->dropPendingBarrier");
+				task->fence->addRelease([this, task](bool success) {
+					releaseCommandPool(*task->loop, move(task->pool));
+					task->transferBuffer->dropPendingBarrier();
+					if (success && task->inPlace && task->transferBuffer->getInfo().size <= 512 * 1024) {
+						sprt::unique_lock lock(_videoTransferMutex);
+						if (_videoTransferBuffers.size() < 4) {
+							_videoTransferBuffers.emplace_back(sp::move(task->transferBuffer));
+						}
+					}
+				}, this, "dynamic image transfer buffer");
 
 				loop.performInQueue(Rc<sprt::dispatch::Task>::create(
 						sprt::dispatch::Task::ExecuteCallback(
 								[this, task](const sprt::dispatch::Task &) -> bool {
 					auto buf = task->pool->recordBuffer(*task->device, Vector<Rc<DescriptorPool>>(),
 							[&, this](CommandBuffer &buf) {
+						if (task->inPlace) {
+							buf.writeImageUpdate(task->transferBuffer, task->resultImage);
+							return true;
+						}
 						auto f = getQueueFamily(task->resultImage->getInfo().type);
 						buf.writeImageTransfer(task->pool->getFamilyIdx(),
 								f ? f->index : VK_QUEUE_FAMILY_IGNORED, task->transferBuffer,
@@ -690,7 +768,9 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 						return true;
 					});
 
+					if (task->begin) { task->submitted = sp::platform::clock(ClockType::Monotonic); }
 					if (task->queue->submit(*task->fence, buf) == Status::Ok) {
+						if (task->inPlace) { task->target->contentVersion.fetch_add(1); }
 						return true;
 					}
 					return false;
@@ -701,8 +781,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 						task->device->releaseQueue(move(task->queue));
 					}
 					if (success) {
-						bool updated = false;
-						if (task->isUpdate && task->image->getInstance()) {
+						if (!task->inPlace && task->isUpdate && task->image->getInstance()) {
 							ImageViewInfo viewInfo;
 							viewInfo.setup(task->resultImage->getInfo());
 							viewInfo.setup(core::ColorMode::SolidColor, true);
@@ -710,9 +789,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 									viewInfo);
 							task->image->updateInstance(*task->loop, task->resultImage, nullptr,
 									nullptr, Vector<Rc<core::DependencyEvent>>(), sp::move(view));
-							updated = true;
-						}
-						if (!updated) {
+						} else if (!task->inPlace) {
 							task->image->setImage(task->resultImage.get());
 						}
 						if (task->callback) { task->callback(true); }

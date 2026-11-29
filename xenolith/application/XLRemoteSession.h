@@ -149,6 +149,13 @@ protected:
 		uint64_t bytes = 0;
 		bool busy = true;
 		bool retired = false;
+		bool streaming = false;
+		bool redrawOnUpdate = false;
+		bool replay = false;
+		uint32_t queuedSerial = 0;
+		remote::WindowCode queuedCode = remote::WindowCode::UpdateImage;
+		Bytes queuedPixels;
+		Rc<core::InputTraceBatch> queuedTrace;
 		unsigned pendingMaterials = 0;
 		uint64_t pendingBindings = 0;
 		Map<const core::MaterialAttachment *, Rc<Ref>> materialOwners;
@@ -156,6 +163,8 @@ protected:
 	};
 	Map<uint64_t, Rc<DynamicImageState>> _images;
 	uint64_t _imageBytes = 0;
+	void submitDynamicImage(const Rc<DynamicImageState> &, uint64_t id, uint32_t serial,
+			BytesView pixels, remote::WindowCode, Rc<core::InputTraceBatch> = nullptr);
 	void retireImage(uint64_t id);
 	void finishRetiringImage(uint64_t id);
 	Vector<Rc<core::Resource>> _resources;

@@ -39,6 +39,12 @@
 #include "XLApplicationConfig.h"
 
 #include "SPData.h"
+#include <sprt/c/__sprt_stdio.h>
+#include <sprt/c/__sprt_stdlib.h>
+#if MODULE_XENOLITH_RENDERER_BASIC2D
+#include "XL2d.h"
+#include "XL2dCommandList.h"
+#endif
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
@@ -72,6 +78,9 @@ bool RemoteRenderClient::isClosed() { return !_session || _session->isClosed(); 
 void RemoteRenderClient::detach() {
 	_textOcclusion.clear();
 	_session = nullptr;
+	_videoReplay = {};
+	_videoReplayWindow = 0;
+	_videoReplayRequested = false;
 	_pendingFrames.clear();
 	_drawStats.clear();
 	_frameData = nullptr;
@@ -81,6 +90,7 @@ void RemoteRenderClient::resetFrameData(StringView reason) {
 	if (!_frameData) {
 		return;
 	}
+	invalidateVideoReplay(_videoReplayWindow);
 	auto epoch = _frameData->reset();
 	log::source().error("RemoteRenderClient", "frame data cache of session ",
 			_session ? _session->getId() : 0, ": ", reason, "; reset to epoch ", epoch);
@@ -162,6 +172,27 @@ void RemoteRenderClient::acquireFrame(uint64_t windowId, NotNull<core::FrameRequ
 	if (!registry || isClosed() || windowId == 0) {
 		cb(false);
 		return;
+	}
+	if (windowId == _videoReplayWindow && _videoReplayRequested) {
+		_videoReplayRequested = false;
+		auto loop = _host->getGlLoop();
+		if (loop && _videoReplay.input && _videoReplay.constraints == proxy->getFrameConstraints()
+				&& ++_videoReplayFrames % 32 != 0) {
+			auto local = static_cast<core::LocalFrameRequestProxy *>(proxy.get());
+			auto request = Rc<core::FrameRequest>(local->getRequest());
+			request->setContentClock(sp::platform::clock(ClockType::Monotonic));
+			local->selectQueue(_videoReplay.queue);
+			submitServerOwnedInputs(0, windowId, local);
+			loop->performOnThread([request, attachments = _videoReplay.attachments,
+								input = _videoReplay.input]() mutable {
+				for (auto attachment : attachments) {
+					request->addInput(attachment, Rc<core::AttachmentInputData>(input));
+				}
+			});
+			if (_videoReplayFrames == 1) { ::printf("TAU-WM Retro video replay active\n"); }
+			cb(true);
+			return;
+		}
 	}
 
 	auto frameId = _nextFrameId++;
@@ -499,6 +530,20 @@ void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView>
 			input->waitDependencies.emplace_back(sp::move(dep));
 		}
 	}
+	if (it->second.windowId == _videoReplayWindow) {
+		++it->second.inputMessages;
+#if MODULE_XENOLITH_RENDERER_BASIC2D
+		if (it->second.inputMessages == 1 && !atts.empty() && input->waitDependencies.empty()
+				&& queue->getTypeTag() == toInt(basic2d::QueueType::Flat)
+				&& dynamic_cast<basic2d::FrameContextHandle2d *>(input.get())) {
+			it->second.replayAttachments = atts;
+			it->second.replayInput = input;
+		} else {
+			it->second.replayAttachments.clear();
+			it->second.replayInput = nullptr;
+		}
+#endif
+	}
 
 	// Submit on the gapi loop thread (where the frame queue runs); the one input object is shared
 	// across all its attachments.
@@ -509,8 +554,49 @@ void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView>
 	}
 }
 
+void RemoteRenderClient::requestVideoReplay(uint64_t windowId) {
+	if (_videoReplayWindow != windowId) {
+		_videoReplay = {};
+		_videoReplayWindow = windowId;
+		_videoReplayAfter = sp::platform::clock(ClockType::Monotonic);
+		_videoReplayFrames = 0;
+	}
+	_videoReplayRequested = true;
+}
+
+void RemoteRenderClient::invalidateVideoReplay(uint64_t windowId) {
+	if (_videoReplayWindow == windowId) {
+		_videoReplay = {};
+		_videoReplayAfter = sp::platform::clock(ClockType::Monotonic);
+		_videoReplayRequested = false;
+	}
+}
+
 void RemoteRenderClient::handleFrameCommit(uint64_t frameId) {
-	if (_pendingFrames.erase(frameId) > 0) {
+	auto it = _pendingFrames.find(frameId);
+	if (it != _pendingFrames.end()) {
+		if (it->second.windowId == _videoReplayWindow) {
+			if (auto request = it->second.proxy->getRequest()) {
+				if (request->getContentClock() > _videoReplayAfter) {
+					_videoReplay = {request->getQueue(), request->getFrameConstraints(),
+							sp::move(it->second.replayAttachments), sp::move(it->second.replayInput)};
+				}
+			}
+		}
+		if (_session && (frameId % 64) == 0 && ::getenv("XL_REMOTE_FRAME_PROFILE")) {
+			if (auto request = it->second.proxy->getRequest()) {
+				auto started = request->getContentClock();
+				auto answered = it->second.inputDeadline - config::RemoteFrameInputDeadline;
+				auto done = sp::platform::clock(ClockType::Monotonic);
+				if (started && started <= answered && answered <= done) {
+					::printf("TAU-WM remote frame=%llu peer=%lld us=%llu acquire=%llu input=%llu\n",
+							(unsigned long long)frameId, (long long)_session->getPeerPid(),
+							(unsigned long long)started, (unsigned long long)(answered - started),
+							(unsigned long long)(done - answered));
+				}
+			}
+		}
+		_pendingFrames.erase(it);
 		// The client delivered a whole frame, so whatever it was late with before is behind it.
 		_consecutiveLateFrames = 0;
 	}
@@ -705,6 +791,7 @@ void RemoteRenderClient::handleWindowGeometryChanged(uint64_t windowId,
 	if (isClosed() || windowId == 0) {
 		return;
 	}
+	invalidateVideoReplay(windowId);
 
 	Value msg;
 	msg.addInteger(int64_t(windowId));
@@ -721,6 +808,7 @@ void RemoteRenderClient::handleInputEvents(uint64_t windowId,
 	if (isClosed() || windowId == 0 || events.empty()) {
 		return;
 	}
+	invalidateVideoReplay(windowId);
 
 	for (auto &event : events) {
 		if (event.trace.origin) {

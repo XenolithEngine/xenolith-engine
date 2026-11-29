@@ -102,6 +102,8 @@ public:
 	// `timeoutUs` is this request's reply deadline (relative us; 0 == none) -- see waitForReply.
 	bool sendMessageWithReply(remote::Domain, uint8_t message, const Value &,
 			Function<void(const remote::MessageHeader &, BytesView payload)> &&, uint64_t timeoutUs);
+	bool sendRawMessageWithReply(remote::Domain, uint8_t message, BytesView,
+			Function<void(const remote::MessageHeader &, BytesView payload)> &&, uint64_t timeoutUs);
 
 	/* Ask the server for a window. The mirror of Context::createWindow, deliberately: the scene and
 	the close behaviour travel in WindowInfo::appData as a WindowSceneInfo, so application code that

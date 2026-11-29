@@ -22,6 +22,7 @@
 
 #include "XLRemoteWindow.h"
 #include "XLRemoteSession.h"
+#include "XLRemoteRenderClient.h"
 #include "XLClientAppThread.h"
 #include "XLServerAppThread.h"
 #include "XLRemoteSerialize.h"
@@ -29,10 +30,13 @@
 #include "XLCoreLoop.h"
 #include "XLCoreMaterial.h"
 #include "XLApplicationConfig.h"
+#include <sprt/c/__sprt_stdlib.h>
+#include <sprt/c/__sprt_string.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
 static constexpr uint64_t s_imageSessionBytes = 32 * 1'024 * 1'024;
+static constexpr size_t s_rawImageHeader = 24;
 
 void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<void(bool)> &&cb) {
 	if (!cb) {
@@ -57,6 +61,13 @@ void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<vo
 	request.setInteger(int64_t(_id), "window");
 	request.setInteger(info.extent.width, "width");
 	request.setInteger(info.extent.height, "height");
+	if (info.key == "retro-video" && ::getenv("XL_RETRO_UPLOAD_QUEUE")) {
+		request.setBool(true, "stream");
+	}
+	if (info.key == "retro-video" && ::getenv("XL_RETRO_REDRAW_ON_UPDATE")) {
+		request.setBool(true, "redraw");
+		if (::getenv("XL_RETRO_VIDEO_REPLAY")) { request.setBool(true, "replay"); }
+	}
 	image->acquireData([&](BytesView pixels) { request.setBytes(pixels, "pixels"); });
 	remote::ImageUpload upload;
 	if (!remote::decodeImageUpload(request, upload, true)) {
@@ -77,6 +88,8 @@ void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<vo
 		bool ok = !remote::isError(h) && id > 0 && alive;
 		if (ok) {
 			state->id = uint64_t(id);
+			state->streaming = value.getBool("stream");
+			state->redraw = value.getBool("redraw") || value.getBool("replay");
 			auto factory = self->_thread->getSharedObjects();
 			state->image->setImage(factory->makeImage(state->id, state->image->getInfo()));
 			factory->registerDynamicImage(state->id, state->image->getInstance());
@@ -101,13 +114,28 @@ void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<vo
 	}
 }
 
+bool RemoteWindow::allowsQueuedImageUpdates(core::DynamicImage *image) const {
+	auto it = _images.find(image);
+	return it != _images.end() && it->second->streaming;
+}
+
+bool RemoteWindow::handlesVideoRedraw(core::DynamicImage *image) const {
+	auto it = _images.find(image);
+	return it != _images.end() && it->second->redraw;
+}
+
+void RemoteWindow::setVideoInputTrace(core::DynamicImage *image, Rc<core::InputTraceBatch> &&trace) {
+	if (auto it = _images.find(image); it != _images.end()) { it->second->trace = sp::move(trace); }
+}
+
 void RemoteWindow::updateImage(const Rc<core::DynamicImage> &image, BytesView pixels,
 		Function<void(bool)> &&cb) {
 	if (!cb) {
 		cb = [](bool) { };
 	}
 	auto it = _images.find(image.get());
-	if (it == _images.end() || !it->second->id || it->second->busy) {
+	if (it == _images.end() || !it->second->id || it->second->busy
+			|| it->second->updates >= (it->second->streaming ? 2u : 1u)) {
 		cb(false);
 		return;
 	}
@@ -117,23 +145,45 @@ void RemoteWindow::updateImage(const Rc<core::DynamicImage> &image, BytesView pi
 		cb(false);
 		return;
 	}
-	Value request;
-	request.setInteger(int64_t(_id), "window");
-	request.setInteger(int64_t(state->id), "image");
-	request.setInteger(extent.width, "width");
-	request.setInteger(extent.height, "height");
-	request.setBytes(pixels, "pixels");
-	state->busy = true;
-	if (!_thread->sendMessageWithReply(remote::Domain::Window,
-				toInt(remote::WindowCode::UpdateImage), request,
-				[self = Rc<RemoteWindow>(this), state, cb](const remote::MessageHeader &h,
-						BytesView) {
-		state->busy = false;
+	++state->updates;
+	auto reply = [self = Rc<RemoteWindow>(this), state, cb](const remote::MessageHeader &h, BytesView) {
+		--state->updates;
 		auto it = self->_images.find(state->image.get());
 		cb(!remote::isError(h) && it != self->_images.end() && it->second == state);
-	},
-				config::RemoteImageReplyTimeout)) {
-		state->busy = false;
+	};
+	bool sent = false;
+	auto peer = _thread->getServerInfo();
+	auto trace = sp::move(state->trace);
+	if (!trace && peer && ::getenv("XL_RETRO_RAW_UPDATE")
+			&& peer->supports(remote::Domain::Window, toInt(remote::WindowCode::UpdateImageRaw))) {
+		Bytes request(s_rawImageHeader + pixels.size());
+		const uint64_t ids[] = {sprt::byteorder::HostToNetwork(_id),
+				sprt::byteorder::HostToNetwork(state->id)};
+		const uint32_t shape[] = {sprt::byteorder::HostToNetwork(extent.width),
+				sprt::byteorder::HostToNetwork(extent.height)};
+		::memcpy(request.data(), ids, sizeof(ids));
+		::memcpy(request.data() + sizeof(ids), shape, sizeof(shape));
+		::memcpy(request.data() + s_rawImageHeader, pixels.data(), pixels.size());
+		sent = _thread->sendRawMessageWithReply(remote::Domain::Window,
+				toInt(remote::WindowCode::UpdateImageRaw), BytesView(request), sp::move(reply),
+				config::RemoteImageReplyTimeout);
+	} else {
+		Value request;
+		request.setInteger(int64_t(_id), "window");
+		request.setInteger(int64_t(state->id), "image");
+		request.setInteger(extent.width, "width");
+		request.setInteger(extent.height, "height");
+		request.setBytes(pixels, "pixels");
+		if (trace) {
+			trace->sent = sp::platform::nanoclock(ClockType::Monotonic);
+			request.setValue(remote::serializeInputTrace(*trace), "trace");
+		}
+		sent = _thread->sendMessageWithReply(remote::Domain::Window,
+				toInt(remote::WindowCode::UpdateImage), request, sp::move(reply),
+				config::RemoteImageReplyTimeout);
+	}
+	if (!sent) {
+		--state->updates;
 		cb(false);
 	}
 }
@@ -163,6 +213,16 @@ void RemoteSession::retireImage(uint64_t id) {
 		return;
 	}
 	it->second->retired = true;
+	if (it->second->replay && _renderClient) {
+		_renderClient->invalidateVideoReplay(it->second->window);
+	}
+	if (!it->second->queuedPixels.empty()) {
+		if (!isClosed()) {
+			remoteSendError(remote::Domain::Window, toInt(remote::WindowError::InvalidObjecthandle),
+					it->second->queuedSerial);
+		}
+		it->second->queuedPixels.clear();
+	}
 	if (it->second->busy || it->second->pendingBindings) {
 		return;
 	}
@@ -353,15 +413,34 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 		refuse();
 		return;
 	}
-	const auto request = remote::readMessagePayload<Interface>(payload);
+	auto code = remote::WindowCode(h.code);
+	auto raw = code == remote::WindowCode::UpdateImageRaw;
+	Value request;
+	remote::ImageUpload upload;
+	if (raw) {
+		if (payload.size() < s_rawImageHeader) { refuse(); return; }
+		BytesViewNetwork data(payload.data(), payload.size());
+		upload.window = data.readUnsigned64();
+		upload.image = data.readUnsigned64();
+		upload.width = data.readUnsigned32();
+		upload.height = data.readUnsigned32();
+		upload.pixels = BytesView(data.data(), data.size());
+		if (!upload.width || !upload.height || upload.width > 4'096 || upload.height > 4'096
+				|| upload.pixels.size() > remote::QueueCodec::ResourceUploadMaxBytes
+				|| upload.pixels.size() != uint64_t(upload.width) * upload.height * 4) {
+			refuse();
+			return;
+		}
+	} else {
+		request = remote::readMessagePayload<Interface>(payload);
+	}
 	auto registry = _host->getSharedObjects();
-	auto window = uint64_t(request.getInteger("window"));
+	auto window = raw ? upload.window : uint64_t(request.getInteger("window"));
 	if (!registry || !registry->isWindowOwned(window, _id)) {
 		refuse(remote::WindowError::InvalidObjecthandle);
 		return;
 	}
-	auto code = remote::WindowCode(h.code);
-	auto id = uint64_t(request.getInteger("image"));
+	auto id = raw ? upload.image : uint64_t(request.getInteger("image"));
 	if (code == remote::WindowCode::ReleaseImage) {
 		auto it = _images.find(id);
 		if (it == _images.end() || it->second->retired || it->second->window != window) {
@@ -373,14 +452,15 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 		return;
 	}
 	bool create = code == remote::WindowCode::CompileImage;
-	remote::ImageUpload upload;
-	if (!remote::decodeImageUpload(request, upload, create) || !_host->getGlLoop()) {
+	if ((!raw && !remote::decodeImageUpload(request, upload, create)) || !_host->getGlLoop()) {
 		refuse();
 		return;
 	}
 	Rc<DynamicImageState> state;
+	Rc<core::InputTraceBatch> trace;
 	if (create) {
-		uint64_t reserved = upload.pixels.size() * 2;
+		const bool streaming = request.getBool("stream") && upload.pixels.size() <= 512 * 1024;
+		uint64_t reserved = upload.pixels.size() * (streaming ? 3 : 2);
 		if (_images.size() >= 16 || reserved > s_imageSessionBytes - _imageBytes) {
 			refuse();
 			return;
@@ -388,6 +468,10 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 		state = Rc<DynamicImageState>::alloc();
 		state->window = window;
 		state->bytes = reserved;
+		state->streaming = streaming;
+		state->redrawOnUpdate = request.getBool("redraw");
+		state->replay = state->redrawOnUpdate && request.getBool("replay")
+				&& ::getenv("XL_ALLOW_VIDEO_REPLAY");
 		state->image = Rc<core::DynamicImage>::create([&](core::DynamicImage::Builder &builder) {
 			auto info =
 					core::ImageInfo(core::ImageFormat::R8G8B8A8_UNORM, core::ImageUsage::Sampled);
@@ -403,21 +487,45 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 		_imageBytes += reserved;
 	} else {
 		auto it = _images.find(id);
-		if (it == _images.end() || it->second->retired || it->second->window != window
-				|| it->second->busy) {
+		if (it == _images.end() || it->second->retired || it->second->window != window) {
 			refuse(remote::WindowError::InvalidObjecthandle);
 			return;
 		}
 		state = it->second;
+		if (!raw && request.hasValue("trace")) {
+			trace = remote::deserializeInputTrace(request.getValue("trace"));
+			if (trace) { trace->committed = sp::platform::nanoclock(ClockType::Monotonic); }
+		}
 		if (state->image->getExtent() != Extent3(upload.width, upload.height, 1)) {
 			refuse();
 			return;
 		}
-		state->busy = true;
+		if (state->busy) {
+			if (!state->streaming || !state->queuedPixels.empty()) {
+				refuse(remote::WindowError::InvalidObjecthandle);
+				return;
+			}
+			state->queuedPixels.assign(upload.pixels.data(), upload.pixels.data() + upload.pixels.size());
+			state->queuedSerial = h.serial;
+			state->queuedCode = code;
+			state->queuedTrace = sp::move(trace);
+			return;
+		}
 	}
+	submitDynamicImage(state, id, h.serial, upload.pixels, code, sp::move(trace));
+}
+
+void RemoteSession::submitDynamicImage(const Rc<DynamicImageState> &state, uint64_t id,
+		uint32_t serial, BytesView pixels, remote::WindowCode requestCode, Rc<core::InputTraceBatch> trace) {
+	state->busy = true;
+	const auto create = requestCode == remote::WindowCode::CompileImage;
+	const auto code = toInt(requestCode);
+	const auto extent = state->image->getExtent();
+	const bool direct = !create && state->redrawOnUpdate && _host->handleClientVideo(this, state->window,
+			Extent2(extent.width, extent.height), pixels, trace);
 	auto complete = [host = Rc<ServerAppThread>(_host), self = Rc<RemoteSession>(this), state, id,
-							serial = h.serial, code = h.code](bool ok) {
-		host->performOnAppThread([host, self, state, id, serial, code, ok] {
+							serial, code, create, direct](bool ok) {
+		host->performOnAppThread([self, state, id, serial, code, create, direct, ok] {
 			state->busy = false;
 			if (!ok || state->retired || self->isClosed()) {
 				self->retireImage(id);
@@ -430,13 +538,34 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 			self->pinDynamicImages();
 			Value result;
 			result.setInteger(int64_t(id), "image");
+			if (create && state->streaming) { result.setBool(true, "stream"); }
+			if (create && state->redrawOnUpdate) { result.setBool(true, "redraw"); }
+			if (create && state->replay) { result.setBool(true, "replay"); }
 			self->remoteSendCborReply(serial, remote::Domain::Window, code, result);
+			if (!create && !direct && state->redrawOnUpdate) {
+				if (auto registry = self->_host->getSharedObjects()) {
+					if (auto window = registry->resolveWindow(state->window)) {
+						if (state->replay && self->_renderClient) {
+							self->_renderClient->requestVideoReplay(state->window);
+						}
+						window->setReadyForNextFrame();
+					}
+				}
+			}
+			if (!state->queuedPixels.empty()) {
+				auto queuedPixels = sp::move(state->queuedPixels);
+				state->queuedPixels.clear();
+				self->submitDynamicImage(state, id, state->queuedSerial, BytesView(queuedPixels),
+						state->queuedCode, sp::move(state->queuedTrace));
+			}
 		}, self);
 	};
-	if (create) {
+	if (direct) {
+		complete(true);
+	} else if (create) {
 		_host->getGlLoop()->compileImage(state->image, sp::move(complete));
 	} else {
-		_host->getGlLoop()->updateImage(state->image, upload.pixels, sp::move(complete));
+		_host->getGlLoop()->updateImage(state->image, pixels, sp::move(complete));
 	}
 }
 

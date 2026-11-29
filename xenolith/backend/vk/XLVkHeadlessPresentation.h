@@ -70,9 +70,8 @@ protected:
 // With a plane source attached (a virtual window, see core::PlaneSource) the images are exportable
 // as dma-bufs where the device allows it (DeviceMemory::exportDmaBuf), and every presented image is
 // published as a frame, and its slot stays pinned - skipped by acquire - until the last reader lets
-// go. Ownership moves by layout: a device task takes the image PresentSrc -> ShaderReadOnly before
-// the frame is published, and back to PresentSrc before the slot is unpinned. Between the two the
-// image is read by any number of compositor frames and written by none.
+// go. Scanout can keep a linear image in PresentSrc. For sampling, a device task changes its
+// layout before publication and restores PresentSrc before the slot is returned.
 // With PresentationOptions::linearImages the exports are tried linear first, so a display can scan
 // their rows without another render pass; with scanoutImages too, linear without Sampled where the
 // device samples no linear images (a composition samples a copy).
@@ -126,9 +125,8 @@ public:
 protected:
 	using core::Object::init;
 
-	// Move a presented image into the plane: layout task, then publish (loop thread).
 	void publishPlaneFrame(uint32_t slot, Rc<Image> &&, uint64_t contentClock, bool remote,
-			Rc<core::InputTraceBatch>);
+			Rc<core::InputTraceBatch>, uint64_t videoSerial);
 
 	// Copy a presented image into the output: copy task, then the rows (loop thread).
 	void presentToOutput(uint32_t slot, Rc<Image> &&, Vector<URect> &&damage);
@@ -141,6 +139,7 @@ protected:
 	core::Loop *_loop = nullptr;
 	Rc<core::PlaneSlotTable> _slots;
 	Rc<core::PlaneSource> _planeSource;
+	bool _directLinear = false;
 
 	Rc<sprt::window::SoftwareSwapchain> _output;
 	Vector<Rc<Buffer>> _outputBuffers; // one per slot: host-visible, rows of the image's width

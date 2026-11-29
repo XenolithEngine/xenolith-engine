@@ -935,6 +935,18 @@ void CommandBuffer::writeImageTransfer(uint32_t sourceFamily, uint32_t targetFam
 	}
 }
 
+void CommandBuffer::writeImageUpdate(const Rc<Buffer> &buffer, const Rc<Image> &image) {
+	ImageMemoryBarrier before(image, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+	cmdPipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+			makeSpanView(&before, 1));
+	cmdCopyBufferToImage(buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0);
+	ImageMemoryBarrier after(image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	cmdPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+			makeSpanView(&after, 1));
+}
+
 uint64_t CommandBuffer::bindBufferAddress(NotNull<core::BufferObject> buffer) {
 	auto dev = buffer->getDeviceAddress();
 	if (!dev) {

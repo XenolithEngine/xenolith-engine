@@ -39,6 +39,7 @@
 #include "backend/vk/XL2dVkParticlePass.h"
 #include "glsl/include/XL2dGlslVertexData.h"
 #include <vulkan/vulkan_core.h>
+#include <sprt/c/__sprt_stdlib.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::basic2d::vk {
 
@@ -500,6 +501,32 @@ Vector<const core::CommandBuffer *> VertexPassHandle::doPrepareCommands(FrameHan
 					outputImageBarriers);
 		}
 
+#if SPRT_TAU
+		if (!isRedrawSkipped() && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER")) {
+			Set<Image *> updated;
+			uint64_t serial = 0;
+			auto upload = [&](SpanView<VertexSpan> spans) {
+				for (auto &span : spans) {
+					auto material = materials->getMaterialById(span.material);
+					if (!material) { continue; }
+					for (auto &entry : material->getImages()) {
+						if (!entry.dynamic) { continue; }
+						auto image = ref_cast<Image>(entry.dynamic->data.image);
+						if (!image || updated.contains(image.get())) { continue; }
+						uint64_t uploaded = 0;
+						if (auto staging = image->getVideoUpload(uploaded)) {
+							buf.writeImageUpdate(staging, image);
+							updated.emplace(image.get());
+							serial = sprt::max(serial, uploaded);
+						}
+					}
+				}
+			};
+			upload(_vertexBuffer->getVertexData());
+			upload(_vertexBuffer->getOverlayData());
+			if (serial) { handle.getRequest()->setVideoSerial(serial); }
+		}
+#endif
 		prepareRenderPass(buf);
 
 		_data->impl.cast<RenderPass>()->perform(*this, buf,

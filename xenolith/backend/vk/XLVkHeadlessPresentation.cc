@@ -25,6 +25,7 @@
 #include "XLVkAllocator.h"
 #include "XLVkLoop.h"
 #include "XLCoreFrameCache.h"
+#include <sprt/c/__sprt_stdlib.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::vk {
 
@@ -380,6 +381,7 @@ bool HeadlessSwapchain::init(Device &dev, NotNull<core::Loop> loop, const core::
 	_acquired.resize(imageCount, false);
 	_slots = Rc<core::PlaneSlotTable>::create(imageCount);
 	_loop = loop;
+	_directLinear = scanout && exportable && __sprt_getenv("XL_VK_DIRECT_LINEAR");
 
 	// The images are freshly allocated with undefined content, so the first frame into each slot
 	// must report full damage. The tracker is keyed by slot (SwapchainImage::getSwapchainSlot), not
@@ -484,7 +486,7 @@ Status HeadlessSwapchain::present(core::DeviceQueue *, core::ImageStorage *image
 
 	if (published) {
 		publishPlaneFrame(publishedSlot, sp::move(published), info.contentClock, info.remote,
-				info.inputTrace);
+				info.inputTrace, info.videoSerial);
 	}
 
 	if (output) {
@@ -543,12 +545,31 @@ void HeadlessSwapchain::attachPlaneSource(NotNull<core::PlaneSource> source) {
 }
 
 void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint64_t contentClock,
-		bool remote, Rc<core::InputTraceBatch> trace) {
+		bool remote, Rc<core::InputTraceBatch> trace, uint64_t videoSerial) {
 	auto loop = Rc<core::Loop>(_loop);
 	auto device = Rc<Device>(static_cast<Device *>(_object.device));
 	auto source = _planeSource;
 	auto slots = _slots;
 	auto serial = source->acquireSerial();
+	const bool presentLayout = _directLinear && image->getInfo().tiling == core::ImageTiling::Linear;
+	auto makeFrame = [serial, slot, image, slots, contentClock, remote, videoSerial,
+						 trace = sp::move(trace), presentLayout](Function<void()> &&release) mutable {
+		auto frame = Rc<core::PlaneFrame>::create(serial, slot, Rc<core::ImageObject>(image.get()),
+				sp::move(slots), sp::move(release));
+		frame->setContentClock(contentClock);
+		frame->setInputTrace(sp::move(trace));
+		if (frame->getInputTrace()) {
+			frame->setTracePublished(sp::platform::nanoclock(ClockType::Monotonic));
+		}
+		frame->setRemote(remote);
+		frame->setVideoSerial(videoSerial);
+		if (presentLayout) { frame->setPresentLayout(); }
+		return frame;
+	};
+	if (presentLayout) {
+		source->publish(makeFrame([slots, slot] { slots->unpin(slot); }));
+		return;
+	}
 
 	/* The way back, run by whoever drops the last reference. Everything it needs is captured: the
 	frame can outlive this swapchain (a resize) and be let go from any thread. A retired generation
@@ -568,17 +589,9 @@ void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint
 	// Published only once readable: the frame is announced after its image reached ShaderReadOnly.
 	device->runTask(*loop,
 			Rc<PlaneLayoutTask>::create(Rc<Image>(image), true,
-					[source, serial, slot, image, slots, contentClock, remote,
-							trace = sp::move(trace),
+					[source, makeFrame = sp::move(makeFrame),
 							release = sp::move(release)](bool success) mutable {
-		auto frame = Rc<core::PlaneFrame>::create(serial, slot, Rc<core::ImageObject>(image.get()),
-				sp::move(slots), sp::move(release));
-		frame->setContentClock(contentClock);
-		frame->setInputTrace(sp::move(trace));
-		if (frame->getInputTrace()) {
-			frame->setTracePublished(sp::platform::nanoclock(ClockType::Monotonic));
-		}
-		frame->setRemote(remote);
+		auto frame = makeFrame(sp::move(release));
 		if (success) {
 			source->publish(sp::move(frame));
 		}

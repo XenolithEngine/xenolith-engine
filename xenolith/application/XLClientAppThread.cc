@@ -146,6 +146,19 @@ bool ClientAppThread::sendMessageWithReply(remote::Domain d, uint8_t message, co
 	return false;
 }
 
+bool ClientAppThread::sendRawMessageWithReply(remote::Domain d, uint8_t message, BytesView bytes,
+		Function<void(const remote::MessageHeader &, BytesView payload)> &&cb, uint64_t timeoutUs) {
+	if (!_connection || !_connection->isOpen()) {
+		return false;
+	}
+	uint32_t serial = 0;
+	if (_connection->sendMessage(d, message, bytes, &serial) != remote::GlobalError::Ok) {
+		return false;
+	}
+	waitForReply(serial, sp::move(cb), timeoutUs);
+	return true;
+}
+
 void ClientAppThread::setFrameDelay(uint64_t delayUs, uint32_t frames) {
 	_frameDelayUs = delayUs;
 	_frameDelayFrames = frames;

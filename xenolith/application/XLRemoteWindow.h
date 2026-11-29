@@ -133,6 +133,9 @@ public:
 	virtual void updateLayers(sprt::window::Vector<sprt::window::WindowLayer> &&) override;
 
 	uint64_t getServerId() const { return _id; }
+	bool allowsQueuedImageUpdates(core::DynamicImage *image) const;
+	bool handlesVideoRedraw(core::DynamicImage *image) const;
+	void setVideoInputTrace(core::DynamicImage *, Rc<core::InputTraceBatch> &&);
 
 	SpanView<RemoteQueueInfo> getQueues() const { return _queues; }
 
@@ -147,8 +150,12 @@ public:
 protected:
 	struct ImageState : Ref {
 		Rc<core::DynamicImage> image;
+		Rc<core::InputTraceBatch> trace;
 		uint64_t id = 0;
 		bool busy = false;
+		bool streaming = false;
+		bool redraw = false;
+		unsigned updates = 0;
 	};
 	Map<core::DynamicImage *, Rc<ImageState>> _images;
 	uint64_t _id = 0;

@@ -84,7 +84,7 @@ protected:
 	struct Plane {
 		Rc<core::PlaneFrame> frame;
 		Rc<core::ImageView> view;
-		// A frame whose image is not Sampled (a display scans it out as it is) is sampled from a
+		// A scanout image or an image without Sampled usage is copied into a
 		// copy, made by the pass before it draws.
 		Rc<xvk::Image> shadow;
 		URect dst; // clipped to the output

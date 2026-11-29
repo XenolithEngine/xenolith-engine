@@ -81,7 +81,14 @@ GlobalError Connection::enqueue(MessageType t, Domain d, uint8_t code, uint32_t 
 	if (!_transport) {
 		return GlobalError::NetworkBackend;
 	}
-	auto state = getStreamState(streamClassForDomain(d));
+	auto streamClass = streamClassForDomain(d);
+#if SPRT_TAU
+	if (t == MessageType::Client && d == Domain::Window
+			&& (code == toInt(WindowCode::UpdateImage) || code == toInt(WindowCode::UpdateImageRaw))) {
+		streamClass = StreamClass::Bulk;
+	}
+#endif
+	auto state = getStreamState(streamClass);
 	if (!state) {
 		return GlobalError::NetworkBackend;
 	}
@@ -157,13 +164,22 @@ void Connection::poll(const Callback<bool(const MessageHeader &, BytesView)> &di
 	uint8_t buf[4'096];
 	for (uint32_t i = 0; i < _distinctCount; ++i) {
 		auto &state = _streams[_distinctClasses[i]];
+		auto readBuffer = buf;
+		auto readSize = sizeof(buf);
+#if SPRT_TAU
+		if (_distinctClasses[i] == toInt(StreamClass::Bulk)) {
+			if (_bulkReadBuffer.empty()) { _bulkReadBuffer.resize(384 * 1024 + sizeof(MessageHeader)); }
+			readBuffer = _bulkReadBuffer.data();
+			readSize = _bulkReadBuffer.size();
+		}
+#endif
 		for (;;) {
 			size_t n = 0;
-			if (state.stream->read(buf, sizeof(buf), n) != Status::Ok || n == 0) {
+			if (state.stream->read(readBuffer, readSize, n) != Status::Ok || n == 0) {
 				break; // drained or closed
 			}
 
-			BytesViewNetwork nw(buf, n);
+			BytesViewNetwork nw(readBuffer, n);
 
 			// Fast path, only when the reassembler is idle: no buffered partial (the chunk then
 			// starts on a frame boundary) and nothing pending (so newer frames cannot overtake

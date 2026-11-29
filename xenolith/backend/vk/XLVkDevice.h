@@ -193,6 +193,8 @@ private:
 
 	sprt::condition_variable _resourceQueueCond;
 	sprt::mutex _queueMutex;
+	sprt::mutex _videoTransferMutex;
+	Vector<Rc<Buffer>> _videoTransferBuffers;
 	sprt::atomic<uint8_t> _testFault = 0;
 	sprt::atomic<bool> _fenceExport = true;
 	sprt::atomic<uint64_t> _exportedFences = 0;

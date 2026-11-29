@@ -106,6 +106,9 @@ protected:
 	// stream: when a transport returns the same stream for several classes, the first owns the
 	// state and the rest alias it through _canonicalClass. A single-stream transport has one state.
 	StreamState _streams[kStreamClassCount];
+#if SPRT_TAU
+	Bytes _bulkReadBuffer;
+#endif
 	uint8_t _canonicalClass[kStreamClassCount] = {0, 1, 2};
 	uint8_t _distinctClasses[kStreamClassCount] = {0, 0, 0};
 	uint8_t _distinctCount = 0;

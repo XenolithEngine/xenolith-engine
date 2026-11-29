@@ -269,6 +269,7 @@ public:
 
 	void writeImageTransfer(uint32_t sourceFamily, uint32_t targetFamily, const Rc<Buffer> &,
 			const Rc<Image> &);
+	void writeImageUpdate(const Rc<Buffer> &, const Rc<Image> &);
 
 	uint64_t bindBufferAddress(NotNull<core::BufferObject>);
 

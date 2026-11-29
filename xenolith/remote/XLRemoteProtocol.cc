@@ -314,17 +314,26 @@ bool readFrame(TransportConnection &conn, uint64_t deadline, BytesView dict,
 void encodeFrame(Bytes &out, BytesView dict, MessageType t, Domain d, uint8_t msg, uint32_t serial,
 		BytesView payload) {
 	auto at = out.size();
+	bool uncompressed = payload.empty();
+#if SPRT_TAU
+	uncompressed |= t == MessageType::Client && d == Domain::Window
+			&& (msg == toInt(WindowCode::UpdateImage) || msg == toInt(WindowCode::UpdateImageRaw))
+			&& payload.size() <= 384 * 1024;
+#endif
 
-	if (payload.empty()) {
+	if (uncompressed) {
 		MessageHeader mh;
 		mh.msgtype = toInt(t);
 		mh.msgflags = 0;
 		mh.domain = toInt(d);
 		mh.code = msg;
 		mh.serial = sprt::byteorder::HostToNetwork(serial);
-		mh.size = 0;
-		out.resize(at + sizeof(MessageHeader));
+		mh.size = sprt::byteorder::HostToNetwork(uint32_t(payload.size()));
+		out.resize(at + sizeof(MessageHeader) + payload.size());
 		__sprt_memcpy(out.data() + at, &mh, sizeof(MessageHeader));
+		if (!payload.empty()) {
+			__sprt_memcpy(out.data() + at + sizeof(MessageHeader), payload.data(), payload.size());
+		}
 		return;
 	}
 

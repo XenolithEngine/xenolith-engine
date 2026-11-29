@@ -255,6 +255,7 @@ enum class WindowCode {
 	CompileImage = 21, // Owned-window RGBA8 image, returning a stable image handle.
 	UpdateImage = 22, // Same extent and handle; reply completes the upload.
 	ReleaseImage = 23, // Retire a handle; outstanding rendering retains its resources.
+	UpdateImageRaw = 24, // Big-endian window id, image id and extent, then RGBA8 bytes.
 };
 
 // Every WindowCode has a handler on the side that receives it; see the note on codeBit.
@@ -270,7 +271,7 @@ constexpr uint64_t kSupportedWindowCodes = codeBit(WindowCode::CompileQueue)
 		| codeBit(WindowCode::FrameDataReset) | codeBit(WindowCode::CompileResource)
 		| codeBit(WindowCode::TextInputHints) | codeBit(WindowCode::TextInputOcclusion)
 		| codeBit(WindowCode::CompileImage) | codeBit(WindowCode::UpdateImage)
-		| codeBit(WindowCode::ReleaseImage);
+		| codeBit(WindowCode::ReleaseImage) | codeBit(WindowCode::UpdateImageRaw);
 
 
 // Operations carried by WindowCode::TextInputControl.

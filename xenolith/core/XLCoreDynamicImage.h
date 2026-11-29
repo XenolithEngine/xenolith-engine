@@ -40,6 +40,7 @@ struct SP_PUBLIC DynamicImageInstance : public Ref {
 	Rc<Ref> userdata;
 	Rc<DynamicImage> image = nullptr;
 	uint32_t gen = 0;
+	sprt::atomic<uint32_t> contentVersion = 0;
 };
 
 class SP_PUBLIC DynamicImage : public Ref {

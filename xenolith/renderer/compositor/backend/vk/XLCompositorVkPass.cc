@@ -115,7 +115,8 @@ bool CompositorPassHandle::prepare(core::FrameQueue &q, Function<void(bool)> &&c
 	// A frame being copied (a screenshot moves its layout) is sampled only after the copy.
 	auto loop = q.getLoop();
 	for (auto &it : _planes) {
-		it.frame->lock(core::PlaneFrameAccess::Shared, loop,
+		it.frame->lock(it.frame->isPresentLayout() ? core::PlaneFrameAccess::Exclusive
+													   : core::PlaneFrameAccess::Shared, loop,
 				[this, handle = Rc<CompositorPassHandle>(this), queue = Rc<core::FrameQueue>(&q)](
 						Rc<core::PlaneFrameLock> &&lock) {
 			if (_finalized) {
@@ -151,7 +152,7 @@ bool CompositorPassHandle::prepareLocked(core::FrameQueue &q) {
 		if (slots) {
 			it.view = slots->getView(it.frame->getSlot());
 		}
-		if (!hasFlag(image->getInfo().usage, core::ImageUsage::Sampled)) {
+		if (it.frame->isPresentLayout() || !hasFlag(image->getInfo().usage, core::ImageUsage::Sampled)) {
 			// The slot's view is of its shadow: an optimal image of the same size and format.
 			if (!it.view || it.view->getImage() == image) {
 				auto info = image->getInfo();
@@ -282,9 +283,16 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 			if (!it.shadow) {
 				continue;
 			}
-			// The source waits for readers in TransferSrc (it is not Sampled): copied as it is.
 			auto source = static_cast<xvk::Image *>(it.frame->getImage());
 			auto extent = source->getInfo().extent;
+			const bool presentLayout = it.frame->isPresentLayout();
+			if (presentLayout) {
+				xvk::ImageMemoryBarrier before(source, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+						VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+						VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+				buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+						VK_PIPELINE_STAGE_TRANSFER_BIT, 0, makeSpanView(&before, 1));
+			}
 			xvk::ImageMemoryBarrier toCopy(it.shadow, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 					VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 			buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
@@ -293,6 +301,12 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 				{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {extent.width, extent.height, 1}};
 			buf.cmdCopyImage(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, it.shadow,
 					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+			if (presentLayout) {
+				xvk::ImageMemoryBarrier after(source, VK_ACCESS_TRANSFER_READ_BIT, 0,
+						VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+				buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+						VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, makeSpanView(&after, 1));
+			}
 			xvk::ImageMemoryBarrier toRead(it.shadow, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
