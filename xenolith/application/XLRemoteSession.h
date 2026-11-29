@@ -152,6 +152,7 @@ protected:
 		bool streaming = false;
 		bool redrawOnUpdate = false;
 		bool replay = false;
+		bool rawTraceReported = false;
 		uint32_t queuedSerial = 0;
 		remote::WindowCode queuedCode = remote::WindowCode::UpdateImage;
 		Bytes queuedPixels;

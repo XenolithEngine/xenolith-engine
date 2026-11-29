@@ -36,7 +36,6 @@
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
 static constexpr uint64_t s_imageSessionBytes = 32 * 1'024 * 1'024;
-static constexpr size_t s_rawImageHeader = 24;
 
 void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<void(bool)> &&cb) {
 	if (!cb) {
@@ -154,18 +153,29 @@ void RemoteWindow::updateImage(const Rc<core::DynamicImage> &image, BytesView pi
 	bool sent = false;
 	auto peer = _thread->getServerInfo();
 	auto trace = sp::move(state->trace);
-	if (!trace && peer && ::getenv("XL_RETRO_RAW_UPDATE")
-			&& peer->supports(remote::Domain::Window, toInt(remote::WindowCode::UpdateImageRaw))) {
-		Bytes request(s_rawImageHeader + pixels.size());
+	const auto rawCode = trace ? remote::WindowCode::UpdateImageRawTrace : remote::WindowCode::UpdateImageRaw;
+	auto raw = peer && ::getenv("XL_RETRO_RAW_UPDATE") && (!trace || ::getenv("XL_RETRO_RAW_TRACE"))
+			&& peer->supports(remote::Domain::Window, toInt(rawCode));
+	Bytes traceBytes;
+	if (raw && trace) {
+		trace->sent = sp::platform::nanoclock(ClockType::Monotonic);
+		traceBytes = data::write(remote::serializeInputTrace(*trace), data::EncodeFormat::Cbor);
+		raw = !traceBytes.empty() && traceBytes.size() <= remote::RawImageTraceMaxBytes;
+	}
+	if (raw) {
+		Bytes request(remote::RawImageHeaderSize + pixels.size() + traceBytes.size());
 		const uint64_t ids[] = {sprt::byteorder::HostToNetwork(_id),
 				sprt::byteorder::HostToNetwork(state->id)};
 		const uint32_t shape[] = {sprt::byteorder::HostToNetwork(extent.width),
 				sprt::byteorder::HostToNetwork(extent.height)};
 		::memcpy(request.data(), ids, sizeof(ids));
 		::memcpy(request.data() + sizeof(ids), shape, sizeof(shape));
-		::memcpy(request.data() + s_rawImageHeader, pixels.data(), pixels.size());
+		::memcpy(request.data() + remote::RawImageHeaderSize, pixels.data(), pixels.size());
+		if (!traceBytes.empty()) {
+			::memcpy(request.data() + remote::RawImageHeaderSize + pixels.size(), traceBytes.data(), traceBytes.size());
+		}
 		sent = _thread->sendRawMessageWithReply(remote::Domain::Window,
-				toInt(remote::WindowCode::UpdateImageRaw), BytesView(request), sp::move(reply),
+				toInt(rawCode), BytesView(request), sp::move(reply),
 				config::RemoteImageReplyTimeout);
 	} else {
 		Value request;
@@ -414,20 +424,13 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 		return;
 	}
 	auto code = remote::WindowCode(h.code);
-	auto raw = code == remote::WindowCode::UpdateImageRaw;
+	const bool tracedRaw = code == remote::WindowCode::UpdateImageRawTrace;
+	const bool raw = tracedRaw || code == remote::WindowCode::UpdateImageRaw;
 	Value request;
 	remote::ImageUpload upload;
+	BytesView rawTrace;
 	if (raw) {
-		if (payload.size() < s_rawImageHeader) { refuse(); return; }
-		BytesViewNetwork data(payload.data(), payload.size());
-		upload.window = data.readUnsigned64();
-		upload.image = data.readUnsigned64();
-		upload.width = data.readUnsigned32();
-		upload.height = data.readUnsigned32();
-		upload.pixels = BytesView(data.data(), data.size());
-		if (!upload.width || !upload.height || upload.width > 4'096 || upload.height > 4'096
-				|| upload.pixels.size() > remote::QueueCodec::ResourceUploadMaxBytes
-				|| upload.pixels.size() != uint64_t(upload.width) * upload.height * 4) {
+		if (!remote::splitRawImageUpload(payload, upload, rawTrace, tracedRaw)) {
 			refuse();
 			return;
 		}
@@ -492,10 +495,13 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 			return;
 		}
 		state = it->second;
-		if (!raw && request.hasValue("trace")) {
+		if (tracedRaw) {
+			trace = remote::deserializeInputTrace(remote::readMessagePayload<Interface>(rawTrace));
+			if (!trace) { refuse(); return; }
+		} else if (!raw && request.hasValue("trace")) {
 			trace = remote::deserializeInputTrace(request.getValue("trace"));
-			if (trace) { trace->committed = sp::platform::nanoclock(ClockType::Monotonic); }
 		}
+		if (trace) { trace->committed = sp::platform::nanoclock(ClockType::Monotonic); }
 		if (state->image->getExtent() != Extent3(upload.width, upload.height, 1)) {
 			refuse();
 			return;
@@ -542,6 +548,10 @@ void RemoteSession::submitDynamicImage(const Rc<DynamicImageState> &state, uint6
 			if (create && state->redrawOnUpdate) { result.setBool(true, "redraw"); }
 			if (create && state->replay) { result.setBool(true, "replay"); }
 			self->remoteSendCborReply(serial, remote::Domain::Window, code, result);
+			if (code == toInt(remote::WindowCode::UpdateImageRawTrace) && !state->rawTraceReported) {
+				state->rawTraceReported = true;
+				::printf("TAU-WM raw video trace received\n");
+			}
 			if (!create && !direct && state->redrawOnUpdate) {
 				if (auto registry = self->_host->getSharedObjects()) {
 					if (auto window = registry->resolveWindow(state->window)) {

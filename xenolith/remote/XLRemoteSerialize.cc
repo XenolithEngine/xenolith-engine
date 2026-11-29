@@ -974,12 +974,28 @@ core::SwapchainConfig deserializeSwapchainConfig(const Value &v) {
 	return c;
 }
 
-// --- CompileMaterials MaterialImage codec ----------------------------------
-//
-// Distinct from the MaterialSet codec's encodeMaterialImage above: there the image is a server-minted
-// registry id (server -> client). Here the client forwards a runtime material to the server, so the
-// image is keyed by its stable wire index and the server resolves the real image (font atlas / static
-// resource) itself; only the descriptor binding + view info are carried.
+bool splitRawImageUpload(BytesView payload, ImageUpload &out, BytesView &trace, bool traced) {
+	out = {};
+	trace = {};
+	if (payload.size() < RawImageHeaderSize) { return false; }
+	BytesViewNetwork data(payload.data(), payload.size());
+	auto window = data.readUnsigned64();
+	auto image = data.readUnsigned64();
+	auto width = data.readUnsigned32();
+	auto height = data.readUnsigned32();
+	auto pixelBytes = uint64_t(width) * height;
+	if (!window || !image || !width || !height || width > 4'096 || height > 4'096
+			|| pixelBytes > QueueCodec::ResourceUploadMaxBytes / 4) {
+		return false;
+	}
+	pixelBytes *= 4;
+	if (data.size() < pixelBytes) { return false; }
+	const auto traceBytes = data.size() - pixelBytes;
+	if (traced ? (!traceBytes || traceBytes > RawImageTraceMaxBytes) : traceBytes != 0) { return false; }
+	out = {window, image, width, height, BytesView(data.data(), size_t(pixelBytes))};
+	trace = BytesView(data.data() + pixelBytes, size_t(traceBytes));
+	return true;
+}
 
 bool decodeImageUpload(const Value &v, ImageUpload &out, bool create) {
 	out = ImageUpload();
@@ -1003,6 +1019,7 @@ bool decodeImageUpload(const Value &v, ImageUpload &out, bool create) {
 	return true;
 }
 
+// CompileMaterials sends a wire index that the server resolves to a local image.
 Value serializeMaterialImage(const core::MaterialImage &mi) {
 	Value v;
 	v.setInteger(int64_t(mi.image && mi.image->image ? mi.image->image->getIndex() : 0), "i");

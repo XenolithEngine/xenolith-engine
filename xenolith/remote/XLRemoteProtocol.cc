@@ -317,7 +317,7 @@ void encodeFrame(Bytes &out, BytesView dict, MessageType t, Domain d, uint8_t ms
 	bool uncompressed = payload.empty();
 #if SPRT_TAU
 	uncompressed |= t == MessageType::Client && d == Domain::Window
-			&& (msg == toInt(WindowCode::UpdateImage) || msg == toInt(WindowCode::UpdateImageRaw))
+			&& isVideoUpdateCode(WindowCode(msg))
 			&& payload.size() <= 384 * 1024;
 #endif
 

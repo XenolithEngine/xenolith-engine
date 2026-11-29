@@ -46,6 +46,7 @@ def run(binary, gapi):
     share, token = "shm:" + prefix + ".shm", secrets.token_hex(16)
     procs, inspectors = [], []
     env = {"XL_RESOURCE_UPLOAD_TEST": "1", "XL_DYNAMIC_IMAGE_TEST": "1",
+           "XL_RETRO_RAW_UPDATE": "1", "XL_RETRO_RAW_TRACE": "1",
            "XL_HIDE_FPS": "1", "XL_FLAT_QUEUE": "1"}
     os.environ.update(XL_REMOTE_CLIENT_WINDOWS="1", XL_REMOTE_VIRTUAL_WINDOWS="1",
                       XL_REMOTE_SHARE_PRIMARY="0", XL_REMOTE_MAX_CLIENTS="2")
@@ -90,9 +91,10 @@ def run(binary, gapi):
         rc.check(f"{gapi}: repeated uploads preserve the handle", state["image"] == ids[0])
         rc.check(f"{gapi}: uploads keep registry objects bounded",
                  (s.invoke("remote", settle=0) or {}).get("sharedObjects", 0) <= baseline + 4)
-        c.invoke("resource-upload.update", variant=1, settle=0)
-        wait(s, c, lambda st: st.get("updates", 0) >= 42)
-        rc.check(f"{gapi}: an update changes displayed pixels", picture(s, names[0], images[1]))
+        c.invoke("resource-upload.update", variant=1, trace=True, settle=0)
+        traced = wait(s, c, lambda st: st.get("updates", 0) >= 42)
+        rc.check(f"{gapi}: traced raw update changes displayed pixels",
+                 traced.get("ok") and picture(s, names[0], images[1]))
         rc.check(f"{gapi}: another session keeps its displayed pixels", picture(s, names[1], images[1]))
         for code in (22, 23):
             reply = raw(s, clients[1], code=code, image=ids[0], width=128, height=128, length=65536)

@@ -1035,6 +1035,7 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 		case remote::WindowCode::CompileImage:
 		case remote::WindowCode::UpdateImage:
 		case remote::WindowCode::UpdateImageRaw:
+		case remote::WindowCode::UpdateImageRawTrace:
 		case remote::WindowCode::ReleaseImage:
 			if (conn) { session->handleDynamicImage(h, payload); }
 			return true;

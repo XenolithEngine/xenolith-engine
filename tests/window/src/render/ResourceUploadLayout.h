@@ -21,7 +21,7 @@ protected:
 	bool _dynamicMode = false, _busy = false, _ok = false;
 	uint64_t _updates = 0;
 	Value _rawReply;
-	void uploadDynamic(unsigned width, unsigned height, unsigned variant);
+	void uploadDynamic(unsigned width, unsigned height, unsigned variant, bool trace = false);
 };
 
 } // namespace stappler::xenolith::app

@@ -84,7 +84,7 @@ GlobalError Connection::enqueue(MessageType t, Domain d, uint8_t code, uint32_t 
 	auto streamClass = streamClassForDomain(d);
 #if SPRT_TAU
 	if (t == MessageType::Client && d == Domain::Window
-			&& (code == toInt(WindowCode::UpdateImage) || code == toInt(WindowCode::UpdateImageRaw))) {
+			&& isVideoUpdateCode(WindowCode(code))) {
 		streamClass = StreamClass::Bulk;
 	}
 #endif

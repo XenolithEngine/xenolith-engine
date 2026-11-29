@@ -35,6 +35,34 @@ void performResourceUploadTests() {
 		bad.setInteger(4096, "width"); bad.setInteger(4096, "height");
 		check(!decodeImageUpload(bad, upload, true), "dynamic image: ceiling precedes allocation");
 	}
+	{
+		const uint8_t image[] = {0,0,0,0,0,0,0,1, 0,0,0,0,0,0,0,2,
+				0,0,0,2, 0,0,0,1, 10,20,30,255, 40,50,60,255};
+		auto trace = Rc<core::InputTraceBatch>::alloc();
+		trace->sent = 121;
+		trace->samples.emplace_back().source.origin = 100;
+		auto encoded = data::write(serializeInputTrace(*trace), data::EncodeFormat::Cbor);
+		Bytes payload(image, image + sizeof(image));
+		payload.insert(payload.end(), encoded.begin(), encoded.end());
+		ImageUpload upload;
+		BytesView metadata;
+		check(splitRawImageUpload(BytesView(image, sizeof(image)), upload, metadata, false)
+					&& metadata.empty() && upload.window == 1 && upload.image == 2 && upload.pixels.size() == 8,
+				"raw image: exact pixel size");
+		check(splitRawImageUpload(payload, upload, metadata, true) && upload.width == 2
+					&& upload.height == 1 && upload.pixels.data()[0] == 10 && metadata.size() == encoded.size(),
+				"raw image: traced update separates image and trace");
+		auto decoded = deserializeInputTrace(readMessagePayload<Interface>(metadata));
+		check(decoded && decoded->samples.size() == 1 && decoded->samples.front().source.origin == 100
+					&& decoded->sent == 121,
+				"raw image: trace keeps source and send timestamps");
+		check(!splitRawImageUpload(BytesView(image, sizeof(image) - 1), upload, metadata, false)
+					&& !splitRawImageUpload(BytesView(image, sizeof(image)), upload, metadata, true)
+					&& !splitRawImageUpload(payload, upload, metadata, false),
+				"raw image: reject truncated pixels, missing and unexpected traces");
+		payload.resize(sizeof(image) + RawImageTraceMaxBytes + 1);
+		check(!splitRawImageUpload(payload, upload, metadata, true), "raw image: bound trace length");
+	}
 	Value request;
 	request.setString("test-resource", "name");
 	Value image;

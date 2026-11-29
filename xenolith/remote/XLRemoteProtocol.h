@@ -256,7 +256,13 @@ enum class WindowCode {
 	UpdateImage = 22, // Same extent and handle; reply completes the upload.
 	ReleaseImage = 23, // Retire a handle; outstanding rendering retains its resources.
 	UpdateImageRaw = 24, // Big-endian window id, image id and extent, then RGBA8 bytes.
+	UpdateImageRawTrace = 25, // Raw image update followed by a bounded CBOR input trace.
 };
+
+constexpr bool isVideoUpdateCode(WindowCode code) {
+	return code == WindowCode::UpdateImage || code == WindowCode::UpdateImageRaw
+			|| code == WindowCode::UpdateImageRawTrace;
+}
 
 // Every WindowCode has a handler on the side that receives it; see the note on codeBit.
 constexpr uint64_t kSupportedWindowCodes = codeBit(WindowCode::CompileQueue)
@@ -271,7 +277,8 @@ constexpr uint64_t kSupportedWindowCodes = codeBit(WindowCode::CompileQueue)
 		| codeBit(WindowCode::FrameDataReset) | codeBit(WindowCode::CompileResource)
 		| codeBit(WindowCode::TextInputHints) | codeBit(WindowCode::TextInputOcclusion)
 		| codeBit(WindowCode::CompileImage) | codeBit(WindowCode::UpdateImage)
-		| codeBit(WindowCode::ReleaseImage) | codeBit(WindowCode::UpdateImageRaw);
+		| codeBit(WindowCode::ReleaseImage) | codeBit(WindowCode::UpdateImageRaw)
+		| codeBit(WindowCode::UpdateImageRawTrace);
 
 
 // Operations carried by WindowCode::TextInputControl.

@@ -81,7 +81,7 @@ void ResourceUploadLayout::handleExit() {
 	TestLayout::handleExit();
 }
 
-void ResourceUploadLayout::uploadDynamic(unsigned width, unsigned height, unsigned variant) {
+void ResourceUploadLayout::uploadDynamic(unsigned width, unsigned height, unsigned variant, bool trace) {
 	if (_busy || !width || !height || width > 512 || height > 512) { return; }
 	Bytes pixels(size_t(width) * height * 4);
 	constexpr uint8_t colors[4][4] = {{230, 20, 40, 255}, {20, 210, 60, 255},
@@ -116,8 +116,18 @@ void ResourceUploadLayout::uploadDynamic(unsigned width, unsigned height, unsign
 			self->_sprite->markSceneChanged();
 		}
 	};
-	if (create) { server->compileImage(_dynamic, sp::move(complete)); }
-	else { server->updateImage(_dynamic, pixels, sp::move(complete)); }
+	if (create) {
+		server->compileImage(_dynamic, sp::move(complete));
+	} else {
+		if (trace) {
+			if (auto window = dynamic_cast<RemoteWindow *>(server)) {
+				auto batch = Rc<core::InputTraceBatch>::alloc();
+				batch->samples.emplace_back().source.origin = 1;
+				window->setVideoInputTrace(_dynamic, sp::move(batch));
+			}
+		}
+		server->updateImage(_dynamic, pixels, sp::move(complete));
+	}
 }
 
 void ResourceUploadLayout::registerCommands() {
@@ -140,7 +150,7 @@ void ResourceUploadLayout::registerCommands() {
 
 	addCommand("update", "Update a bounded dynamic image", [this](Value &&args) {
 		uploadDynamic(unsigned(args.getInteger("width", 128)), unsigned(args.getInteger("height", 128)),
-				unsigned(args.getInteger("variant")));
+				unsigned(args.getInteger("variant")), args.getBool("trace"));
 		return Value(true);
 	}, true);
 	addCommand("raw", "Send a dynamic-image protocol request", [this](Value &&args) {
