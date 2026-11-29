@@ -27,6 +27,44 @@
 
 namespace sprt {
 
+void performQlockTest() {
+	__sprt_sprt_qlock_t lock = 0;
+	if (__sprt_sprt_qlock_oneshot_trylock(&lock) != 0) {
+		cout << test::failed("qlock: initial trylock failed\n");
+		return;
+	}
+
+	int value = 0;
+	atomic<int> attempt = 0;
+	bool acquired = false;
+	thread receiver([&] {
+		bool contended = __sprt_sprt_qlock_oneshot_trylock(&lock) != 0;
+		attempt.store(contended ? 1 : -1, memory_order_relaxed);
+		if (contended && __sprt_sprt_qlock_oneshot_lock(&lock, 0) != 0) {
+			return;
+		}
+		++value;
+		acquired = __sprt_sprt_qlock_oneshot_unlock(&lock, 0) == 0;
+	});
+
+	// The relaxed flag orders the attempt without publishing the protected value.
+	int result;
+	while ((result = attempt.load(memory_order_relaxed)) == 0) {
+		this_thread::yield();
+	}
+	if (result == 1) {
+		value = 41;
+		__sprt_sprt_qlock_oneshot_unlock(&lock, 0);
+	}
+	receiver.join();
+
+	if (result == 1 && acquired && value == 42) {
+		cout << "qlock: PASS\n";
+	} else {
+		cout << test::failed("qlock: FAIL\n");
+	}
+}
+
 void performThreadTests() {
 	sprt::cout << "\n== thread tests ==\n";
 

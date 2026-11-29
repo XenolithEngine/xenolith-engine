@@ -70,6 +70,7 @@ void performMallocUnorderedSetTests();
 void performIntSetTests();
 void performMallocListTests();
 void performThreadTests();
+void performQlockTest();
 void performMallocForwardListTests();
 void performSortTests();
 void performMallocVectorTests();

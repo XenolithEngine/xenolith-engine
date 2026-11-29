@@ -21,6 +21,13 @@
 LOCAL_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 STAPPLER_BUILD_ROOT ?= $(dir $(LOCAL_MAKEFILE))../../../make
 LOCAL_OUTDIR := $(dir $(LOCAL_MAKEFILE))stappler-build
+ifeq ($(ASAN),1)
+LOCAL_OUTDIR := $(LOCAL_OUTDIR)/asan
+endif
+ifeq ($(WS_TSAN),1)
+LOCAL_OUTDIR := $(LOCAL_OUTDIR)/tsan
+TSAN := 1
+endif
 LOCAL_EXECUTABLE := webserver-host
 LOCAL_PRIVATE_INCLUDE_PCH := SPCommon.h
 LOCAL_MODULES_PATHS := stappler/stappler-modules.mk

@@ -54,6 +54,19 @@ else
 $(error Unknown TARGET_SYSTEM: $(TARGET_SYSTEM))
 endif
 
+ifeq ($(TSAN),1)
+ifneq ($(filter Linux MacOS Darwin,$(TARGET_SYSTEM)),)
+OSTYPE_GENERAL_CFLAGS += -fsanitize=thread
+OSTYPE_GENERAL_CXXFLAGS += -fsanitize=thread -DSPRT_TSAN_QLOCK=1
+OSTYPE_EXEC_LDFLAGS += -fsanitize=thread
+ifneq ($(filter MacOS Darwin,$(TARGET_SYSTEM)),)
+# The macOS target uses -nostdlib, which skips the compiler driver's runtime link.
+OSTYPE_EXEC_LDFLAGS += $(TARGET_SYSROOT)/lib/clang/lib/darwin/libclang_rt.tsan_osx_dynamic.dylib \
+	-Wl,-rpath,$(TARGET_SYSROOT)/lib/clang/lib/darwin
+endif
+endif
+endif
+
 GLOBAL_GENERAL_CFLAGS := $(OSTYPE_GENERAL_CFLAGS)
 GLOBAL_GENERAL_SFLAGS := $(OSTYPE_GENERAL_SFLAGS)
 GLOBAL_GENERAL_CXXFLAGS := $(OSTYPE_GENERAL_CXXFLAGS)

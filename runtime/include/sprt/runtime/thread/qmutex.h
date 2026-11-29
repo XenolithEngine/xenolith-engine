@@ -28,6 +28,10 @@
 #include <sprt/c/sys/__sprt_sprt.h>
 #include <sprt/runtime/status.h>
 
+#if defined(SPRT_TSAN_QLOCK)
+#include <sanitizer/tsan_interface.h>
+#endif
+
 namespace sprt {
 
 class SPRT_API qmutex_base {
@@ -106,6 +110,9 @@ public:
 			} while (((c = _atomic::fetchOr(__value, LOCK_BIT | WAIT_BIT)) & LOCK_BIT) != 0);
 		}
 
+#if defined(SPRT_TSAN_QLOCK)
+		__tsan_acquire(__value);
+#endif
 		return Status::Ok;
 	}
 
@@ -113,6 +120,9 @@ public:
 		// returns true if successfully locked
 		// set LOCK flag, return true if it was not set (so, we successfully locked)
 		if ((_atomic::fetchOr(__value, LOCK_BIT) & LOCK_BIT) == 0) {
+#if defined(SPRT_TSAN_QLOCK)
+			__tsan_acquire(__value);
+#endif
 			return Status::Ok;
 		} else {
 			return Status::ErrorBusy;
@@ -121,6 +131,10 @@ public:
 
 	template <int (*WakeFn)(value_type *, flags_type)>
 	static Status _unlock(value_type *__value, flags_type flags) {
+#if defined(SPRT_TSAN_QLOCK)
+		// Publish before dropping LOCK_BIT, even when no waiter needs a wakeup.
+		__tsan_release(__value);
+#endif
 		// unset all, return true if WAIT was set
 		if ((_atomic::exchange(__value, uint32_t(0)) & WAIT_BIT) != 0) {
 			// WAIT was set, we need to signal. A wake with no actual waiter is not an error —

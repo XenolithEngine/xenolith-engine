@@ -24,6 +24,9 @@ LOCAL_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 STAPPLER_BUILD_ROOT ?= $(dir $(LOCAL_MAKEFILE))../../make
 
 LOCAL_OUTDIR := $(dir $(LOCAL_MAKEFILE))stappler-build
+ifeq ($(TSAN),1)
+LOCAL_OUTDIR := $(LOCAL_OUTDIR)/tsan
+endif
 LOCAL_EXECUTABLE := runtimetest
 
 LOCAL_PRIVATE_INCLUDE_PCH :=
