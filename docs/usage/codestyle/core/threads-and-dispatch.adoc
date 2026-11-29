@@ -120,12 +120,11 @@ Rules:
 * **Store the handle** for anything that stays armed (timers, watches, listeners).
   A member `Rc<…Handle>` (or a vector of them) is the normal shape; cancel in the
   owner's teardown.
-* **A null return means "unsupported here"**, not "failed" — `watchFile` and
-  `listenSocket` return `nullptr` on backends without an implementation. Check it.
-* `cancel()` is asynchronous and its `Status` says what happened
-  (`ErrorAlreadyPerformed` when the handle was not running, `ErrorNotPermitted`
-  when only the queue can stop it, …). `pause()`/`resume()` work only when
-  `isResumable()`.
+* Check factory results. A null handle can indicate an unsupported backend or an error
+  such as an invalid address or failed bind. Use the operation's completion to obtain the status.
+* Call `cancel()` on the owning loop. Some completions run synchronously during cancellation,
+  before the backend has closed its descriptor. Use `pause()` and `resume()` only for a
+  resumable handle.
 * Completion callbacks receive a `Status` and run on the looper's thread.
 
 What the looper can do for you without spawning a thread: `scheduleTimer` /
@@ -140,6 +139,36 @@ are duplicated and travel with the first byte of `data`; the received ones belon
 to the reader, which must close them. Such streams always use the readiness
 (poll) strategy. Windows and other targets without `SCM_RIGHTS` return `nullptr`
 from `listenSocket` / `connectSocket` when `handles` is set.
+
+### TCP backpressure and handoff
+
+`StreamHandle::setWriteWatermarks(high, low)` sets a finite user-space output budget.
+`writeSome` returns how much of the input was accepted. Keep the suffix and retry after a
+one-shot `whenWritable` callback. `getPendingWriteBytes` includes bytes in a submitted send.
+It excludes bytes already accepted by the kernel. `write` takes all of its input or returns
+an error and retains its original default unless watermarks are configured. `pauseRead`
+and `resumeRead` retain the reader and preserve any read already submitted by io_uring.
+
+For cross-thread accept on Linux or macOS, set `ListenInfo::onAcceptToken`. Move the
+`AcceptedSocket` into a bounded mailbox owned by the caller. On the active target loop,
+`adoptSocket` consumes the token and creates the stream under that loop's backend. A token
+dropped before adoption closes its descriptor. An adopted stream stays with its target
+loop. The existing `onAccept` callback continues to provide a stream on the listener's loop.
+
+### UDP
+
+`bindDatagram` binds an IPv4 or IPv6 endpoint on Linux or macOS. `DatagramHandle` preserves
+packet boundaries and delivers empty packets. Read payload views are valid during the
+callback. Packet info reports local destination and interface. When available, supply
+that local destination as the explicit source of a reply to a wildcard socket. Check
+`truncated`, `ancillaryTruncated` and the endpoint's packet info and ECN capabilities
+before using metadata.
+
+`send` copies a whole packet into a bounded FIFO. `ErrorBusy` means the queue cannot accept
+it. `whenWritable` can wait for a free slot and a given number of bytes. Send completion
+reports acceptance by the kernel, a per-packet error, or cancellation of a queued send.
+It does not acknowledge delivery to the peer. Cancellation disposes of queued packets and
+reports one terminal completion.
 
 ## `Task`: three phases, two threads
 

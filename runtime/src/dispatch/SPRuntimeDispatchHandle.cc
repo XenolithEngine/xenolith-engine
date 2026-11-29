@@ -101,7 +101,7 @@ Status Handle::cancel(Status st, uint32_t value) {
 		return Status::ErrorInvalidArguemnt;
 	}
 
-	if (isValidCancelStatus(_status)) {
+	if (isValidCancelStatus(_status) && !(_status == Status::Pending && _class->cancelPending)) {
 		return Status::ErrorAlreadyPerformed;
 	}
 
@@ -118,7 +118,8 @@ Status Handle::cancel(Status st, uint32_t value) {
 		}
 	}
 
-	if (_status == Status::Suspended || _status == Status::Declined) {
+	if (_status == Status::Suspended || _status == Status::Declined
+			|| (_status == Status::Pending && _class->cancelPending)) {
 		auto prevStatus = _status;
 		_status = st;
 

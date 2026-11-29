@@ -99,6 +99,17 @@ struct __SPRT_MMSGHDR_NAME {
 	unsigned int msg_len;
 };
 
+struct __sprt_in_pktinfo {
+	unsigned int ipi_ifindex;
+	struct __SPRT_IN_ADDR_NAME ipi_spec_dst;
+	struct __SPRT_IN_ADDR_NAME ipi_addr;
+};
+
+struct __sprt_in6_pktinfo {
+	struct __SPRT_IN6_ADDR_NAME ipi6_addr;
+	unsigned int ipi6_ifindex;
+};
+
 #define __SPRT_CMSG_ALIGN(len) (((len) + 3) & ~((__SPRT_ID(size_t))3))
 #define __SPRT_CMSG_DATA(cmsg) ((unsigned char *)((struct __SPRT_CMSGHDR_NAME *)(cmsg) + 1))
 #define __SPRT_CMSG_SPACE(len) (__SPRT_CMSG_ALIGN(len) + __SPRT_CMSG_ALIGN(sizeof(struct __SPRT_CMSGHDR_NAME)))

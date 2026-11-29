@@ -131,6 +131,9 @@ public:
 	// Open a stream-socket connection (non-blocking); the completion fires
 	// exactly once with the connect result (possibly synchronously). Reads and
 	// writes may be issued on the returned handle right away.
+	Rc<StreamHandle> adoptSocket(AcceptedSocket &&, Status * = nullptr);
+	Rc<DatagramHandle> bindDatagram(DatagramInfo &&, Ref * = nullptr);
+
 	Rc<StreamHandle> connectSocket(ConnectInfo &&, Ref * = nullptr);
 	Rc<StreamHandle> connectSocket(const SocketAddress &,
 			Function<void(StreamHandle *, Status)> &&onConnect, Ref * = nullptr);

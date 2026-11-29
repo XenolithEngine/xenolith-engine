@@ -86,6 +86,9 @@ __SPRT_WIN_IMPORT WINAPI int ioctlsocket(SOCKET s, long cmd, unsigned long *argp
 // Hosted (Linux / macOS / Android): forward straight to the platform libc, casting the
 // SPRT structs to the native ones (validated identical by the static_asserts below).
 #include <sys/socket.h>
+#if SPRT_MACOS && !defined(__APPLE_USE_RFC_3542)
+#define __APPLE_USE_RFC_3542 1
+#endif
 #include <netinet/in.h> // native sockaddr_in / in_addr / sockaddr_in6 / in6_addr for the asserts
 #if SPRT_LINUX
 // glibc keeps IPV6_PREFER_SRC_* (and other kernel netinet defines) in the uapi
@@ -236,6 +239,17 @@ static_assert(__builtin_offsetof(struct __SPRT_ID(cmsghdr), cmsg_len)
 						== __builtin_offsetof(struct ::cmsghdr, cmsg_type),
 		"cmsghdr layout differs from native");
 #endif // !SPRT_EMBOX
+
+#if SPRT_LINUX || SPRT_MACOS
+static_assert(sizeof(__sprt_in_pktinfo) == sizeof(::in_pktinfo));
+static_assert(__builtin_offsetof(__sprt_in_pktinfo, ipi_spec_dst)
+		== __builtin_offsetof(::in_pktinfo, ipi_spec_dst));
+static_assert(__builtin_offsetof(__sprt_in_pktinfo, ipi_addr)
+		== __builtin_offsetof(::in_pktinfo, ipi_addr));
+static_assert(sizeof(__sprt_in6_pktinfo) == sizeof(::in6_pktinfo));
+static_assert(__builtin_offsetof(__sprt_in6_pktinfo, ipi6_ifindex)
+		== __builtin_offsetof(::in6_pktinfo, ipi6_ifindex));
+#endif
 
 // Address structures (cross/<platform>/socket.h) vs native <netinet/in.h>: size + the
 // field offsets the wrapper / callers actually poke through a `struct sockaddr *` cast.

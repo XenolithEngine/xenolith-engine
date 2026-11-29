@@ -72,6 +72,16 @@ struct (id)ucred {
 // CMSG_* helpers (glibc): align to sizeof(size_t). Public names are mapped from these
 // in include_libc/sys/socket.h (kept __SPRT-prefixed here to avoid clashing with the
 // native <sys/socket.h> macros on hosted targets).
+struct __sprt_in_pktinfo {
+    field ipi_ifindex "int"
+    field ipi_spec_dst "struct in_addr"
+    field ipi_addr "struct in_addr"
+}
+struct __sprt_in6_pktinfo {
+    field ipi6_addr "struct in6_addr"
+    field ipi6_ifindex "unsigned int"
+}
+
 macro CMSG_ALIGN "(((len) + sizeof(size_t) - 1) & (size_t) ~(sizeof(size_t) - 1))" params="len"
 macro CMSG_DATA "((unsigned char *)((struct cmsghdr *)(cmsg) + 1))" params="cmsg"
 macro CMSG_SPACE "(CMSG_ALIGN(len) + CMSG_ALIGN(sizeof(struct cmsghdr)))" params="len"

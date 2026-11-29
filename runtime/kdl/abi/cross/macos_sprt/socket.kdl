@@ -63,6 +63,16 @@ struct (n)mmsghdr {
     field msg_hdr "struct msghdr"
     field msg_len "unsigned int"
 }
+struct __sprt_in_pktinfo {
+    field ipi_ifindex "unsigned int"
+    field ipi_spec_dst "struct in_addr"
+    field ipi_addr "struct in_addr"
+}
+struct __sprt_in6_pktinfo {
+    field ipi6_addr "struct in6_addr"
+    field ipi6_ifindex "unsigned int"
+}
+
 macro CMSG_ALIGN "(((len) + 3) & ~((size_t)3))" params="len"
 macro CMSG_DATA "((unsigned char *)((struct cmsghdr *)(cmsg) + 1))" params="cmsg"
 macro CMSG_SPACE "(CMSG_ALIGN(len) + CMSG_ALIGN(sizeof(struct cmsghdr)))" params="len"

@@ -266,7 +266,7 @@ template <typename _Pool>
 void context<_Pool>::push(uint32_t tag, void *userdata) noexcept {
 	if (_pool && !_owns) {
 		if (_flag != conditional || pool::acquire() != _pool) {
-			pool::push(_pool, tag, userdata, _source);
+			pool::push(_pool, PoolCtxInfo{tag, userdata, _source});
 			_owns = true;
 		}
 	}

@@ -107,6 +107,17 @@ struct __SPRT_ID(ucred) {
 	__SPRT_ID(gid_t) gid;
 };
 
+struct __sprt_in_pktinfo {
+	int ipi_ifindex;
+	struct __SPRT_IN_ADDR_NAME ipi_spec_dst;
+	struct __SPRT_IN_ADDR_NAME ipi_addr;
+};
+
+struct __sprt_in6_pktinfo {
+	struct __SPRT_IN6_ADDR_NAME ipi6_addr;
+	unsigned int ipi6_ifindex;
+};
+
 #define __SPRT_CMSG_ALIGN(len) (((len) + sizeof(__SPRT_ID(size_t)) - 1) & (__SPRT_ID(size_t)) ~(sizeof(__SPRT_ID(size_t)) - 1))
 #define __SPRT_CMSG_DATA(cmsg) ((unsigned char *)((struct __SPRT_CMSGHDR_NAME *)(cmsg) + 1))
 #define __SPRT_CMSG_SPACE(len) (__SPRT_CMSG_ALIGN(len) + __SPRT_CMSG_ALIGN(sizeof(struct __SPRT_CMSGHDR_NAME)))

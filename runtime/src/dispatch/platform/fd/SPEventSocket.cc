@@ -48,6 +48,37 @@ namespace sprt::dispatch {
 
 namespace {
 
+// A synchronous cancel can destroy the registered callback while it is running.
+template <typename Result, typename... Args>
+Function<Result(Args...)> pinSocketCallback(Function<Result(Args...)> &&callback) {
+	if (!callback) {
+		return {};
+	}
+	struct State : Ref {
+		Function<Result(Args...)> invoke;
+	};
+	auto state = Rc<State>::alloc();
+	state->invoke = sprt::move(callback);
+	return [state = sprt::move(state)](Args... args) -> Result {
+		auto pin = state;
+		return pin->invoke(sprt::forward<Args>(args)...);
+	};
+}
+
+static Status deferSocketWork(QueueData *queue, Function<void()> &&callback, Ref *target) {
+	auto status = queue->perform(sprt::move(callback), target);
+	if (status != Status::Declined) {
+		return status;
+	}
+	auto timer = queue->_info.queue->get()->schedule(TimeInterval::milliseconds(1),
+			[callback = sprt::move(callback)](Handle *, bool ok) {
+		if (ok) {
+			callback();
+		}
+	}, target);
+	return timer ? Status::Ok : Status::ErrorNotSupported;
+}
+
 // AF_UNIX address layout: the sprt socket surface has no __sprt_sockaddr_un, so
 // define the POD here. Linux/Android/Windows(afunix.h) share the layout; the
 // BSD variants carry a length byte first.
@@ -470,6 +501,7 @@ static __sprt_socklen_t makeSockAddr(const SocketAddress &addr, AnySockAddr &out
 			*st = Status::ErrorInvalidArguemnt;
 			return 0;
 		}
+		out.v6.sin6_scope_id = addr.scopeId;
 		out.v6.sin6_family = decltype(out.v6.sin6_family)(__SPRT_AF_INET6);
 		writeBe16(&out.v6.sin6_port, addr.port);
 		auto ap = reinterpret_cast<uint8_t *>(&out.v6.sin6_addr);
@@ -483,6 +515,33 @@ static __sprt_socklen_t makeSockAddr(const SocketAddress &addr, AnySockAddr &out
 	}
 	*st = Status::ErrorInvalidArguemnt;
 	return 0;
+}
+
+static SocketAddress unpackIpAddress(const AnySockAddr &raw, size_t len) {
+	SocketAddress result;
+	if (raw.base.sa_family == __SPRT_AF_INET && len >= sizeof(raw.v4)) {
+		auto p = reinterpret_cast<const uint8_t *>(&raw.v4.sin_addr);
+		result.family = SocketAddress::Family::IPv4;
+		result.host = toString(unsigned(p[0]), ".", unsigned(p[1]), ".", unsigned(p[2]), ".",
+				unsigned(p[3]));
+		result.port = readBe16(&raw.v4.sin_port);
+	} else if (raw.base.sa_family == __SPRT_AF_INET6 && len >= sizeof(raw.v6)) {
+		auto p = reinterpret_cast<const uint8_t *>(&raw.v6.sin6_addr);
+		result.family = SocketAddress::Family::IPv6;
+		constexpr char hex[] = "0123456789abcdef";
+		for (size_t i = 0; i < 8; ++i) {
+			if (i) {
+				result.host.push_back(':');
+			}
+			auto word = readBe16(p + i * 2);
+			int shift = 12;
+			while (shift && (word >> shift) == 0) { shift -= 4; }
+			for (; shift >= 0; shift -= 4) { result.host.push_back(hex[(word >> shift) & 15]); }
+		}
+		result.port = readBe16(&raw.v6.sin6_port);
+		result.scopeId = raw.v6.sin6_scope_id;
+	}
+	return result;
 }
 
 static int addressFamily(const SocketAddress &addr) {
@@ -661,7 +720,7 @@ void SocketState::closeSocket() {
 	}
 }
 
-bool SocketState::startPoller(CompletionHandle<PollHandle> &&cb) {
+bool SocketState::startPoller(CompletionHandle<PollHandle> &&cb, bool keepPollingOnError) {
 	if (!qdata || !qdata->_socketPoll) {
 		return false;
 	}
@@ -674,6 +733,7 @@ bool SocketState::startPoller(CompletionHandle<PollHandle> &&cb) {
 	// handle -> state -> poller -> handle is broken in cancelFn, which drops
 	// state->poller after cancelling it.
 	poller->setUserdata(handle);
+	poller->_keepPollingOnError = keepPollingOnError;
 	if (qdata->runHandle(poller) != Status::Ok) {
 		poller = nullptr;
 		return false;
@@ -749,9 +809,14 @@ void ListenState::handleEvents(PollFlags flags, Status st) {
 		return;
 	}
 
+	int acceptFlags = __SPRT_SOCK_NONBLOCK;
+#if SPRT_LINUX || SPRT_MACOS
+	if (onAcceptToken) {
+		acceptFlags |= __SPRT_SOCK_CLOEXEC;
+	}
+#endif
 	for (;;) {
-		auto c = SocketHandle(
-				::__sprt_accept4(SOCKET(sock), nullptr, nullptr, __SPRT_SOCK_NONBLOCK));
+		auto c = SocketHandle(::__sprt_accept4(SOCKET(sock), nullptr, nullptr, acceptFlags));
 		if (c == InvalidSocket) {
 			auto e = lastSockError();
 			if (isInterrupted(e)) {
@@ -768,20 +833,81 @@ void ListenState::handleEvents(PollFlags flags, Status st) {
 			break;
 		}
 
-		auto stream = qdata->makeStreamFromSocket(c, false, passHandles);
-		if (!stream) {
-			::__sprt_closesocket(SOCKET(c));
-			continue;
+		acceptSocket(c);
+		if (terminating || finalized) {
+			break;
 		}
-		if (qdata->runHandle(stream) != Status::Ok) {
-			continue; // handle release closes the socket via state teardown
-		}
+	}
+}
+
+AcceptedSocket::~AcceptedSocket() {
+	if (_socket != InvalidSocket) {
+		::__sprt_closesocket(SOCKET(_socket));
+	}
+}
+
+AcceptedSocket::AcceptedSocket(AcceptedSocket &&other) noexcept
+: _socket(sprt::exchange(other._socket, InvalidSocket)), _handles(other._handles) { }
+
+AcceptedSocket &AcceptedSocket::operator=(AcceptedSocket &&other) noexcept {
+	if (&other != this) {
+		AcceptedSocket previous(sprt::move(*this));
+		_socket = sprt::exchange(other._socket, InvalidSocket);
+		_handles = other._handles;
+	}
+	return *this;
+}
+
+void ListenState::acceptSocket(SocketHandle fd) {
+	if (onAcceptToken) {
+		AcceptedSocket token;
+		token._socket = fd;
+		token._handles = passHandles;
+		auto callback = onAcceptToken;
+		callback(sprt::move(token));
+		return;
+	}
+	auto stream = qdata->makeStreamFromSocket(fd, false, passHandles);
+	if (stream && qdata->runHandle(stream) == Status::Ok) {
 		if (onAccept) {
-			onAccept(Rc<StreamHandle>(stream.get()));
+			auto callback = onAccept;
+			callback(sprt::move(stream));
 		} else {
 			stream->cancel();
 		}
 	}
+}
+
+Rc<StreamHandle> Queue::adoptSocket(AcceptedSocket &&socket, Status *result) {
+	AcceptedSocket token(sprt::move(socket));
+	Status status = Status::ErrorInvalidArguemnt;
+	Rc<StreamHandle> stream;
+	if (token) {
+		if (_data->_threadId != Thread::getCurrentThreadId() || !_data->_running) {
+			status = Status::ErrorNotPermitted;
+		} else if (!_data->_socketPoll) {
+			status = Status::ErrorNotSupported;
+		} else {
+			stream = _data->makeStreamFromSocket(sprt::exchange(token._socket, InvalidSocket),
+					false, token._handles);
+			if (stream) {
+				static_cast<StreamState *>(stream->getUserdata())->managedRead = true;
+				status = _data->runHandle(stream);
+			} else {
+				status = Status::ErrorUnknown;
+			}
+			if (status == Status::Pending) {
+				status = Status::ErrorNotSupported;
+			}
+			if (status != Status::Ok) {
+				stream = nullptr;
+			}
+		}
+	}
+	if (result) {
+		*result = status;
+	}
+	return stream;
 }
 
 // --- StreamState -------------------------------------------------------------
@@ -882,14 +1008,16 @@ void StreamState::handleEvents(PollFlags flags, Status st) {
 	if (!finalized && !terminating && hasFlag(flags, PollFlags::Out)) {
 		flushWrite();
 	}
-	if (hup && !finalized && !terminating) {
+	if (hup && !finalized && !terminating && !readPaused
+			&& !(managedRead && readStopped && !shutdownDone)) {
 		// both directions are gone; nothing further can happen on this socket
 		finalizeSocket(closeStatus);
 	} else if (!finalized && !terminating) {
 		checkFinished();
 		// io_uring polls always report RDHUP: after EOF with only errors watched
 		// that event repeats forever, so the poller waits for the next interest change
-		if (!finalized && !terminating && readEof && (flags & interest) == PollFlags::None
+		if (!finalized && !terminating
+				&& (readEof || readPaused || (managedRead && readStopped && !shutdownDone))
 				&& (interest & (PollFlags::In | PollFlags::Out)) == PollFlags::None) {
 			parkPoller();
 		}
@@ -897,7 +1025,7 @@ void StreamState::handleEvents(PollFlags flags, Status st) {
 }
 
 void StreamState::drainRead() {
-	if (readEof) {
+	if (readEof || readPaused || (managedRead && (!hasReader() || readStopped) && !shutdownDone)) {
 		return;
 	}
 	Vector<NativeHandle> fds;
@@ -954,15 +1082,15 @@ void StreamState::drainRead() {
 #endif
 			break;
 		}
-		if (deliverRead(BytesView(chunkBuf, size_t(n)), fds)
-				!= Status::Ok) {
+		if (deliverRead(BytesView(chunkBuf, size_t(n)), fds) != Status::Ok) {
+			managedRead = true;
 			readStopped = true;
 			if (!terminating && !finalized) {
 				updateInterest();
 			}
 			break;
 		}
-		if (terminating || finalized) {
+		if (terminating || finalized || readPaused) {
 			break;
 		}
 	}
@@ -970,12 +1098,14 @@ void StreamState::drainRead() {
 
 Status StreamState::deliverRead(BytesView data, SpanView<NativeHandle> handles) {
 	if (handleReader) {
-		return handleReader(data, handles);
+		auto cb = handleReader;
+		return cb(data, handles);
 	}
 #if SPRT_DISPATCH_PASS_HANDLES
 	closeHandles(handles);
 #endif
-	return reader(data);
+	auto cb = reader;
+	return cb(data);
 }
 
 void StreamState::flushWrite() {
@@ -1035,9 +1165,12 @@ void StreamState::flushWrite() {
 			outHandles.erase(outHandles.begin());
 		}
 		outPos += size_t(n);
+		outputChanged();
+		if (terminating || finalized) {
+			return;
+		}
 	}
-	outBuf.clear();
-	outPos = 0;
+	clearOutput();
 	if (shutdownRequested && !shutdownDone) {
 		::__sprt_shutdown(SOCKET(sock), __SPRT_SHUT_WR);
 		shutdownDone = true;
@@ -1059,7 +1192,7 @@ void StreamState::updateInterest() {
 	if (connecting) {
 		desired |= PollFlags::Out;
 	} else {
-		if (hasReader() && !readStopped && !readEof) {
+		if (!readPaused && !readEof && ((hasReader() && !readStopped) || shutdownDone)) {
 			desired |= PollFlags::In;
 		}
 		if (outPos < outBuf.size() && !shutdownDone) {
@@ -1075,7 +1208,7 @@ void StreamState::checkFinished() {
 	}
 	// Finished when the peer closed its side AND our write side is shut down.
 	// A stream with a stopped reader but no shutdown stays open until peer EOF.
-	if (readEof && shutdownDone) {
+	if (readEof && !heldEof && shutdownDone) {
 		finalizeSocket(closeStatus);
 	}
 }
@@ -1141,26 +1274,186 @@ SocketHandle ListenHandle::getSocket() const {
 	return state ? state->sock : InvalidSocket;
 }
 
-Status StreamHandle::read(Function<Status(BytesView)> &&reader) {
+void StreamState::clearOutput() {
+	outBuf.clear();
+	if (writeHigh != size_t(-1)) {
+		Vector<uint8_t>().swap(outBuf);
+	}
+	outPos = 0;
+}
+
+void StreamState::compactOutput() {
+	if (outPos && !sendBusy) {
+		outBuf.erase(outBuf.begin(), outBuf.begin() + outPos);
+		for (auto &item : outHandles) { item.offset -= outPos; }
+		outPos = 0;
+	}
+}
+
+void StreamState::outputChanged() {
+	auto bytes = pendingWrite();
+	if (bytes != reportedPending) {
+		reportedPending = bytes;
+		if (writeObserver) {
+			auto observer = writeObserver;
+			observer(bytes);
+		}
+	}
+	if (!writable || writableScheduled || (bytes > writeLow && !shutdownRequested) || terminating
+			|| finalized) {
+		return;
+	}
+	writableScheduled = true;
+	Function<void()> notify = [this] {
+		writableScheduled = false;
+		if (!writable || terminating || finalized
+				|| (pendingWrite() > writeLow && !shutdownRequested)) {
+			return;
+		}
+		auto cb = sprt::move(writable);
+		cb(shutdownRequested ? Status::ErrorCancelled : Status::Ok);
+	};
+	auto status = deferSocketWork(qdata, sprt::move(notify), this);
+	if (status != Status::Ok) {
+		writableScheduled = false;
+	}
+}
+
+void StreamState::finishOutput() {
+	clearOutput();
+	auto observer = sprt::move(writeObserver);
+	if (sprt::exchange(reportedPending, size_t(0)) && observer) {
+		observer(0);
+	}
+	auto cb = sprt::move(writable);
+	if (cb) {
+		cb(Status::ErrorCancelled);
+	}
+}
+
+void StreamState::deliverHeldRead() {
+	if (readPaused || readStopped || !hasReader() || deliveringRead) {
+		return;
+	}
+	if (heldRead || heldEof) {
+		auto bytes = sprt::exchange(heldRead, size_t(0));
+		auto eof = sprt::exchange(heldEof, false);
+		deliveringRead = true;
+		auto result = deliverRead(BytesView(chunkBuf, bytes), {});
+		deliveringRead = false;
+		if (eof || result != Status::Ok) {
+			readStopped = true;
+		}
+	}
+}
+
+Status StreamHandle::setWriteWatermarks(size_t high, size_t low) {
 	auto state = static_cast<StreamState *>(getUserdata());
 	if (!state || state->terminating || state->finalized) {
 		return Status::ErrorCancelled;
 	}
-	state->reader = sprt::move(reader);
+	if (!high || low >= high || state->pendingWrite() > high) {
+		return Status::ErrorInvalidArguemnt;
+	}
+	state->writeHigh = high;
+	state->writeLow = low;
+	state->outputChanged();
+	return Status::Ok;
+}
+
+size_t StreamHandle::getPendingWriteBytes() const {
+	auto state = static_cast<StreamState *>(getUserdata());
+	return state && !state->terminating ? state->pendingWrite() : 0;
+}
+
+void StreamHandle::setWriteObserver(Function<void(size_t)> &&observer) {
+	auto state = static_cast<StreamState *>(getUserdata());
+	if (state && !state->terminating) {
+		state->writeObserver = pinSocketCallback(sprt::move(observer));
+	}
+}
+
+SocketWriteResult StreamHandle::writeSome(BytesView bytes) {
+	auto state = static_cast<StreamState *>(getUserdata());
+	if (!state || state->terminating || state->finalized || state->shutdownRequested) {
+		return {Status::ErrorCancelled, 0};
+	}
+	auto count = sprt::min(bytes.size(), state->writeHigh - state->pendingWrite());
+	if (count == 0 && !bytes.empty()) {
+		return {Status::ErrorBusy, 0};
+	}
+	auto status = write(BytesView(bytes.data(), count));
+	return {status, status == Status::Ok ? count : 0};
+}
+
+Status StreamHandle::whenWritable(Function<void(Status)> &&callback) {
+	auto state = static_cast<StreamState *>(getUserdata());
+	if (!state || state->terminating || state->finalized || state->shutdownRequested) {
+		return Status::ErrorCancelled;
+	}
+	if (!callback) {
+		return Status::ErrorInvalidArguemnt;
+	}
+	if (state->writable) {
+		return Status::ErrorBusy;
+	}
+	state->writable = sprt::move(callback);
+	state->outputChanged();
+	return Status::Ok;
+}
+
+Status StreamHandle::pauseRead() {
+	auto state = static_cast<StreamState *>(getUserdata());
+	if (!state || state->terminating || state->finalized) {
+		return Status::ErrorCancelled;
+	}
+	state->managedRead = true;
+	state->readPaused = true;
+	state->engage();
+	return Status::Ok;
+}
+
+Status StreamHandle::resumeRead() {
+	Rc<StreamHandle> pin(this);
+	auto state = static_cast<StreamState *>(getUserdata());
+	if (!state || state->terminating || state->finalized) {
+		return Status::ErrorCancelled;
+	}
+	state->readPaused = false;
+	if (!state->readEof || state->heldEof) {
+		state->readStopped = false;
+	}
+	state->deliverHeldRead();
+	state->engage();
+	return Status::Ok;
+}
+
+Status StreamHandle::read(Function<Status(BytesView)> &&reader) {
+	Rc<StreamHandle> pin(this);
+	if (!reader) {
+		return Status::ErrorInvalidArguemnt;
+	}
+	auto state = static_cast<StreamState *>(getUserdata());
+	if (!state || state->terminating || state->finalized) {
+		return Status::ErrorCancelled;
+	}
+	state->reader = pinSocketCallback(sprt::move(reader));
 	state->handleReader = nullptr;
 	state->readStopped = false;
-	if (state->readEof) {
+	if (state->readEof && !state->heldEof && !state->readPaused) {
 		state->readStopped = true;
-		state->reader(BytesView()); // already at EOF
+		state->deliverRead({}, {});
 		return Status::Ok;
 	}
 	if (!state->connecting) {
+		state->deliverHeldRead();
 		state->engage();
 	}
 	return Status::Ok;
 }
 
 Status StreamHandle::write(BytesView data) {
+	Rc<StreamHandle> pin(this);
 	auto state = static_cast<StreamState *>(getUserdata());
 	if (!state || state->terminating || state->finalized || state->shutdownRequested) {
 		return Status::ErrorCancelled;
@@ -1168,6 +1461,10 @@ Status StreamHandle::write(BytesView data) {
 	if (data.empty()) {
 		return Status::Ok;
 	}
+	if (data.size() > state->writeHigh - state->pendingWrite()) {
+		return Status::ErrorBusy;
+	}
+	state->compactOutput();
 	if (!state->connecting && state->outBuf.empty() && !state->sendBusy
 			&& (state->poller || state->engageFn)) {
 		// fast path: try to send inline before buffering (never while an async
@@ -1190,7 +1487,8 @@ Status StreamHandle::write(BytesView data) {
 				state->finalizeSocket(s);
 				return s;
 			}
-			off += size_t(n);
+			off = size_t(n);
+			break;
 		}
 		if (off == data.size()) {
 			return Status::Ok;
@@ -1198,6 +1496,7 @@ Status StreamHandle::write(BytesView data) {
 		data = BytesView(data.data() + off, data.size() - off);
 	}
 	state->outBuf.insert(state->outBuf.end(), data.data(), data.data() + data.size());
+	state->outputChanged();
 	if (!state->connecting) {
 		state->engage();
 	}
@@ -1205,6 +1504,10 @@ Status StreamHandle::write(BytesView data) {
 }
 
 Status StreamHandle::read(Function<Status(BytesView, SpanView<NativeHandle>)> &&reader) {
+	Rc<StreamHandle> pin(this);
+	if (!reader) {
+		return Status::ErrorInvalidArguemnt;
+	}
 	auto state = static_cast<StreamState *>(getUserdata());
 	if (!state || state->terminating || state->finalized) {
 		return Status::ErrorCancelled;
@@ -1212,12 +1515,12 @@ Status StreamHandle::read(Function<Status(BytesView, SpanView<NativeHandle>)> &&
 	if (!state->passHandles) {
 		return Status::ErrorInvalidArguemnt;
 	}
-	state->handleReader = sprt::move(reader);
+	state->handleReader = pinSocketCallback(sprt::move(reader));
 	state->reader = nullptr;
 	state->readStopped = false;
-	if (state->readEof) {
+	if (state->readEof && !state->readPaused) {
 		state->readStopped = true;
-		state->handleReader(BytesView(), SpanView<NativeHandle>()); // already at EOF
+		state->deliverRead({}, {}); // already at EOF
 		return Status::Ok;
 	}
 	if (!state->connecting) {
@@ -1228,6 +1531,7 @@ Status StreamHandle::read(Function<Status(BytesView, SpanView<NativeHandle>)> &&
 
 Status StreamHandle::write(BytesView data, SpanView<NativeHandle> handles) {
 #if SPRT_DISPATCH_PASS_HANDLES
+	Rc<StreamHandle> pin(this);
 	auto state = static_cast<StreamState *>(getUserdata());
 	if (!state || state->terminating || state->finalized || state->shutdownRequested) {
 		return Status::ErrorCancelled;
@@ -1238,6 +1542,10 @@ Status StreamHandle::write(BytesView data, SpanView<NativeHandle> handles) {
 	if (handles.empty()) {
 		return write(data);
 	}
+	if (data.size() > state->writeHigh - state->pendingWrite()) {
+		return Status::ErrorBusy;
+	}
+	state->compactOutput();
 	StreamState::PendingHandles pending;
 	pending.offset = state->outBuf.size();
 	for (auto h : handles) {
@@ -1251,6 +1559,7 @@ Status StreamHandle::write(BytesView data, SpanView<NativeHandle> handles) {
 	}
 	state->outHandles.emplace_back(sprt::move(pending));
 	state->outBuf.insert(state->outBuf.end(), data.data(), data.data() + data.size());
+	state->outputChanged();
 	if (!state->connecting) {
 		state->engage();
 	}
@@ -1261,6 +1570,7 @@ Status StreamHandle::write(BytesView data, SpanView<NativeHandle> handles) {
 }
 
 Status StreamHandle::shutdownWrite() {
+	Rc<StreamHandle> pin(this);
 	auto state = static_cast<StreamState *>(getUserdata());
 	if (!state || state->terminating || state->finalized) {
 		return Status::ErrorCancelled;
@@ -1269,6 +1579,7 @@ Status StreamHandle::shutdownWrite() {
 		return Status::ErrorAlreadyPerformed;
 	}
 	state->shutdownRequested = true;
+	state->outputChanged();
 	if (!state->connecting && !state->sendBusy && state->outPos >= state->outBuf.size()) {
 		::__sprt_shutdown(SOCKET(state->sock), __SPRT_SHUT_WR);
 		state->shutdownDone = true;
@@ -1283,6 +1594,16 @@ void StreamHandle::setCloseCallback(Function<void(Status)> &&cb) {
 	if (state) {
 		state->onClose = sprt::move(cb);
 	}
+}
+
+SocketAddress StreamHandle::getPeerAddress() const {
+	auto fd = getSocket();
+	AnySockAddr address{};
+	__sprt_socklen_t size = sizeof(address);
+	if (fd != InvalidSocket && ::__sprt_getpeername(SOCKET(fd), &address.base, &size) == 0) {
+		return unpackIpAddress(address, size);
+	}
+	return {};
 }
 
 SocketHandle StreamHandle::getSocket() const {
@@ -1323,6 +1644,7 @@ void setupSocketHandleClasses(QueueHandleClassInfo *info, QueueData *q) {
 			}
 			// break handle <-> closure reference cycles
 			state->onAccept = nullptr;
+			state->onAcceptToken = nullptr;
 			state->userRef = nullptr;
 			state->strategy = nullptr;
 		}
@@ -1353,6 +1675,7 @@ void setupSocketHandleClasses(QueueHandleClassInfo *info, QueueData *q) {
 			const Status final = (st == Status::Done) ? state->closeStatus : st;
 			state->fireConnect(isSuccessful(final) ? Status::ErrorCancelled : final);
 			state->closeSocket();
+			state->finishOutput();
 			if (state->onClose) {
 				auto cb = sprt::move(state->onClose);
 				state->onClose = nullptr;
@@ -1528,6 +1851,17 @@ Rc<ListenState> prepareListenState(QueueData *q, ListenInfo &&info, Ref *ref) {
 		return nullptr;
 	}
 
+	if (info.onAcceptToken && info.onAccept) {
+		fireCompletionError(info.completion, Status::ErrorInvalidArguemnt);
+		return nullptr;
+	}
+#if !(SPRT_LINUX || SPRT_MACOS)
+	if (info.onAcceptToken) {
+		fireCompletionError(info.completion, Status::ErrorNotSupported);
+		return nullptr;
+	}
+#endif
+
 	Status st = info.handles ? checkPassHandles(info.address) : Status::Ok;
 	if (st != Status::Ok) {
 		fireCompletionError(info.completion, st);
@@ -1592,7 +1926,8 @@ Rc<ListenState> prepareListenState(QueueData *q, ListenInfo &&info, Ref *ref) {
 	state->qdata = q;
 	state->sock = sock;
 	state->address = sprt::move(address);
-	state->onAccept = sprt::move(info.onAccept);
+	state->onAccept = pinSocketCallback(sprt::move(info.onAccept));
+	state->onAcceptToken = pinSocketCallback(sprt::move(info.onAcceptToken));
 	state->pendingCompletion = info.completion;
 	state->ownsUnixPath = isUnix;
 	state->passHandles = info.handles;

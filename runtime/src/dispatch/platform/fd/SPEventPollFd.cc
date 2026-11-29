@@ -170,7 +170,9 @@ void PollFdEPollHandle::notify(EPollData *epoll, PollFdSource *source, const Not
 
 	sendCompletion(toInt(pollFlags), Status::Ok);
 
-	if ((data.queueFlags & __SPRT_EPOLLERR) || (data.queueFlags & __SPRT_EPOLLHUP)) {
+	// A datagram socket can receive an ICMP error for one packet and remain usable.
+	if (((data.queueFlags & __SPRT_EPOLLERR) && !_keepPollingOnError)
+			|| (data.queueFlags & __SPRT_EPOLLHUP)) {
 		cancel();
 	}
 }

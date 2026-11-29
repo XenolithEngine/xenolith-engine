@@ -63,6 +63,8 @@ struct SPRT_API HandleClass {
 	void addPending(Handle *origin, Handle *pending);
 
 	QueueHandleClassInfo *info = nullptr;
+	// Opt in when cancelFn can dispose an object before runFn registers it.
+	bool cancelPending = false;
 
 	Status (*createFn)(HandleClass *, Handle *, uint8_t[Handle::DataSize]) = &create;
 	Status (*destroyFn)(HandleClass *, Handle *, uint8_t[Handle::DataSize]) = &destroy;

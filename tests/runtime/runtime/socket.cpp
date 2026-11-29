@@ -36,6 +36,11 @@ THE SOFTWARE.
 #include <sprt/c/sys/__sprt_mman.h>
 #include "../tests.h"
 
+#if SPRT_LINUX || SPRT_MACOS
+#include "../../../runtime/src/dispatch/platform/fd/SPEventDatagramSupport.h"
+#include <sprt/cxx/list>
+#endif
+
 namespace sprt {
 
 // The whole suite drives real sockets, which the wasm sandbox does not provide;
@@ -68,6 +73,405 @@ static bool drive(dispatch::Looper *looper, const bool &done, uint32_t maxMs = 5
 	}
 	return done;
 }
+
+#if SPRT_LINUX || SPRT_MACOS
+static void testSocketTransfer(dispatch::Looper *ingress, int &failed) {
+	sprt::atomic<dispatch::Looper *> target = nullptr;
+	sprt::atomic<bool> targetReady = false;
+	sprt::atomic<bool> targetFailed = false;
+	bool done = false;
+	bool matched = false;
+	bool dropped = false;
+	bool rejected = false;
+	bool stoppedRejected = false;
+	using dispatch::QueueEngine;
+	auto engine = ingress->getQueue()->getEngine();
+	sprt::thread worker([&] {
+		dispatch::LooperInfo info;
+		info.workersCount = 0;
+		info.engineMask = engine;
+		auto loop = dispatch::Looper::acquire(sprt::move(info));
+		target.store(loop);
+		targetReady.store(true);
+		if (loop) {
+			loop->run();
+		}
+	});
+	while (!targetReady.load()) { sprt::this_thread::yield(); }
+	Rc<dispatch::Looper> owner(target.load());
+	if (!owner) {
+		worker.join();
+		report(false, "handoff creates independent target queue", failed);
+		return;
+	}
+
+	struct Mail : Ref {
+		dispatch::AcceptedSocket socket;
+		size_t offset = 0;
+	};
+	const uint8_t payload[] = {0, 23, 44, 155, 255};
+	int accepts = 0;
+	dispatch::ListenInfo info;
+	info.address = SocketAddress::parse("127.0.0.1:0");
+	info.onAcceptToken = [&](dispatch::AcceptedSocket &&incoming) {
+		if (++accepts == 1) {
+			// Returning without adoption closes the undispatched socket.
+			dropped = bool(incoming);
+			return;
+		}
+		if (accepts == 2 || accepts == 4) {
+			Status status = Status::Ok;
+			auto refused = owner->adoptSocket(sprt::move(incoming), &status);
+			bool closed = !refused && !incoming && status == Status::ErrorNotPermitted;
+			if (accepts == 2) {
+				rejected = closed;
+			} else {
+				stoppedRejected = closed;
+			}
+			return;
+		}
+		auto mail = Rc<Mail>::alloc();
+		mail->socket = sprt::move(incoming);
+		owner->performOnThread([&, mail] {
+			Status result = Status::Pending;
+			auto stream = owner->adoptSocket(sprt::move(mail->socket), &result);
+			if (!stream || result != Status::Ok || mail->socket || !owner->isOnThisThread()
+					|| ingress->isOnThisThread()) {
+				targetFailed.store(true);
+				ingress->performOnThread([&] { done = true; }, nullptr, false);
+				return;
+			}
+			auto read = [&, stream, mail](BytesView bytes) {
+				auto &offset = mail->offset;
+				if (bytes.empty()) {
+					bool success = offset == sizeof(payload);
+					stream->shutdownWrite();
+					ingress->performOnThread([&, success] {
+						matched = success;
+						done = true;
+					}, nullptr, false);
+				} else {
+					if (offset + bytes.size() > sizeof(payload)
+							|| __builtin_memcmp(bytes.data(), payload + offset, bytes.size())
+									!= 0) {
+						targetFailed.store(true);
+					}
+					offset += bytes.size();
+				}
+				return Status::Ok;
+			};
+			owner->schedule(dispatch::TimeInterval::milliseconds(5),
+					[stream, read = sprt::move(read)](dispatch::Handle *, bool ok) {
+				if (ok) {
+					stream->read(read);
+				}
+			});
+		}, mail, false);
+	};
+	auto listener = ingress->listenSocket(sprt::move(info));
+	if (listener) {
+		auto address = listener->getAddress();
+		for (int i = 0; i < 3; ++i) {
+			auto peer =
+					ingress->connectSocket(address, [i, &payload](StreamHandle *peer, Status st) {
+				if (st == Status::Ok && i == 2) {
+					peer->write(BytesView(payload, sizeof(payload)));
+					peer->shutdownWrite();
+				}
+			});
+			if (i == 2) {
+				drive(ingress, done);
+			} else {
+				bool closed = false;
+				if (peer) {
+					peer->read([&](BytesView bytes) {
+						if (bytes.empty()) {
+							closed = true;
+						}
+						return Status::Ok;
+					});
+					drive(ingress, closed);
+					peer->cancel();
+				}
+				report(closed,
+						i == 0 ? "dropped handoff token closes fd" : "rejected adoption closes fd",
+						failed);
+			}
+			if (peer) {
+				peer->cancel();
+			}
+		}
+	}
+	owner->performOnThread([owner] { owner->wakeup(dispatch::WakeupFlags::Graceful); }, nullptr,
+			false);
+	worker.join();
+	if (listener) {
+		bool lateClosed = false;
+		auto peer = ingress->connectSocket(listener->getAddress(), [](StreamHandle *, Status) { });
+		if (peer) {
+			peer->read([&](BytesView bytes) {
+				if (bytes.empty()) {
+					lateClosed = true;
+				}
+				return Status::Ok;
+			});
+			drive(ingress, lateClosed);
+			peer->cancel();
+		}
+		listener->cancel();
+		stoppedRejected &= lateClosed;
+	}
+	report(done && matched && dropped && rejected && stoppedRejected && !targetFailed.load(),
+			"handoff preserves bytes and EOF on another Looper", failed);
+}
+
+static void testAcceptCancellation(dispatch::Looper *loop, int &failed) {
+	using namespace dispatch;
+	auto openDescriptors = [] {
+		int result = 0;
+		for (int fd = 0; fd < 256; ++fd) {
+			if (::__sprt_fcntl(fd, __SPRT_F_GETFD, 0) >= 0) {
+				++result;
+			}
+		}
+		return result;
+	};
+	auto before = openDescriptors();
+	int terminal = 0;
+	bool valid = true;
+	for (int n = 0; n < 24; ++n) {
+		ListenInfo info;
+		info.address = SocketAddress::parse("127.0.0.1:0");
+		info.onAcceptToken = [](AcceptedSocket &&) { };
+		info.completion = CompletionHandle<ListenHandle>::create(&terminal,
+				+[](int *count, ListenHandle *, uint32_t, Status) { ++*count; });
+		auto listener = loop->listenSocket(sprt::move(info));
+		if (!listener) {
+			valid = false;
+			break;
+		}
+		auto peer = loop->connectSocket(listener->getAddress(), [](StreamHandle *, Status) { });
+		// The kernel can complete ACCEPT before the cancellation CQE is processed.
+		listener->cancel();
+		if (peer) {
+			peer->cancel();
+		}
+		loop->wait(TimeInterval::milliseconds(1));
+	}
+	loop->wait(TimeInterval::milliseconds(5));
+	report(valid && terminal == 24 && openDescriptors() == before,
+			"accept cancellation closes late successful descriptors", failed);
+}
+
+static void testBoundedStream(dispatch::Looper *loop, int &failed) {
+	using namespace dispatch;
+	Vector<uint8_t> payload(96 * 1'024);
+	for (size_t i = 0; i < payload.size(); ++i) { payload[i] = uint8_t(i % 251); }
+	size_t received = 0, written = 0, notifications = 0;
+	bool valid = true, done = false, resumed = false;
+	Rc<StreamHandle> peer, remote;
+	Rc<Handle> timer;
+	Function<void(Status)> pump;
+	pump = [&](Status status) {
+		if (status != Status::Ok) {
+			valid = false;
+			done = true;
+			return;
+		}
+		while (written < payload.size()) {
+			auto result =
+					peer->writeSome(BytesView(payload.data() + written, payload.size() - written));
+			valid &= peer->getPendingWriteBytes() <= 4'096 && result.acceptedBytes <= 4'096;
+			written += result.acceptedBytes;
+			if (result.status == Status::ErrorBusy) {
+				valid &= peer->whenWritable([&](Status st) {
+					++notifications;
+					pump(st);
+				}) == Status::Ok;
+				return;
+			}
+			if (result.status != Status::Ok || !result.acceptedBytes) {
+				valid = false;
+				done = true;
+				return;
+			}
+		}
+		peer->shutdownWrite();
+	};
+
+	auto listener =
+			loop->listenSocket(SocketAddress::parse("127.0.0.1:0"), [&](Rc<StreamHandle> &&stream) {
+		remote = sprt::move(stream);
+		remote->read([&](BytesView bytes) {
+			valid &= resumed;
+			if (bytes.empty()) {
+				remote->shutdownWrite();
+				done = true;
+			} else {
+				valid &= received + bytes.size() <= payload.size()
+						&& __builtin_memcmp(payload.data() + received, bytes.data(), bytes.size())
+								== 0;
+				received += bytes.size();
+			}
+			return Status::Ok;
+		});
+		remote->pauseRead(); // io_uring already has a RECV in flight
+		timer = loop->schedule(TimeInterval::milliseconds(5), [&](Handle *, bool ok) {
+			if (ok) {
+				resumed = true;
+				remote->resumeRead();
+			}
+		});
+	});
+	if (listener) {
+		peer = loop->connectSocket(listener->getAddress(), [&](StreamHandle *, Status status) {
+			loop->performOnThread([&, status] {
+				if (status != Status::Ok || !peer) {
+					valid = false;
+					done = true;
+					return;
+				}
+				int smallBuffer = 1'024;
+				valid &= ::__sprt_setsockopt(SOCKET(peer->getSocket()), __SPRT_SOL_SOCKET,
+								 __SPRT_SO_SNDBUF, &smallBuffer, sizeof(smallBuffer))
+						== 0;
+				valid &= peer->setWriteWatermarks(4'096, 2'048) == Status::Ok;
+				valid &= peer->write(BytesView(payload)) == Status::ErrorBusy;
+				pump(Status::Ok);
+			}, nullptr, false);
+		});
+		drive(loop, done);
+	}
+	if (peer) {
+		peer->cancel();
+	}
+	if (remote) {
+		remote->cancel();
+	}
+	if (listener) {
+		listener->cancel();
+	}
+	if (timer) {
+		timer->cancel();
+	}
+	report(done && valid && resumed && notifications > 0 && received == payload.size()
+					&& written == received,
+			"bounded TCP write and paused in-flight receive preserve bytes and EOF", failed);
+}
+
+static void testDatagramEdges(int &failed) {
+	using namespace dispatch;
+	struct Packet {
+		Vector<uint8_t> bytes;
+		Function<void(Status)> completion;
+	};
+	__malloc_list<Packet> queue;
+	size_t pending = 3;
+	int complete = 0;
+	queue.emplace_back(
+			Packet{Vector<uint8_t>(3), [&](Status st) { complete += st == Status::Ok; }});
+	auto alive = [] { return true; };
+	dispatch::datagram_detail::drainDatagramWrites(queue, pending, 1, [](Packet &) {
+		return Status::Pending; // the same result as EAGAIN from sendmsg
+	}, alive);
+	bool retained = pending == 3 && complete == 0 && queue.size() == 1;
+	dispatch::datagram_detail::drainDatagramWrites(queue, pending, 1,
+			[](Packet &) { return Status::Ok; }, alive);
+	report(retained && pending == 0 && complete == 1 && queue.empty(),
+			"UDP EAGAIN preserves packet and credit until writable", failed);
+
+	__SPRT_MSGHDR_NAME control{};
+	control.msg_flags = __SPRT_MSG_CTRUNC;
+	int visits = 0;
+	bool completeControl = dispatch::datagram_detail::visitDatagramControl(control,
+			[&](const auto &, const uint8_t *, size_t) { ++visits; });
+	report(!completeControl && visits == 0, "UDP ancillary truncation invalidates metadata",
+			failed);
+}
+
+static void testDatagram(dispatch::Looper *loop, int &failed) {
+	using namespace dispatch;
+	bool done = false;
+	bool valid = true;
+	int received = 0, sent = 0, cancelled = 0, terminal = 0, writable = 0;
+	bool testEcn = false;
+	DatagramInfo rx;
+	rx.address = SocketAddress::parse("127.0.0.1:0");
+	rx.maxPayload = 3;
+	rx.onPacket = [&](DatagramHandle &, const DatagramPacket &packet) {
+		valid &= packet.local.port != 0 && packet.peer.port != 0 && !packet.ancillaryTruncated;
+		if (++received == 1) {
+			valid &= packet.payload.empty() && !packet.truncated;
+		}
+		if (received == 2) {
+			valid &= packet.payload.size() == 3 && packet.truncated && packet.payload[0] == 7;
+			valid &= !testEcn || packet.ecn == 2;
+			done = true;
+		} else if (received == 3) {
+			valid &= packet.payload.empty() && !packet.truncated;
+			done = true;
+		}
+	};
+	rx.completion = CompletionHandle<DatagramHandle>::create(&terminal,
+			+[](int *terminal, DatagramHandle *, uint32_t, Status) { ++*terminal; });
+	auto receiver = loop->bindDatagram(sprt::move(rx));
+	DatagramInfo tx;
+	tx.address = SocketAddress::parse("127.0.0.1:0");
+	tx.maxQueuedPackets = 2;
+	tx.maxQueuedBytes = 4;
+	tx.onPacket = [](DatagramHandle &, const DatagramPacket &) { };
+	auto sender = loop->bindDatagram(sprt::move(tx));
+	if (!report(receiver && sender, "bind two UDP endpoints", failed)) {
+		return;
+	}
+	DatagramDestination dest;
+	dest.peer = receiver->getAddress();
+	const uint8_t bytes[] = {7, 8, 9, 10};
+	auto completion = [&](Status st) {
+		if (st == Status::Ok) {
+			++sent;
+		} else if (st == Status::ErrorCancelled) {
+			++cancelled;
+		}
+	};
+	valid &= sender->send({}, dest, completion) == Status::Ok;
+	testEcn = sender->getCapabilities().ecnSend && receiver->getCapabilities().ecnReceive;
+	if (testEcn) {
+		dest.ecn = 2;
+	}
+	valid &= sender->send(BytesView(bytes, sizeof(bytes)), dest, completion) == Status::Ok;
+	valid &= sender->send({}, dest) == Status::ErrorBusy;
+	valid &= sender->getPendingPackets() == 2 && sender->getPendingBytes() == 4;
+	valid &= sender->whenWritable(4, [&](Status st) {
+		if (st == Status::Ok) {
+			++writable;
+		}
+	}) == Status::Ok;
+	drive(loop, done);
+	loop->poll();
+	report(done && valid && sent == 2 && writable == 1,
+			"UDP boundaries, truncation, packet cap and drain", failed);
+	done = false;
+	bool sendFailed = false;
+	auto broadcast = dest;
+	broadcast.ecn = -1;
+	broadcast.peer.host = "255.255.255.255";
+	bool accepted = sender->send({}, broadcast, [&](Status st) {
+		sendFailed = st != Status::Ok && st != Status::ErrorCancelled;
+	}) == Status::Ok;
+	accepted &= sender->send({}, dest) == Status::Ok;
+	drive(loop, done);
+	report(accepted && sendFailed && done && valid,
+			"UDP packet send error leaves the endpoint usable", failed);
+	valid = sender->send(BytesView(bytes, 3), dest, completion) == Status::Ok
+			&& sender->send(BytesView(bytes, 2), dest) == Status::ErrorBusy;
+	sender->cancel();
+	receiver->cancel();
+	receiver->cancel();
+	report(valid && cancelled == 1 && terminal == 1,
+			"UDP byte cap, cancelled send and single terminal completion", failed);
+}
+#endif
 
 static int runSocketSuite(dispatch::Looper *looper) {
 	int failed = 0;
@@ -634,6 +1038,18 @@ static int runSocketSuite(dispatch::Looper *looper) {
 		report(ok, "double bind on active port fails (nullptr)", failed);
 	}
 
+#if SPRT_LINUX || SPRT_MACOS
+	auto engine = looper->getQueue()->getEngine();
+	if (engine == dispatch::QueueEngine::EPoll || engine == dispatch::QueueEngine::URing
+			|| engine == dispatch::QueueEngine::KQueue) {
+		testSocketTransfer(looper, failed);
+		testAcceptCancellation(looper, failed);
+		testBoundedStream(looper, failed);
+		testDatagram(looper, failed);
+		testDatagramEdges(failed);
+	}
+#endif
+
 	return failed;
 }
 
@@ -684,6 +1100,23 @@ void performSocketTests() {
 		if (epollFailed > 0) {
 			failed += epollFailed;
 		}
+	}
+#elif SPRT_MACOS
+	if (looper->getQueue()->getEngine() != dispatch::QueueEngine::KQueue) {
+		int kqueueFailed = 0;
+		sprt::thread th([&] {
+			auto loop = dispatch::Looper::acquire(dispatch::LooperInfo{
+				.name = StringView("SocketKQueue"),
+				.workersCount = 0,
+				.engineMask = dispatch::QueueEngine::KQueue,
+			});
+			if (report(loop && loop->getQueue()->getEngine() == dispatch::QueueEngine::KQueue,
+						"acquire KQueue for socket tests", kqueueFailed)) {
+				kqueueFailed += runSocketSuite(loop);
+			}
+		});
+		th.join();
+		failed += kqueueFailed;
 	}
 #endif
 

@@ -125,6 +125,10 @@ public:
 	virtual NativeHandle getNativeHandle() const = 0;
 
 	virtual bool reset(PollFlags) = 0;
+
+protected:
+	friend struct SocketState;
+	bool _keepPollingOnError = false;
 };
 
 class SPRT_API TimerHandle : public Handle {
@@ -243,6 +247,19 @@ public:
 	SocketHandle getSocket() const;
 };
 
+// All methods and callbacks belong to the socket's queue.
+class SPRT_API DatagramHandle : public Handle {
+public:
+	const SocketAddress &getAddress() const;
+	DatagramCapabilities getCapabilities() const;
+	size_t getPendingPackets() const;
+	size_t getPendingBytes() const;
+	// Submission copies one complete packet. An accepted completion is deferred.
+	Status send(BytesView, const DatagramDestination &, Function<void(Status)> && = {});
+	// One outstanding notification. The thresholds are remaining queue capacity.
+	Status whenWritable(size_t bytes, Function<void(Status)> &&);
+};
+
 // Handle representing one stream-socket connection - either accepted by a
 // ListenHandle or created by Looper/Queue::connectSocket. All callbacks run on
 // the looper thread. The handle finalizes once both directions are finished
@@ -272,6 +289,16 @@ public:
 	// its own. Requires a stream created with `handles`.
 	Status write(BytesView data, SpanView<NativeHandle> handles);
 
+	Status setWriteWatermarks(size_t high, size_t low);
+	size_t getPendingWriteBytes() const;
+	SocketWriteResult writeSome(BytesView);
+	Status whenWritable(Function<void(Status)> &&);
+	// Synchronous accounting hook. Called after pending bytes change.
+	// Keep the observer short. Dispatch follow-up I/O after it returns.
+	void setWriteObserver(Function<void(size_t)> &&);
+	Status pauseRead();
+	Status resumeRead();
+
 	static constexpr size_t MaxPassedHandles = 16;
 
 	// Flush everything already queued, then shut down the write direction
@@ -283,6 +310,7 @@ public:
 	void setCloseCallback(Function<void(Status)> &&);
 
 	// The underlying socket descriptor (for diagnostics; owned by the handle).
+	SocketAddress getPeerAddress() const;
 	SocketHandle getSocket() const;
 };
 

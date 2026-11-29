@@ -110,6 +110,7 @@
 // nullptr. Compiles against the ENOSYS socket stubs on wasm but is never
 // invoked there.
 #include "platform/fd/SPEventSocket.cc"
+#include "platform/fd/SPEventDatagram.cc"
 
 #if SPRT_LINUX || SPRT_ANDROID
 // io_uring-native socket strategy (ACCEPT/RECV/SEND SQEs); uses helpers from

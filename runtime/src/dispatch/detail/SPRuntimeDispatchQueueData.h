@@ -148,6 +148,7 @@ struct SPRT_API QueueData : public PerformEngine {
 	// (CFRunLoop) - set up via setupSocketProbeClass().
 	HandleClass _socketListenClass;
 	HandleClass _socketStreamClass;
+	HandleClass _datagramClass;
 	HandleClass _socketProbeClass;
 
 	// Wrap an (accepted) socket into the active stream strategy: native when

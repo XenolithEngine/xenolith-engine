@@ -103,7 +103,7 @@ static void uringSubmitAccept(ListenState *state, UringSocketListenHandle *h) {
 		sqe->fd = int(state->sock);
 		sqe->addr = 0; // no peer-address output
 		sqe->addr2 = 0;
-		sqe->accept_flags = __SPRT_SOCK_NONBLOCK;
+		sqe->accept_flags = __SPRT_SOCK_NONBLOCK | (state->onAcceptToken ? __SPRT_SOCK_CLOEXEC : 0);
 		sqe->user_data = uringUserdata(h);
 	}, URingPushFlags::Submit);
 }
@@ -146,12 +146,14 @@ static void uringSubmitSend(StreamState *state, UringSocketSendHandle *send) {
 	if (state->outPos >= state->outBuf.size()) {
 		return;
 	}
+	auto count = sprt::min(state->pendingWrite(), SocketChunkSize);
+	__builtin_memcpy(state->sendChunk, state->outBuf.data() + state->outPos, count);
 	send->opInFlight = true;
 	state->sendBusy = true;
 	uringOf(state)->pushSqe({IORING_OP_SEND}, [&](io_uring_sqe *sqe, uint32_t) {
 		sqe->fd = int(state->sock);
-		sqe->addr = reinterpret_cast<uintptr_t>(state->outBuf.data() + state->outPos);
-		sqe->len = uint32_t(state->outBuf.size() - state->outPos);
+		sqe->addr = reinterpret_cast<uintptr_t>(state->sendChunk);
+		sqe->len = uint32_t(count);
 		sqe->msg_flags = __SPRT_MSG_NOSIGNAL;
 		sqe->user_data = uringUserdata(send);
 	}, URingPushFlags::Submit);
@@ -172,7 +174,8 @@ static void engageUringStream(StreamState *state) {
 	// write side is done (drain-and-discard): without a readiness HUP signal the
 	// EOF from the peer is the only way to observe the connection ending
 	if (!state->readEof
-			&& ((state->reader && !state->readStopped) || state->shutdownDone)) {
+			&& (!state->deliveringRead && !state->readPaused && !state->heldRead
+					&& ((state->reader && !state->readStopped) || state->shutdownDone))) {
 		uringSubmitRecv(state, h);
 	}
 	if (send) {
@@ -225,20 +228,11 @@ static void uringStreamNotify(UringSocketStreamHandle *h, StreamState *state, in
 	}
 	if (res == 0) {
 		state->readEof = true;
-		if (state->reader && !state->readStopped) {
-			state->readStopped = true;
-			state->reader(BytesView()); // EOF marker
-		}
-		if (!state->terminating && !state->finalized) {
-			engageUringStream(state); // may finalize via checkFinished
-		}
-		return;
+		state->heldEof = state->reader && (state->readPaused || !state->readStopped);
+	} else if (state->readPaused || !state->readStopped) {
+		state->heldRead = size_t(res);
 	}
-	if (state->reader && !state->readStopped) {
-		if (state->reader(BytesView(state->chunkBuf, size_t(res))) != Status::Ok) {
-			state->readStopped = true;
-		}
-	}
+	state->deliverHeldRead();
 	if (!state->terminating && !state->finalized) {
 		engageUringStream(state);
 	}
@@ -261,9 +255,11 @@ static void uringSendNotify(UringSocketSendHandle *send, StreamState *state, int
 		return;
 	}
 	state->outPos += size_t(res);
+	state->outputChanged();
 	if (state->outPos >= state->outBuf.size()) {
-		state->outBuf.clear();
-		state->outPos = 0;
+		state->clearOutput();
+	} else if (state->writeHigh != size_t(-1)) {
+		state->compactOutput();
 	}
 	engageUringStream(state);
 }
@@ -302,6 +298,7 @@ void setupUringSocketClasses(QueueHandleClassInfo *info, HandleClass *listenCl,
 				::__sprt_unlink(state->address.path.data());
 			}
 			state->onAccept = nullptr;
+			state->onAcceptToken = nullptr;
 			state->userRef = nullptr;
 			state->strategy = nullptr;
 		}
@@ -316,19 +313,13 @@ void setupUringSocketClasses(QueueHandleClassInfo *info, HandleClass *listenCl,
 		}
 		h->src()->mainOpInFlight = false;
 		if (state->terminating || state->finalized) {
+			if (n.result >= 0) {
+				::__sprt_closesocket(SOCKET(n.result));
+			}
 			return;
 		}
 		if (n.result >= 0) {
-			auto stream = state->qdata->makeStreamFromSocket(SocketHandle(n.result), false);
-			if (stream && state->qdata->runHandle(stream) == Status::Ok) {
-				if (state->onAccept) {
-					state->onAccept(Rc<StreamHandle>(stream.get()));
-				} else {
-					stream->cancel();
-				}
-			} else if (!stream) {
-				::__sprt_closesocket(SOCKET(n.result));
-			}
+			state->acceptSocket(SocketHandle(n.result));
 		} else if (n.result == -ECANCELED) {
 			return; // teardown in progress
 		}
@@ -373,6 +364,7 @@ void setupUringSocketClasses(QueueHandleClassInfo *info, HandleClass *listenCl,
 			const Status final = (st == Status::Done) ? state->closeStatus : st;
 			state->fireConnect(isSuccessful(final) ? Status::ErrorCancelled : final);
 			state->closeSocket();
+			state->finishOutput();
 			if (state->onClose) {
 				auto cb = sprt::move(state->onClose);
 				state->onClose = nullptr;

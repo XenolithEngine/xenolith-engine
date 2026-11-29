@@ -67,7 +67,7 @@ struct SPRT_API SocketState : public Ref {
 	// Create + run the inner poller with the current `interest` (called from the
 	// handle's runFn). Returns false when the backend has no _socketPoll or the
 	// poller could not be armed.
-	bool startPoller(CompletionHandle<PollHandle> &&);
+	bool startPoller(CompletionHandle<PollHandle> &&, bool keepPollingOnError = false);
 
 	// Switch the poller's interest set. Safe to call from inside a notify
 	// callback: the actual reset is deferred through QueueData::perform then.
@@ -87,6 +87,8 @@ struct SPRT_API SocketState : public Ref {
 struct SPRT_API ListenState : public SocketState {
 	SocketAddress address; // resolved address (actual port after getsockname)
 	ListenInfo::AcceptCallback onAccept;
+	Function<void(AcceptedSocket &&)> onAcceptToken;
+	void acceptSocket(SocketHandle);
 	// the listener's terminal completion, carried from prepareListenState to the
 	// strategy factory that builds the handle (Handle::init consumes it)
 	ListenInfo::Completion pendingCompletion;
@@ -118,6 +120,24 @@ struct SPRT_API StreamState : public SocketState {
 	void (*engageFn)(StreamState *) = nullptr;
 	Vector<uint8_t> outBuf;
 	size_t outPos = 0;
+	size_t writeHigh = size_t(-1);
+	size_t writeLow = 0;
+	size_t reportedPending = 0;
+	Function<void(size_t)> writeObserver;
+	Function<void(Status)> writable;
+	bool writableScheduled = false;
+	bool readPaused = false;
+	bool managedRead = false;
+	size_t heldRead = 0;
+	bool heldEof = false;
+	bool deliveringRead = false;
+	size_t pendingWrite() const { return outBuf.size() - outPos; }
+	void outputChanged();
+	void finishOutput();
+	void compactOutput();
+	void clearOutput();
+	void deliverHeldRead();
+
 	bool connecting = false; // non-blocking connect still in flight
 	bool connectFired = false;
 	bool readEof = false; // peer closed its write side
@@ -128,6 +148,9 @@ struct SPRT_API StreamState : public SocketState {
 	Status closeStatus = Status::Done;
 
 	uint8_t chunkBuf[SocketChunkSize];
+#if SPRT_LINUX || SPRT_ANDROID
+	uint8_t sendChunk[SocketChunkSize];
+#endif
 
 	virtual ~StreamState();
 

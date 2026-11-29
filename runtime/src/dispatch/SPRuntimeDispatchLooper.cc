@@ -259,6 +259,25 @@ Rc<ListenHandle> Looper::listenSocket(const SocketAddress &addr,
 	return _data->queue->listenSocket(addr, sprt::move(onAccept), ref);
 }
 
+Rc<StreamHandle> Looper::adoptSocket(AcceptedSocket &&socket, Status *status) {
+	if (getIfExists() != this) {
+		AcceptedSocket rejected(sprt::move(socket));
+		if (status) { *status = Status::ErrorNotPermitted; }
+		return nullptr;
+	}
+	return _data->queue->adoptSocket(sprt::move(socket), status);
+}
+
+Rc<DatagramHandle> Looper::bindDatagram(DatagramInfo &&info, Ref *ref) {
+	if (getIfExists() != this) {
+		if (info.completion.fn) {
+			info.completion.fn(info.completion.userdata, nullptr, 0, Status::ErrorNotPermitted);
+		}
+		return nullptr;
+	}
+	return _data->queue->bindDatagram(sprt::move(info), ref);
+}
+
 Rc<StreamHandle> Looper::connectSocket(ConnectInfo &&info, Ref *ref) {
 	return _data->queue->connectSocket(move(info), ref);
 }

@@ -177,6 +177,9 @@ public:
 	// the completion fires exactly once - Status::Ok when established, the error
 	// otherwise (possibly synchronously, before this method returns). Reads and
 	// writes may be issued on the returned handle right away.
+	Rc<StreamHandle> adoptSocket(AcceptedSocket &&, Status * = nullptr);
+	Rc<DatagramHandle> bindDatagram(DatagramInfo &&, Ref * = nullptr);
+
 	Rc<StreamHandle> connectSocket(ConnectInfo &&, Ref * = nullptr);
 
 	// Convenience form: `onConnect` receives the connect result. Uses the Handle

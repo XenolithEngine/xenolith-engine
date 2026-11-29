@@ -180,9 +180,9 @@ PoolCtxInfo info() { return get_stack().info(); }
 
 void push(pool_t *p, const char *source) { return get_stack().push(p, source); }
 
-void push(pool_t *p, uint32_t tag, const void *ptr, const char *source) {
-	set_pool_info(p, tag, ptr);
-	return get_stack().push(p, tag, ptr, source);
+void push(pool_t *p, PoolCtxInfo &&info) {
+	set_pool_info(p, info.tag, info.ptr);
+	return get_stack().push(p, info.tag, info.ptr, info.source);
 }
 
 void pop(pool_t *p, const char *source) { return get_stack().pop(p, source); }

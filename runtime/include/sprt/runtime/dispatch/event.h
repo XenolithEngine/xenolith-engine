@@ -41,6 +41,7 @@ class FileHandle;
 class WatchHandle;
 class AddressWaitHandle;
 class ListenHandle;
+class DatagramHandle;
 class StreamHandle;
 
 struct BufferChain;
@@ -228,12 +229,69 @@ struct SPRT_API SocketAddress {
 	String host; // numeric IPv4/IPv6 text (no brackets); empty = loopback
 	String path; // unix path; leading '@' marks the abstract namespace
 	uint16_t port = 0;
+	uint32_t scopeId = 0;
 
 	static SocketAddress parse(StringView);
 
 	bool isValid() const { return family != Family::None; }
 
 	String description() const;
+};
+
+// An accepted socket before it is registered on any queue.
+class SPRT_API AcceptedSocket {
+public:
+	AcceptedSocket() = default;
+	~AcceptedSocket();
+	AcceptedSocket(AcceptedSocket &&) noexcept;
+	AcceptedSocket &operator=(AcceptedSocket &&) noexcept;
+	AcceptedSocket(const AcceptedSocket &) = delete;
+	AcceptedSocket &operator=(const AcceptedSocket &) = delete;
+	explicit operator bool() const { return _socket != InvalidSocket; }
+
+private:
+	friend struct ListenState;
+	friend class Queue;
+	SocketHandle _socket = InvalidSocket;
+	bool _handles = false;
+};
+
+struct SocketWriteResult {
+	Status status = Status::Ok;
+	size_t acceptedBytes = 0;
+};
+
+struct DatagramCapabilities {
+	bool packetInfo = false;
+	bool ecnReceive = false;
+	bool ecnSend = false;
+};
+
+struct DatagramPacket {
+	// Valid during onPacket. Copy the data before retaining it.
+	BytesView payload;
+	SocketAddress peer;
+	SocketAddress local;
+	uint32_t interfaceIndex = 0;
+	int8_t ecn = -1; // -1 means unavailable or unspecified, 0..3 are the IP ECN bits
+	bool truncated = false;
+	bool ancillaryTruncated = false;
+};
+
+struct DatagramDestination {
+	SocketAddress peer;
+	SocketAddress source;
+	uint32_t interfaceIndex = 0;
+	int8_t ecn = -1; // -1 means unavailable or unspecified, 0..3 are the IP ECN bits
+};
+
+struct DatagramInfo {
+	SocketAddress address;
+	size_t maxPayload = 65'507;
+	size_t maxQueuedPackets = 1'024;
+	size_t maxQueuedBytes = 4 * 1'024 * 1'024;
+	Function<void(DatagramHandle &, const DatagramPacket &)> onPacket;
+	CompletionHandle<DatagramHandle> completion;
 };
 
 // Parameters for Looper/Queue::listenSocket.
@@ -254,6 +312,8 @@ struct SPRT_API ListenInfo {
 	AcceptCallback onAccept;
 	Completion completion;
 	bool handles = false;
+	// Alternative to onAccept. No stream is registered until the caller adopts the token.
+	Function<void(AcceptedSocket &&)> onAcceptToken;
 };
 
 // Parameters for Looper/Queue::connectSocket.
