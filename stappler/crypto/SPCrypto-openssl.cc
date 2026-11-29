@@ -554,7 +554,11 @@ static bool OpenSSL_initSPGost() {
 
 		ENGINE_register_all_complete();
 		SP_ERR_load_GOST_strings();
+		ENGINE_finish(e);
 		return true;
+	}
+	if (e) {
+		ENGINE_finish(e);
 	}
 #pragma GCC diagnostic pop
 	return false;
@@ -585,6 +589,16 @@ static BackendCtx s_openSSLCtx = {
 	.finalize = [] (BackendCtx &ctx) {
 		if (s_opensslHasGost) {
 			SP_ERR_unload_GOST_strings();
+		}
+		if (s_ossl_Engine) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+			ENGINE_unregister_pkey_meths(s_ossl_Engine);
+			// The EVP registry owns the methods registered with EVP_PKEY_meth_add0.
+			ENGINE_set_pkey_meths(s_ossl_Engine, nullptr);
+			ENGINE_free(s_ossl_Engine);
+#pragma GCC diagnostic pop
+			s_ossl_Engine = nullptr;
 		}
 		OPENSSL_cleanup();
 	},

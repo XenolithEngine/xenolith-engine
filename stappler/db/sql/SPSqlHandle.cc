@@ -167,8 +167,8 @@ db::User *SqlHandle::authorizeUser(const db::Auth &auth, const StringView &iname
 		}
 
 		query.clear();
-		auto &audit = query.insert("__login").fields("user", "name", "password", "date",
-				"success", "addr", "host", "path");
+		auto audit = query.insert("__login");
+		audit.fields("user", "name", "password", "date", "success", "addr", "host", "path");
 		// The legacy column is NOT NULL. Audit entries never copy the verifier.
 		Bytes placeholder(1, 0);
 		if (req) {
