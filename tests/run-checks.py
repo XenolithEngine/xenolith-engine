@@ -448,6 +448,18 @@ def quic_jobs():
                 probe, "--host", host], requires=required, required=True, timeout=120)]
 
 
+def h3_jobs():
+    host = binary("tests/webserver/host", "webserver-host")
+    curl = binary("tests/thirdparty", "thirdpartytest")
+    if "-apple-macosx" in TARGET and not os.path.exists(curl):
+        curl += ".app/Contents/MacOS/thirdpartytest"
+    python = os.environ.get("WS_QUIC_PYTHON", os.path.join(
+        ROOT, "tests/webserver/stappler-build/h3-venv/bin/python"))
+    required = next((path for path in (python, host, curl) if not os.path.exists(path)), host)
+    return [Job("webserver-h3", [python, os.path.join(ROOT, "tests/webserver/h3_check.py"),
+                host, "--curl", curl], requires=required, required=True, timeout=160)]
+
+
 def generated_jobs(paths=None):
     """The generator checks, all of them or those a change under `paths` owes."""
     return [Job(name, [binary(*XLKDL)] + args) for name, args, owners in GENERATED
@@ -479,7 +491,7 @@ def plan(args):
     if args.tier == "console":
         return cli_jobs(console_only=True), "the console harnesses, no window"
     if args.tier == "full":
-        return (cli_jobs(gate=True) + quic_jobs() + tls_jobs() + db_jobs() + auth_jobs() + resource_jobs() + generated_jobs() + window_jobs(window_scripts()),
+        return (cli_jobs(gate=True) + quic_jobs() + h3_jobs() + tls_jobs() + db_jobs() + auth_jobs() + resource_jobs() + generated_jobs() + window_jobs(window_scripts()),
                 "the gate")
     if args.tier == "suite":
         jobs = []
@@ -498,6 +510,8 @@ def plan(args):
                 jobs += tls_jobs()
             elif n == "webserver-quic":
                 jobs += quic_jobs()
+            elif n == "webserver-h3":
+                jobs += h3_jobs()
             elif n == "webserver":
                 jobs += cli_jobs(names={"webservertest"})
             elif n in ("generated", "xlkdl"):
@@ -529,6 +543,10 @@ def plan(args):
             "tests/webserver/requirements-h3.in", "tests/webserver/requirements-h3.lock")
            for p in all_paths):
         generated += quic_jobs()
+    if any(p.startswith(("stappler/webserver/", "tests/webserver/host/", "tests/webserver/h3_check",
+                         "tests/webserver/requirements-h3", "tests/thirdparty/lib/curl.cpp"))
+           for p in all_paths):
+        generated += h3_jobs()
     if any(p.startswith(("stappler/webserver/", "stappler/db/", "tests/webserver/host/",
                          "tests/webserver/resource_check.py")) for p in all_paths):
         generated += resource_jobs()

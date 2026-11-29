@@ -598,8 +598,16 @@ static bool decode(const Json &json, ServerConfig &config) {
 			|| !positive("httpBufferedBody", config.http.bufferedBody)
 			|| !positive("httpServerBufferedBody", config.http.serverBufferedBody)
 			|| !positive("httpWireBody", config.http.wireBody)
-			|| !positive("httpBody", config.http.body)) {
+			|| !positive("httpBody", config.http.body)
+			|| !positive("h3RequestStreams", config.http3.requestStreams)) {
 		return false;
+	}
+	for (auto [key, limit] : {sprt::pair{"h3QpackCapacity", &config.http3.qpackCapacity},
+				 sprt::pair{"h3QpackBlockedStreams", &config.http3.qpackBlockedStreams}}) {
+		if (limits.hasValue(key)) {
+			if (!limits.isInteger(key) || limits.getInteger(key) < 0) { return false; }
+			*limit = size_t(limits.getInteger(key));
+		}
 	}
 	auto workers = [&](const char *key, WorkerConfig &group) {
 		if (!json.hasValue(key)) {
@@ -799,9 +807,12 @@ static bool decode(const Json &json, ServerConfig &config) {
 		auto protocol = entry.getString("protocol");
 		if (protocol.empty() || protocol == "tcp") {
 			e.protocol = EndpointProtocol::Tcp;
-		} else if (protocol == "http" || protocol == "https" || protocol == "quic-test") {
+		} else if (protocol == "http" || protocol == "https" || protocol == "http3" || protocol == "quic-test") {
 			e.protocol = protocol == "quic-test" ? EndpointProtocol::Datagram
+					: protocol == "http3" ? EndpointProtocol::Http3
 					: protocol == "http" ? EndpointProtocol::Http : EndpointProtocol::Https;
+			e.advertiseHttp3Endpoint = entry.getString("advertiseHttp3Endpoint");
+			e.sharePortWithHttps = entry.getString("sharePortWithHttps");
 			if (protocol != "quic-test" && !entry.isArray("hosts")) {
 				return false;
 			}
@@ -811,7 +822,8 @@ static bool decode(const Json &json, ServerConfig &config) {
 				}
 				e.httpHosts.emplace_back(id.getString());
 			}
-			if (e.protocol == EndpointProtocol::Https || protocol == "quic-test") {
+			if (e.protocol == EndpointProtocol::Https || e.protocol == EndpointProtocol::Http3
+					|| protocol == "quic-test") {
 				auto &tls = entry.getValue("tls");
 				if (!tlsBinding(tls.getValue("default"), e.tls.fallback)
 						|| (tls.hasValue("sni") && !tls.isDictionary("sni"))) {
@@ -826,9 +838,7 @@ static bool decode(const Json &json, ServerConfig &config) {
 					e.tls.names.emplace_back(sprt::move(named));
 				}
 			}
-		} else if (protocol == "http3") {
-			e.protocol = EndpointProtocol::Http3;
-		} else if (protocol == "datagram") {
+				} else if (protocol == "datagram") {
 			e.protocol = EndpointProtocol::Datagram;
 		} else {
 			return false;
@@ -987,7 +997,7 @@ int main(int argc, const char **argv) {
 				e.setString(endpoint.address, "address");
 				e.setInteger(endpoint.port, "port");
 				bool udp = endpoint.protocol == EndpointProtocol::Datagram;
-				e.setString(udp ? "datagram" : (endpoint.protocol == EndpointProtocol::Http ? "http"
+				e.setString(endpoint.protocol == EndpointProtocol::Http3 ? "http3" : udp ? "datagram" : (endpoint.protocol == EndpointProtocol::Http ? "http"
 						: (endpoint.protocol == EndpointProtocol::Https ? "https" : "tcp")),
 						"protocol");
 				if (udp) {

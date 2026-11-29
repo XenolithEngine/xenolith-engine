@@ -73,6 +73,9 @@ static const TestCase s_tests[] = {
 	{"curl_multi", &performCurlMultiTest, TestDefault},
 	// curl over TLS, against an in-process OpenSSL server on loopback
 	{"curl_tls_loopback", &performCurlTlsLoopbackTest, TestSockets},
+#if SPRT_LINUX || SPRT_MACOS
+	{"curl_h3_loopback", &performCurlH3LoopbackTest, TestSockets},
+#endif
 	// curl over TLS, against the public internet
 	{"curl_https", &performCurlHttpsTest, TestNetwork},
 #endif

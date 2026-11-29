@@ -74,10 +74,11 @@ MODULE_THIRDPARTY_CURL_DEPENDS_ON := thirdparty_openssl
 # -DNGHTTP3_STATICLIB -DNGTCP2_STATICLIB, see runtime/toolchains/common/curl.mk).
 MODULE_THIRDPARTY_CURL_FLAGS := -DCURL_STATICLIB -DNGHTTP3_STATICLIB -DNGTCP2_STATICLIB
 
-# IDN: the runtime implements the libidn2 C ABI itself (runtime/src/idn), on every
-# target, so nothing is linked here. Linking the sysroot libidn2.a as well would be
-# a duplicate definition of idn2_lookup_u8 and friends - it only ever worked because
-# archive members are pulled in lazily.
+# Some macOS curl builds use the system ICU IDN API. Curl builds using libidn2
+# instead resolve that ABI through the runtime.
+ifneq ($(filter Darwin MacOS,$(TARGET_SYSTEM)),)
+MODULE_THIRDPARTY_CURL_LIBS += -licucore
+endif
 
 $(call define_module, thirdparty_curl, MODULE_THIRDPARTY_CURL)
 

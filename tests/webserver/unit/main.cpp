@@ -1162,12 +1162,9 @@ int main(int argc, const char **argv) {
 		config = makeConfig();
 		config.execution = ExecutionMode::LogicWorker;
 		failedStart(loop, results, sprt::move(config), Error::InvalidConfig);
-		for (auto protocol :
-				{EndpointProtocol::Http3}) {
-			config = makeConfig();
-			config.endpoints[0].protocol = protocol;
-			failedStart(loop, results, sprt::move(config), Error::MissingCapability);
-		}
+		config = makeConfig();
+		config.endpoints[0].protocol = EndpointProtocol::Http3;
+		failedStart(loop, results, sprt::move(config), Error::InvalidConfig);
 		History history;
 		failedStart(loop, results, makeConfig(&history, true), Error::IoError);
 		results.check(history.events == Vector<int>({1, 2, -1}) && history.scoped,

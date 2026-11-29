@@ -122,6 +122,7 @@ void performCurlMultiTest();
 
 // curl over a loopback TLS server built from the OpenSSL that curl links to
 void performCurlTlsLoopbackTest();
+void performCurlH3LoopbackTest();
 
 // curl against the public internet
 void performCurlHttpsTest();

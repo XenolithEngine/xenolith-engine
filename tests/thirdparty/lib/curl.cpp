@@ -811,6 +811,51 @@ void performCurlTlsLoopbackTest() {
 	ERR_clear_error();
 }
 
+#if SPRT_LINUX || SPRT_MACOS
+void performCurlH3LoopbackTest() {
+	auto port = getenv("WS_CURL_PORT");
+	auto ca = getenv("WS_CURL_CA");
+	if (!port || !ca) {
+		skip("curl_h3_loopback", "set WS_CURL_PORT and WS_CURL_CA to a running fixture");
+		return;
+	}
+	auto info = curl_version_info(CURLVERSION_NOW);
+	check(info && (info->features & CURL_VERSION_HTTP3), "SDK curl supports HTTP/3");
+	auto curl = curl_easy_init();
+	if (!curl) {
+		fail("curl_easy_init", "returned null");
+		return;
+	}
+	char url[96];
+	snprintf(url, sizeof(url), "https://127.0.0.1:%s/", port);
+	Buffer body;
+	curl_easy_setopt(curl, CURLOPT_URL, url);
+	curl_easy_setopt(curl, CURLOPT_CAINFO, ca);
+	curl_easy_setopt(curl, CURLOPT_PROXY, "");
+	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, long(CURL_HTTP_VERSION_3ONLY));
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &writeToBuffer);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 15000L);
+	auto result = curl_easy_perform(curl);
+	if (result != CURLE_OK) { printf("       %s\n", curl_easy_strerror(result)); }
+	checkInt("curl HTTP/3-only transfer", result, CURLE_OK);
+	long version = 0, status = 0;
+	curl_easy_getinfo(curl, CURLINFO_HTTP_VERSION, &version);
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+	checkInt("negotiated HTTP version", version, CURL_HTTP_VERSION_3);
+	checkInt("HTTP response status", status, 200);
+	checkStr("HTTP/3 response body", body.c_str(), "primary");
+	curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+	body.clear();
+	checkInt("HTTP/3 HEAD transfer", curl_easy_perform(curl), CURLE_OK);
+	curl_off_t length = -1;
+	curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length);
+	checkInt("HEAD representation length", length, 7);
+	checkInt("HEAD body is empty", body.size, 0);
+	curl_easy_cleanup(curl);
+}
+#endif
+
 //
 // curl against the public internet (opt-in)
 //

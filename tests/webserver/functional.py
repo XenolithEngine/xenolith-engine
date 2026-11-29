@@ -371,10 +371,10 @@ def main():
     invalid_hosts = http_settings()
     invalid_hosts["httpHosts"]["secondary"] = ["ONE.TEST:80"]
     reject(binary, invalid_hosts, 1)
-    for protocol in ("http3",):
-        settings = config()
-        settings["endpoints"][0]["protocol"] = protocol
-        reject(binary, settings, 4)
+    missing_h3_tls = http_settings()
+    missing_h3_tls["endpoints"][0].update(
+        protocol="http3", tls={"default": {"host": "primary", "identity": "missing"}})
+    reject(binary, missing_h3_tls, 1)
     reject(binary, dict(endpoints=[]), 1)  # InvalidConfig
     settings = config()
     settings["endpoints"].append(dict(settings["endpoints"][0]))

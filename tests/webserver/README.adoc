@@ -230,10 +230,8 @@ uv pip compile tests/webserver/requirements-h3.in --python python3 \
 Review changed versions and hashes before committing. The universal lock records
 Python-version markers; installation needs only the matching wheels for the host.
 
-The initial lock was installed with hash verification on Linux CPython 3.14.
-An aioquic HTTP/3 client was initialized and generated its first QUIC datagram
-without sending network traffic. This validates the client environment, not
-interoperability with the future server.
+The lock was verified with hash checking on Linux CPython 3.14. The HTTP/3
+suite uses Brotli from the same lock to validate request and response bodies.
 
 
 == Resource API and files
@@ -269,3 +267,27 @@ CID rotation, a change of UDP source port through a local relay, packet
 impairments, TLS failures and shutdown. Run `suite webserver-quic` with
 `WS_TEST_BACKEND=epoll`, `WS_TEST_BACKEND=uring` or
 `WS_TEST_BACKEND=kqueue` on the matching platform.
+
+
+== HTTP/3 через встроенный сервер
+
+Хост принимает протокол `http3` с теми же полями TLS и списком хостов,
+что и HTTPS. Для общего эфемерного порта используйте
+`sharePortWithHttps` на HTTP/3 endpoint и `advertiseHttp3Endpoint` на HTTPS.
+Настройки `limits` принимают `h3RequestStreams`, `h3QpackCapacity` и
+`h3QpackBlockedStreams`.
+
+Соберите хост и обычный профиль `tests/thirdparty`, затем установите
+зависимости из `requirements-h3.lock` и запустите проверку.
+
+[source,sh]
+----
+tests/run-checks.py suite webserver-h3
+WS_TEST_BACKEND=epoll tests/run-checks.py suite webserver-h3
+WS_TEST_BACKEND=uring tests/run-checks.py suite webserver-h3
+----
+
+Скрипт поднимает TCP и UDP на loopback. Он использует aioquic и SDK curl
+с `CURL_HTTP_VERSION_3ONLY`, проверяет сертификат, ALPN, параллельные потоки,
+trailers, сжатие, общий вход HTTPS/HTTP/3, Resource API, загрузку файлов
+и GOAWAY. На macOS те же проверки запускаются с `WS_TEST_BACKEND=kqueue`.
