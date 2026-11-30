@@ -79,6 +79,18 @@ BUILD_TYPE_LDFLAGS_DEBUG += -gsplit-dwarf
 endif # riscv64/e2k
 endif # ($(TARGET_SYSTEM),Linux)
 
+# Offline crash symbols use one DWARF 4 image for both optimized and debug builds.
+ifeq ($(TARGET_SYSTEM):$(CRASH_SYMBOLS),Linux:1)
+ifneq (,$(filter x86_64 aarch64,$(TARGET_ARCH)))
+BUILD_TYPE_CFLAGS_DEBUG += -gdwarf-4 -gno-split-dwarf
+BUILD_TYPE_CXXFLAGS_DEBUG += -gdwarf-4 -gno-split-dwarf
+BUILD_TYPE_LDFLAGS_DEBUG += -gno-split-dwarf -Wl,--build-id=sha1
+BUILD_TYPE_CFLAGS_RELEASE += -g -gdwarf-4 -funwind-tables
+BUILD_TYPE_CXXFLAGS_RELEASE += -g -gdwarf-4 -funwind-tables
+BUILD_TYPE_LDFLAGS_RELEASE += -Wl,--build-id=sha1
+endif
+endif
+
 BUILD_TYPE_CFLAGS_COVERAGE := -g -fprofile-arcs -ftest-coverage
 BUILD_TYPE_CXXFLAGS_COVERAGE := -g -fprofile-arcs -ftest-coverage
 BUILD_TYPE_LDFLAGS_COVERAGE := -fprofile-arcs -ftest-coverage

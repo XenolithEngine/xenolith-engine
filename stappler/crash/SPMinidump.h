@@ -64,6 +64,9 @@ public:
 	// On failure the previous dump remains available.
 	bool open(DumpInput);
 	bool readMemory(uint64_t address, uint8_t *, size_t size) const;
+	// Returns the number of contiguous bytes available for a single read.
+	uint64_t memoryAvailable(uint64_t address) const;
+	mem_std::Vector<MemoryRange> getMemoryRanges() const;
 
 	Architecture getArchitecture() const { return _architecture; }
 	Platform getPlatform() const { return _platform; }
@@ -108,6 +111,23 @@ private:
 	mem_std::Vector<StoredRange> _memory;
 	mem_std::Vector<StoredRange> _wideMemory;
 };
+
+struct StackFrame {
+	uint64_t pc = 0;
+	uint64_t sp = 0;
+	uint64_t moduleOffset = 0;
+	mem_std::String module;
+	mem_std::String function;
+	mem_std::String source;
+	uint32_t line = 0;
+};
+
+struct StackTrace {
+	mem_std::Vector<StackFrame> frames;
+	mem_std::String reason;
+};
+
+SP_PUBLIC StackTrace unwindLinux(const Minidump &, uint32_t thread, StringView symbolRoot);
 
 } // namespace stappler::crash
 

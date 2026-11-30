@@ -354,6 +354,17 @@ bool Minidump::parseMemory(Location loc, bool wide) {
 			base += range.range.size;
 		}
 	}
+	if (wide) {
+		sprt::sort(list.begin(), list.end(), [](const StoredRange &a, const StoredRange &b) {
+			return a.range.address < b.range.address;
+		});
+		for (size_t i = 1; i < list.size(); ++i) {
+			if (list[i - 1].range.address + list[i - 1].range.size > list[i].range.address) {
+				return false;
+			}
+		}
+	}
+
 	return true;
 }
 
@@ -385,6 +396,37 @@ bool Minidump::parseRegions(Location loc) {
 		_regions.emplace_back(region);
 	}
 	return true;
+}
+
+mem_std::Vector<MemoryRange> Minidump::getMemoryRanges() const {
+	mem_std::Vector<MemoryRange> result;
+	for (const auto *list : {&_wideMemory, &_memory}) {
+		for (const auto &item : *list) { result.emplace_back(item.range); }
+	}
+	sprt::sort(result.begin(), result.end(),
+			[](const MemoryRange &a, const MemoryRange &b) { return a.address < b.address; });
+	size_t count = 0;
+	for (auto item : result) {
+		if (count && item.address <= result[count - 1].address + result[count - 1].size) {
+			auto &previous = result[count - 1];
+			previous.size = sprt::max(previous.size, item.address + item.size - previous.address);
+		} else {
+			result[count++] = item;
+		}
+	}
+	result.resize(count);
+	return result;
+}
+
+uint64_t Minidump::memoryAvailable(uint64_t address) const {
+	for (const auto *list : {&_wideMemory, &_memory}) {
+		for (const auto &item : *list) {
+			if (address >= item.range.address && address - item.range.address < item.range.size) {
+				return item.range.size - (address - item.range.address);
+			}
+		}
+	}
+	return 0;
 }
 
 bool Minidump::readMemory(uint64_t address, uint8_t *dst, size_t size) const {
