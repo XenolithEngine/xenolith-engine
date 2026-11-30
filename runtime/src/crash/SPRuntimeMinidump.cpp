@@ -230,6 +230,7 @@ bool Writer::run() {
 	uint8_t exception[168] = {};
 	put(exception, snapshot.exception.threadId, 4);
 	put(exception + 8, snapshot.exception.code, 4);
+	put(exception + 12, snapshot.exception.flags, 4);
 	put(exception + 24, snapshot.exception.instruction, 8);
 	put(exception + 32, snapshot.exception.parameters.size(), 4);
 	for (size_t i = 0; i < snapshot.exception.parameters.size(); ++i) {

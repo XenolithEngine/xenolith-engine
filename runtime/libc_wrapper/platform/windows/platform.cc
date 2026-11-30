@@ -762,7 +762,7 @@ bool initAppContainer(StringView appConfigBundleName, StringView appConfigName) 
 	}
 }
 
-static BOOL spawnSelf(STARTUPINFOEXW &startup, PROCESS_INFORMATION &process,
+BOOL spawnSelf(STARTUPINFOEXW &startup, PROCESS_INFORMATION &process,
 		wchar_t *commandLine, bool inheritHandles) {
 	wchar_t path[32'768];
 	auto length = GetModuleFileNameW(nullptr, path, sizeof(path) / sizeof(path[0]));

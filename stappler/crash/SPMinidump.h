@@ -56,6 +56,7 @@ struct ExceptionInfo {
 	uint64_t instruction = 0;
 	Registers registers;
 	mem_std::Vector<uint64_t> parameters;
+	uint32_t flags = 0;
 };
 
 class SP_PUBLIC Minidump {

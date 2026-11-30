@@ -303,6 +303,7 @@ bool Minidump::parseException(Location loc) {
 	}
 	_exception.threadId = uint32_t(get(data, 4));
 	_exception.code = uint32_t(get(data + 8, 4));
+	_exception.flags = uint32_t(get(data + 12, 4));
 	_exception.instruction = get(data + 24, 8);
 	auto n = get(data + 32, 4);
 	if (n > 15 || !readRegisters({get(data + 164, 4), get(data + 160, 4)}, _exception.registers)) {

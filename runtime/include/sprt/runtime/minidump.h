@@ -112,6 +112,7 @@ struct Exception {
 	uint32_t code = 0;
 	uint64_t instruction = 0;
 	SpanView<uint64_t> parameters;
+	uint32_t flags = 0;
 };
 
 struct Snapshot {

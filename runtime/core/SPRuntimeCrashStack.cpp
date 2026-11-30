@@ -12,13 +12,23 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+#include <sprt/wrappers/windows/dl_api.h>
+#endif
 
 namespace sprt {
+
+#if (SPRT_LINUX && defined(__GLIBC__)) \
+		|| (SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64)
+namespace {
+atomic<bool> s_enabled{false};
+}
+#endif
 
 #if SPRT_LINUX && defined(__GLIBC__)
 namespace {
 constexpr size_t StackSize = 128 * 1'024;
-atomic<bool> s_enabled{false};
+
 struct Stack {
 	void *mapping = nullptr;
 	size_t length = 0;
@@ -30,7 +40,8 @@ thread_local Stack t_stack;
 
 namespace crash {
 SPRT_API void setThreadStacksEnabled(bool enabled) {
-#if SPRT_LINUX && defined(__GLIBC__)
+#if (SPRT_LINUX && defined(__GLIBC__)) \
+		|| (SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64)
 	s_enabled.store(enabled, memory_order_release);
 #endif
 }
@@ -73,6 +84,15 @@ bool registerCrashThread() {
 	}
 	t_stack = {memory, size, previous};
 	return true;
+#elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+	if (!s_enabled.load(memory_order_acquire)) {
+		return false;
+	}
+	ULONG size = 64 * 1'024;
+	using StackGuarantee = BOOL (WINAPI *)(PULONG);
+	auto proc = reinterpret_cast<StackGuarantee>(
+			GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadStackGuarantee"));
+	return proc && proc(&size);
 #else
 	return false;
 #endif

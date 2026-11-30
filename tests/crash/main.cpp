@@ -164,6 +164,34 @@ uint32_t get32(const uint8_t *value) {
 }
 
 #if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+[[clang::noinline]] void overflowWindows(unsigned depth) {
+	volatile unsigned char page[4'096];
+	page[0] = depth;
+	if (depth != 0) {
+		overflowWindows(depth - 1);
+	}
+	page[1] = page[0];
+}
+
+int crashWindows(sprt::StringView scenario) {
+	if (scenario == "worker-overflow") {
+		auto thread = CreateThread(nullptr, 0, +[](void *) -> DWORD {
+			sprt::registerCrashThread();
+			overflowWindows(65'536);
+			return 0;
+		}, nullptr, 0, nullptr);
+		if (!thread) {
+			return 2;
+		}
+		WaitForSingleObject(thread, 10'000);
+		CloseHandle(thread);
+		return 2;
+	}
+	auto bad = reinterpret_cast<volatile uint32_t *>(uintptr_t(0x10));
+	*bad = 42;
+	return 2;
+}
+
 bool emitNativeWindows(const char *path) {
 	auto base = reinterpret_cast<const uint8_t *>(GetModuleHandleW(nullptr));
 	if (!base) {
@@ -588,6 +616,9 @@ int main(int argc, const char *argv[]) {
 		}
 #endif
 #if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+		if (argc == 3 && sprt::StringView(argv[1]) == "--crash-windows") {
+			return crashWindows(argv[2]);
+		}
 		if (argc == 3 && sprt::StringView(argv[1]) == "--emit-native-windows") {
 			return emitNativeWindows(argv[2]) ? 0 : 1;
 		}

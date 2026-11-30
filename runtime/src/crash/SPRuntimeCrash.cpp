@@ -45,6 +45,10 @@
 #include <unistd.h>
 #endif
 
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+#include "SPRuntimeCrashWindows.cc"
+#endif
+
 namespace sprt {
 namespace {
 
@@ -1129,6 +1133,8 @@ bool tryRunSelfRole(int argc, const char *const argv[], int &resultCode) {
 			::_exit(runCollector());
 		}
 		resultCode = 2;
+#elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+		resultCode = crash::windows::runCollector(argc, argv);
 #else
 		resultCode = 2;
 #endif
@@ -1138,6 +1144,9 @@ bool tryRunSelfRole(int argc, const char *const argv[], int &resultCode) {
 	if (argc > 0 && argv) {
 		s_state.entry = true;
 	}
+#endif
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+	crash::windows::setEntry(argc > 0 && argv);
 #endif
 	return false;
 }
@@ -1275,6 +1284,8 @@ void initializeCapture(const CrashConfig &config) {
 	}
 	s_state.enabled = true;
 	s_state.armed.store(true, memory_order_release);
+#elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+	windows::initialize(config);
 #endif
 }
 
@@ -1293,6 +1304,8 @@ void terminateCapture() {
 	}
 	s_state.enabled = false;
 	releaseCapture();
+#elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+	windows::terminate();
 #endif
 }
 
