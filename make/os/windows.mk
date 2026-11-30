@@ -30,8 +30,12 @@ OSTYPE_CONFIG_FLAGS := WIN32
 OSTYPE_CFLAGS := -Wall -D_MT -Wno-vla-cxx-extension -Wno-microsoft-include -Wno-unused-command-line-argument
 
 ifeq ($(RELEASE),1)
-OSTYPE_CFLAGS +=
+ifeq ($(CRASH_SYMBOLS),1)
+OSTYPE_CFLAGS += -g -gcodeview
+OSTYPE_LDFLAGS := -g
+else
 OSTYPE_LDFLAGS :=
+endif
 else
 OSTYPE_CFLAGS += -g -gcodeview
 OSTYPE_LDFLAGS := -g

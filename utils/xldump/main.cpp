@@ -99,6 +99,13 @@ int execute(const Minidump &dump, int argc, const char *argv[]) {
 		__sprt_printf("architecture %s\nplatform 0x%x\nexception %u thread %u pc 0x%llx\n",
 				dump.getArchitecture() == Architecture::Arm64 ? "aarch64" : "x86-64",
 				unsigned(dump.getPlatform()), fault.code, fault.threadId, U64(fault.registers.pc));
+		if (dump.getPlatform() == Platform::Windows) {
+			__sprt_printf("SEH flags=0x%x", fault.flags);
+			for (auto value : fault.parameters) {
+				__sprt_printf(" 0x%llx", U64(value));
+			}
+			__sprt_putchar('\n');
+		}
 		for (const auto &module : dump.getModules()) {
 			__sprt_printf("module 0x%llx size 0x%x ", U64(module.base), module.size);
 			for (size_t i = 0; i < module.name.size();) {
@@ -146,7 +153,9 @@ int execute(const Minidump &dump, int argc, const char *argv[]) {
 				return usage();
 			}
 		}
-		auto stack = unwindLinux(dump, uint32_t(thread), directory);
+		auto stack = dump.getPlatform() == Platform::Windows
+				? unwindWindows(dump, uint32_t(thread), directory)
+				: unwindLinux(dump, uint32_t(thread), directory);
 		for (size_t i = 0; i < stack.frames.size(); ++i) {
 			const auto &frame = stack.frames[i];
 			__sprt_printf("#%zu 0x%llx sp=0x%llx", i, U64(frame.pc), U64(frame.sp));

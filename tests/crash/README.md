@@ -84,3 +84,38 @@ python3 tests/crash/check-full.py "$exe" "$xldump" --symbols "$symbols" --lldb l
 `--large`. Для прогона на 64, 128 и 256 МиБ передайте `--bench`.
 Быстрые проверки режима, страниц за концом файла, публикации резервного
 дампа и очистки входят в `suite crash`.
+
+## Реальные падения Windows x64
+
+Соберите `tests/crash` и хостовый `utils/xldump` через `xenolith-cli`.
+Для release добавьте `CRASH_SYMBOLS=1` и `--release` к сборке стенда.
+Выберите каталог сборки в `win` и запустите из корня репозитория:
+
+```sh
+win="$PWD/tests/crash/stappler-build/x86_64-pc-windows-msvc/debug/cc"
+xldump="$PWD/utils/xldump/stappler-build/x86_64-unknown-linux-gnu/debug/cc/xldump"
+symbols="$(mktemp -d)"
+python3 utils/xldump/archive-windows-symbols.py "$symbols" "$win/crashtest.exe" "$win/crashtest.pdb"
+python3 tests/crash/check-windows.py "$win/crashtest.exe" "$xldump" --symbols "$symbols"
+```
+
+Стенд проверяет 32-битный статус завершения, доступность потоков и памяти,
+ограничение размера, аварийный снимок при потере сборщика и возобновление
+рабочего потока перед вызовом предыдущего фильтра. DbgHelp читает потоки
+реальных снимков. `abort()` и стандартный `std::terminate()` SPRT под Wine
+дают `STATUS_ILLEGAL_INSTRUCTION`. При прогоне release под Wine можно передать
+`--allow-wine-overflow-skip`. Стенд подтверждает пропуск трассой Wine, когда
+Wine завершает поток в `virtual_setup_exception` до вызова SEH-фильтра.
+Переполнение стека рабочего потока входит в нативную приёмку.
+Захват рассчитан на исключения, дошедшие
+до верхнего SEH-фильтра. Fail-fast и принудительное завершение его обходят.
+Если приложение устанавливает собственный верхний фильтр, установите его
+до инициализации SPRT, чтобы SPRT продолжил обработку через него.
+
+Для финальной проверки используйте реальный снимок из `--supervise-windows write`
+при заданных `SPRT_CRASH_DUMP_MODE` и `SPRT_CRASH_DUMP_DIR`. Сохраните точные
+EXE и PDB того же билда. Выполните проверки WinDbg из раздела выше.
+Для запуска внутри AppContainer соберите отдельный экземпляр стенда с
+`APPCONFIG_APP_PATH_COMMON=3`. На Windows проверьте допустимый и запрещённый
+запуск сборщика, завершение при подключённом отладчике и контрольные адреса
+полного дампа.
