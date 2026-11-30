@@ -26,12 +26,13 @@
 #include "XLWindowInfo.h"
 
 #include "app/AppIcon.h"
+#include <sprt/runtime/platform.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::app {
 
 // The icon lives in .rodata via BundleFS (LOCAL_EMBED_DIRS := icons), so it resolves with no
-// on-disk bundle, no working directory and no platform-specific resource layout - which is what
-// makes it usable from the config function, before anything else has started.
+// on-disk bundle, working directory or platform-specific resource layout once filesystem
+// lookup has been initialized.
 static constexpr StringView s_appIconPath("icons/app-icon.png");
 
 const Rc<WindowIcon> &getAppIcon() {
@@ -47,7 +48,13 @@ DEFINE_CONFIG_FUNCTION((ContextConfig &cfg) {
 		cfg.window = Rc<sprt::window::WindowInfo>::alloc();
 	}
 
+#if SPRT_ANDROID
+	if (sprt::isInitialized()) {
+		cfg.window->icon = getAppIcon();
+	}
+#else
 	cfg.window->icon = getAppIcon();
+#endif
 });
 
 } // namespace stappler::xenolith::app

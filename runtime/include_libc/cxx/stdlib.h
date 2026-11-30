@@ -20,7 +20,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 **/
 
-#if defined(__SPRT_USE_STL) && !__SPRT_USE_STL && !defined(_LIBCPP_BUILDING_LIBRARY) \
+#if defined(__ANDROID__) && defined(__SPRT_BUILD) && __STDC_HOSTED__ == 1
+#include_next <stdlib.h>
+#elif defined(__SPRT_USE_STL) && !__SPRT_USE_STL && !defined(_LIBCPP_BUILDING_LIBRARY) \
 		&& !defined(_LIBCPP_CSTDLIB)
 // Consumers without STL need libc declarations without libc++'s C++ overload layer.
 #include "../stdlib.h"

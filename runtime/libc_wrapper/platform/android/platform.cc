@@ -89,6 +89,7 @@ static bool checkApkFile(StringView path) {
 }
 
 bool initialize(sprt::AppConfig &&appcfg, int &resultCode) {
+	s_globalConfig.init();
 	s_globalConfig.config.bundleName = appcfg.bundleName.pdup(s_globalConfig._pool);
 	s_globalConfig.config.bundlePath = appcfg.bundlePath.pdup(s_globalConfig._pool);
 	s_globalConfig.config.pathScheme = appcfg.pathScheme;
@@ -180,7 +181,7 @@ bool initialize(sprt::AppConfig &&appcfg, int &resultCode) {
 	return true;
 }
 
-void terminate() { }
+void terminate() { s_globalConfig.term(); }
 
 memory::pool_t *getConfigPool() { return s_globalConfig._pool; }
 

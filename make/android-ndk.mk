@@ -34,6 +34,10 @@ BUILD_ANDROID_ARGS := \
 	NDK_APPLICATION_MK:=$(ANDROID_EXPORT_PATH)/Application.mk \
 	APP_PLATFORM=$(LOCAL_ANDROID_PLATFORM)
 
+ifneq ($(strip $(NDK_ABIS)),)
+BUILD_ANDROID_ARGS += APP_ABI="$(NDK_ABIS)"
+endif
+
 ifndef RELEASE
 BUILD_ANDROID_ARGS += NDK_DEBUG=1
 endif
@@ -53,8 +57,10 @@ clean_local:
 	$(call rule_rm,$(BUILD_С_OUTDIR))
 	$(call rule_rm,$(BUILD_SHADERS_OUTDIR))
 
+install: all
+
 clean: clean_local
-.PHONY: clean_local clean .prebuild_local all static
+.PHONY: clean_local clean .prebuild_local all static install
 
 .prebuild_local:
 	@$(call rule_mkdir,$(BUILD_DIRS))

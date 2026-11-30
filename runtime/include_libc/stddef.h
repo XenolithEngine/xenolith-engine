@@ -20,6 +20,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 **/
 
+// Clang's Bionic headers request individual stddef types on repeated includes.
+#if defined(__ANDROID__) && defined(__SPRT_BUILD) && __STDC_HOSTED__ == 1
+#include_next <stddef.h>
+#else
+
 #ifndef CORE_RUNTIME_INCLUDE_C_LIBC_STDDEF_H_
 #define CORE_RUNTIME_INCLUDE_C_LIBC_STDDEF_H_
 
@@ -68,3 +73,5 @@ THE SOFTWARE.
 #endif
 
 #endif // CORE_RUNTIME_INCLUDE_C_LIBC_STDDEF_H_
+
+#endif

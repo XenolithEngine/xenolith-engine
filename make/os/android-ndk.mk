@@ -66,6 +66,10 @@ OSTYPE_EXEC_CFLAGS :=
 
 OSTYPE_GENERAL_CXXFLAGS := -Wall -Wno-overloaded-virtual -frtti -fvisibility=hidden -fvisibility-inlines-hidden
 OSTYPE_LIB_CXXFLAGS := -fPIC -DPIC
+ifeq ($(CRASH_SYMBOLS),1)
+OSTYPE_LIB_CFLAGS += -g -gdwarf-4 -funwind-tables
+OSTYPE_LIB_CXXFLAGS += -g -gdwarf-4 -funwind-tables
+endif
 OSTYPE_EXEC_CXXFLAGS :=
 
 OSTYPE_GENERAL_LDFLAGS :=
@@ -134,7 +138,7 @@ $(ANDROID_EXPORT_PATH)/Android.mk.tmp:
 	$(foreach file,$(abspath $(sort $(call android_filter_build_type,\
 		$(BUILD_SHADERS_OUTDIR)))),\
 		$(call ANDROID_write_file,$@,$(file)))
-	@echo '	$(TARGET_SYSROOT)/usr/include $(TARGET_SYSROOT)/usr/include/$$(BUILD_ARCH)' >> $@
+	@echo '	$(TARGET_SYSROOT)/usr/include $(TARGET_SYSROOT)/usr/include/$$(BUILD_ARCH) $(ANDROID_SYSROOT)/usr/include/$$(BUILD_ARCH) $(ANDROID_SYSROOT)/usr/include' >> $@
 	@echo '' >> $@
 	@echo 'STAPPLER_CFLAGS := -DUSE_FILE32API $(strip $(TOOLKIT_GENERAL_CFLAGS) $(TOOLKIT_LIB_CFLAGS))' >> $@
 	$(foreach mod,$(android_std_modules),$(call ANDROID_write_std_module,$@,$(mod)))
