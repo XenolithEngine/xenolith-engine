@@ -418,6 +418,10 @@ def cli_jobs(names=None, console_only=False, gate=False, include_webserver=True)
         else:
             jobs.append(Job(label, [executable] + args, cwd=cwd, required=name == "webservertest",
                             timeout=180 if name == "webservertest" else 1800))
+        if name == "crashtest" and sys.platform == "linux" and TARGET.endswith("-linux-gnu"):
+            jobs.append(Job("crashtest/capture",
+                            [sys.executable, os.path.join(cwd, "check-capture.py"), executable],
+                            cwd=cwd, requires=executable, timeout=90))
     if names is None or any(name in names for name in ("uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check")):
         tool = binary("utils/xluigen", "xluigen")
         jobs.append(Job("uigen-cli-check", [sys.executable, os.path.join(ROOT, "tests/uigen/cli-check.py"), tool], requires=tool))

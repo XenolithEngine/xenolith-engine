@@ -23,6 +23,10 @@
 #include "SPMinidump.h"
 
 #include <sprt/c/__sprt_stdio.h>
+#include <sprt/c/__sprt_stdlib.h>
+#include <sprt/c/__sprt_signal.h>
+#include <sprt/cxx/atomic>
+#include <sprt/cxx/thread>
 #include <sprt/c/__sprt_string.h>
 #include <sprt/runtime/utils/dso.h>
 
@@ -272,6 +276,103 @@ bool wineStreams(Buffer &bytes, bool full) {
 }
 #endif
 
+#if SPRT_LINUX
+extern "C" int prctl(int, ...);
+
+[[gnu::noinline]]
+void overflowStack(volatile uint64_t &counter) {
+	volatile uint64_t page[512];
+	page[0] = counter;
+	counter = page[0] + 1;
+	if (counter != UINT64_MAX) {
+		overflowStack(counter);
+	}
+	counter = page[0];
+}
+
+int captureFixture(sprt::StringView mode, int suppliedAddress) {
+	auto fault = [suppliedAddress] {
+		volatile uint64_t marker = 0x5aa5'7744'1234'5678;
+		auto bad = reinterpret_cast<volatile uint64_t *>(uintptr_t(suppliedAddress));
+		*bad = marker;
+	};
+	if (mode == "main" || mode == "previous" || mode == "direct") {
+		fault();
+	} else if (mode == "worker") {
+		sprt::thread worker(fault);
+		worker.join();
+	} else if (mode == "parallel") {
+		sprt::atomic<unsigned> ready{0};
+		auto concurrent = [&] {
+			ready.fetch_add(1);
+			while (ready.load() != 2) { }
+			fault();
+		};
+		sprt::thread first(concurrent);
+		sprt::thread second(concurrent);
+		first.join();
+		second.join();
+	} else if (mode == "abort") {
+		__sprt_abort();
+	} else if (mode == "denied") {
+		if (prctl(4, 0UL, 0UL, 0UL, 0UL) != 0) {
+			return 2;
+		}
+		fault();
+	} else if (mode == "overflow") {
+		sprt::thread worker([] {
+			volatile uint64_t counter = 0;
+			overflowStack(counter);
+		});
+		worker.join();
+	} else if (mode == "wait") {
+		__sprt_puts("ready");
+		__sprt_fflush(nullptr);
+		while (__sprt_getchar() != -1) { }
+	} else if (mode != "exit") {
+		return 2;
+	}
+	return 0;
+}
+
+int inspectCapture(const char *path) {
+	File file{__sprt_fopen(path, "rb")};
+	if (!file.file) {
+		return 2;
+	}
+	Minidump dump;
+	bool parsed = dump.open({&file, readFile, fileSize(file)});
+	if (parsed) {
+		const auto &fault = dump.getException();
+		bool marker = false;
+		for (const auto &thread : dump.getThreads()) {
+			if (thread.id != fault.threadId || !thread.stack.size) {
+				continue;
+			}
+			sprt::__malloc_vector<uint8_t> stack(thread.stack.size);
+			if (!dump.readMemory(thread.stack.address, stack.data(), stack.size())) {
+				continue;
+			}
+			const uint8_t bytes[] = {0x78, 0x56, 0x34, 0x12, 0x44, 0x77, 0xa5, 0x5a};
+			for (size_t i = 0; i + sizeof(bytes) <= stack.size(); ++i) {
+				if (__sprt_memcmp(stack.data() + i, bytes, sizeof(bytes)) == 0) {
+					marker = true;
+					break;
+				}
+			}
+		}
+		__sprt_printf(
+				"coverage=%u signal=%u tid=%u threads=%zu modules=%zu marker=%u pc=%llx sp=%llx\n",
+				unsigned(dump.getCoverage()), fault.code, fault.threadId, dump.getThreads().size(),
+				dump.getModules().size(), unsigned(marker),
+				static_cast<unsigned long long>(fault.registers.pc),
+				static_cast<unsigned long long>(fault.registers.sp));
+	}
+	__sprt_fclose(file.file);
+	return parsed ? 0 : 1;
+}
+#endif
+
 int checkFixtures() {
 	unsigned checks = 0;
 	unsigned failures = 0;
@@ -384,7 +485,39 @@ int checkFixtures() {
 } // namespace
 
 int main(int argc, const char *argv[]) {
+#if SPRT_LINUX
+	if (argc == 4 && sprt::StringView(argv[1]) == "--capture") {
+		auto mode = sprt::StringView(argv[2]);
+		if (mode == "previous") {
+			__sprt_signal(__SPRT_SIGSEGV, +[](int) { __sprt__Exit(42); });
+		} else if (mode == "direct" || mode == "reinitialize") {
+			sprt::CrashConfig config;
+			config.mode = sprt::CrashDumpMode::Mini;
+			int code = 0;
+			if (!sprt::initialize(sprt::AppConfig{}, config, code)) {
+				return code;
+			}
+			if (mode == "direct") {
+				captureFixture(mode, int(__sprt_strtol(argv[3], nullptr, 0)));
+			}
+			sprt::terminate();
+			if (!sprt::initialize(sprt::AppConfig{}, config, code)) {
+				return code;
+			}
+			sprt::terminate();
+			return 0;
+		}
+	}
+#endif
 	return sp::perform_main(argc, argv, [&] {
+#if SPRT_LINUX
+		if (argc == 4 && sprt::StringView(argv[1]) == "--capture") {
+			return captureFixture(argv[2], int(__sprt_strtol(argv[3], nullptr, 0)));
+		}
+		if (argc == 3 && sprt::StringView(argv[1]) == "--inspect-capture") {
+			return inspectCapture(argv[2]);
+		}
+#endif
 #if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
 		if (argc == 3 && sprt::StringView(argv[1]) == "--emit-native-windows") {
 			return emitNativeWindows(argv[2]) ? 0 : 1;
