@@ -181,6 +181,7 @@ OWES = [
     ("stappler/flow", ["flowtest"]),
     ("stappler/crash", ["crashtest"]),
     ("tests/crash", ["crashtest"]),
+    ("utils/xldump", ["crashtest"]),
     ("runtime/src/crash", ["crashtest", "runtimetest", "libctest"]),
     ("runtime/include/sprt/runtime/minidump.h", ["crashtest", "runtimetest", "libctest"]),
     ("runtime/libc_freestanding", ["lfstest", "libctest", "runtimetest"]),
@@ -422,6 +423,10 @@ def cli_jobs(names=None, console_only=False, gate=False, include_webserver=True)
             jobs.append(Job("crashtest/capture",
                             [sys.executable, os.path.join(cwd, "check-capture.py"), executable],
                             cwd=cwd, requires=executable, timeout=90))
+            tool = binary("utils/xldump", "xldump")
+            jobs.append(Job("crashtest/full",
+                            [sys.executable, os.path.join(cwd, "check-full.py"), executable, tool],
+                            cwd=cwd, requires=tool, timeout=120))
     if names is None or any(name in names for name in ("uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check")):
         tool = binary("utils/xluigen", "xluigen")
         jobs.append(Job("uigen-cli-check", [sys.executable, os.path.join(ROOT, "tests/uigen/cli-check.py"), tool], requires=tool))

@@ -60,4 +60,27 @@ python3 tests/crash/check-capture.py "$crashtest" --lldb lldb
 находится в `AppData/crash-dumps`. Явный каталог задаётся абсолютным путём и
 должен принадлежать пользователю приложения с правами доступа владельца.
 Приложения с собственным `main` вызывают `sprt::tryRunSelfRole` до
-инициализации. Полный режим будет реализован на следующем этапе.
+инициализации. Режим `full` сохраняет карту и доступную память процесса.
+По умолчанию `mini` ограничен 8 МиБ и 2 секундами, `full` — 512 МиБ и
+10 секундами. Переопределения действуют через `SPRT_CRASH_DUMP_MAX_BYTES`
+и `SPRT_CRASH_DUMP_TIMEOUT_MS` или соответствующие ключи appconfig.
+
+## Полный дамп и символы
+
+Соберите `utils/xldump` через `xenolith-cli`. Для архивируемого приложения
+задайте `CRASH_SYMBOLS=1` при его обычной сборке. Например, для release
+стенда на x86-64 из корня репозитория:
+
+```sh
+CRASH_SYMBOLS=1 xenolith-cli build "$PWD/tests/crash" --engine "$PWD" --release
+exe="$PWD/tests/crash/stappler-build/x86_64-unknown-linux-gnu/release/cc/crashtest"
+xldump="$PWD/utils/xldump/stappler-build/x86_64-unknown-linux-gnu/debug/cc/xldump"
+symbols="$(mktemp -d)"
+python3 utils/xldump/archive-symbols.py "$symbols" "$exe"
+python3 tests/crash/check-full.py "$exe" "$xldump" --symbols "$symbols" --lldb lldb
+```
+
+Для отдельной проверки реальной записи за границей 4 ГиБ передайте
+`--large`. Для прогона на 64, 128 и 256 МиБ передайте `--bench`.
+Быстрые проверки режима, страниц за концом файла, публикации резервного
+дампа и очистки входят в `suite crash`.

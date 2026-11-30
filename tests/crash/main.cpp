@@ -25,6 +25,8 @@
 #include <sprt/c/__sprt_stdio.h>
 #include <sprt/c/__sprt_stdlib.h>
 #include <sprt/c/__sprt_signal.h>
+#include <sprt/c/__sprt_unistd.h>
+#include <sprt/c/sys/__sprt_mman.h>
 #include <sprt/cxx/atomic>
 #include <sprt/cxx/thread>
 #include <sprt/c/__sprt_string.h>
@@ -290,6 +292,69 @@ void overflowStack(volatile uint64_t &counter) {
 	counter = page[0];
 }
 
+[[gnu::noinline]]
+uint64_t crashLeaf(uintptr_t address) {
+	volatile uint64_t marker = 0x5aa5'7744'1234'5678;
+	*reinterpret_cast<volatile uint64_t *>(address) = marker;
+	return marker;
+}
+
+[[gnu::noinline]]
+uint64_t crashCaller(uintptr_t address) {
+	volatile auto marker = crashLeaf(address);
+	return marker + 1;
+}
+
+int wideFixture(uintptr_t address, sprt::StringView mode) {
+	auto nativePage = __sprt_sysconf(__SPRT_SC_PAGESIZE);
+	if (nativePage <= 0) {
+		return 2;
+	}
+	auto page = size_t(nativePage);
+	auto anon = [&](size_t length) {
+		return static_cast<uint8_t *>(
+				__sprt_mmap(nullptr, length, __SPRT_PROT_READ | __SPRT_PROT_WRITE,
+						__SPRT_MAP_PRIVATE | 0x20, -1, 0)); // Linux MAP_ANONYMOUS
+	};
+	bool large = mode == "wide-large";
+	size_t length = large ? size_t(0x1'0000'0000) + page : page;
+	if (mode == "wide-64" || mode == "wide-128" || mode == "wide-256") {
+		length = size_t(__sprt_strtoul(mode.data() + 5, nullptr, 10)) * 1'024 * 1'024;
+	}
+	auto heap = anon(length);
+	auto secret = anon(page);
+	auto guard = anon(page * 2);
+	auto file = __sprt_tmpfile();
+	if (!file || heap == __SPRT_MAP_FAILED || secret == __SPRT_MAP_FAILED
+			|| guard == __SPRT_MAP_FAILED) {
+		return 2;
+	}
+	auto fd = __sprt_fileno(file);
+	if (__sprt_ftruncate(fd, page) != 0) {
+		return 2;
+	}
+	auto mapping =
+			static_cast<uint8_t *>(__sprt_mmap(nullptr, mode == "wide-holes" ? page * 2 : page,
+					__SPRT_PROT_READ | __SPRT_PROT_WRITE, __SPRT_MAP_SHARED, fd, 0));
+	if (mapping == __SPRT_MAP_FAILED || __sprt_madvise(secret, page, __SPRT_MADV_DONTDUMP) != 0
+			|| __sprt_mprotect(guard + page, page, __SPRT_PROT_NONE) != 0) {
+		return 2;
+	}
+	heap[length - page] = 0xa6;
+	mapping[0] = 0xc9;
+	secret[0] = 0xf7;
+	__sprt_printf("heap=0x%llx file=0x%llx secret=0x%llx guard=0x%llx hole=0x%llx\n",
+			(unsigned long long)(uintptr_t(heap) + length - page),
+			(unsigned long long)uintptr_t(mapping), (unsigned long long)uintptr_t(secret),
+			(unsigned long long)(uintptr_t(guard) + page),
+			(unsigned long long)(uintptr_t(mapping) + page));
+	__sprt_fflush(nullptr);
+	if (mode == "wide-64" || mode == "wide-128" || mode == "wide-256") {
+		__sprt_getchar();
+	}
+	return int(crashCaller(address));
+}
+
 int captureFixture(sprt::StringView mode, int suppliedAddress) {
 	auto fault = [suppliedAddress] {
 		volatile uint64_t marker = 0x5aa5'7744'1234'5678;
@@ -298,6 +363,10 @@ int captureFixture(sprt::StringView mode, int suppliedAddress) {
 	};
 	if (mode == "main" || mode == "previous" || mode == "direct") {
 		fault();
+	} else if (mode.starts_with("wide")) {
+		return wideFixture(uintptr_t(suppliedAddress), mode);
+	} else if (mode == "stack") {
+		return int(crashCaller(uintptr_t(suppliedAddress)));
 	} else if (mode == "worker") {
 		sprt::thread worker(fault);
 		worker.join();
