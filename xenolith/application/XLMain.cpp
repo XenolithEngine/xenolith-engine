@@ -34,6 +34,21 @@
 #include <sprt/jni/native_activity.h>
 
 SP_EXTERN_C JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
+	JNIEnv *env = nullptr;
+	if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK) {
+		auto service = env->FindClass("org/stappler/runtime/CrashCollectorService");
+		if (service) {
+			auto method = env->GetStaticMethodID(service, "isCollectorProcess", "()Z");
+			bool collector = method && env->CallStaticBooleanMethod(service, method);
+			env->DeleteLocalRef(service);
+			if (collector) {
+				return JNI_VERSION_1_6;
+			}
+		}
+		if (env->ExceptionCheck()) {
+			env->ExceptionClear();
+		}
+	}
 	sprt::jni::Env::loadJava(vm);
 #if MODULE_XENOLITH_APPLICATION
 	auto runFn = STAPPLER_VERSIONIZED_NAMESPACE::SharedModule::acquireTypedSymbol<

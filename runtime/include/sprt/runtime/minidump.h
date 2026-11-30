@@ -51,7 +51,8 @@ enum class Architecture : uint16_t {
 };
 enum class Platform : uint32_t {
 	Windows = 2,
-	Linux = 0x8201
+	Linux = 0x8201,
+	Android = 0x8203
 };
 enum class Coverage : uint8_t {
 	Unknown,

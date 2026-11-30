@@ -89,6 +89,8 @@ struct ApplicationProxy : ClassProxy {
 	Method<"getString", jstring(jint)> getString = this;
 	Method<"isEmulator", jboolean()> isEmulator = this;
 	Method<"setNative", void(jlong)> setNative = this;
+	Method<"bindCrashCollector", void()> bindCrashCollector = this;
+	Method<"unbindCrashCollector", void()> unbindCrashCollector = this;
 
 	Method<"startActivity", void(L<"android/content/Intent">)> startActivity = this;
 

@@ -7,10 +7,11 @@
 #include <features.h>
 #endif
 
-#if SPRT_LINUX && defined(__GLIBC__) \
+#if ((SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID) \
 		&& (__SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64 || __SPRT_ARCH_ID == __SPRT_ARCH_ID_AARCH64)
 #define SPRT_NATIVE_CRASH 1
 #include <sprt/runtime/minidump.h>
+#include <sprt/c/__sprt_stdlib.h>
 #include <sprt/runtime/filesystem/lookup.h>
 #include <sprt/runtime/log.h>
 #include <sprt/runtime/string.h>
@@ -24,12 +25,16 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#if !SPRT_ANDROID
 #include <spawn.h>
+#include <stdlib.h>
+#else
+#include <sprt/c/__sprt_stdlib.h>
+#endif
 #include <stdio.h>
 #ifndef NULL
 #define NULL __null
 #endif
-#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/auxv.h>
@@ -43,6 +48,13 @@
 #include <sys/wait.h>
 #include <ucontext.h>
 #include <unistd.h>
+#if SPRT_ANDROID
+#include <sprt/jni/jni.h>
+#include <pthread.h>
+#include <link.h>
+#include <linux/futex.h>
+#include "SPRuntimeCrashAndroidThreads.h"
+#endif
 #endif
 
 #if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
@@ -79,6 +91,11 @@ struct Setup {
 	uint32_t timeoutMs = 0;
 	uint32_t full = 0;
 	char name[64]{};
+#if SPRT_ANDROID
+	uint64_t probeAddress = 0;
+	uint64_t token = 0;
+	int probeThread = 0;
+#endif
 };
 struct Fault {
 	uint32_t version = Protocol;
@@ -93,6 +110,12 @@ struct State {
 	bool entry = false;
 	bool enabled = false;
 	bool permitted = false;
+#if SPRT_ANDROID
+	uint64_t token = 0;
+	atomic<int> androidChannel{-1};
+	char localName[80]{};
+	pthread_mutex_t binding = PTHREAD_MUTEX_INITIALIZER;
+#endif
 	pid_t owner = 0;
 	pid_t helper = 0;
 	int channel = -1;
@@ -182,6 +205,7 @@ void stopHelper() {
 	}
 }
 
+#if !SPRT_ANDROID
 bool spawnSelf() {
 	int pair[2];
 	if (!s_state.entry
@@ -231,6 +255,8 @@ bool spawnSelf() {
 	return true;
 }
 
+#endif
+
 struct Output {
 	int fd;
 	uint64_t maxBytes;
@@ -270,6 +296,9 @@ Snapshot snapshotFor(const Fault &fault, Thread &thread, uint64_t (&parameters)[
 	parameters[0] = uint64_t(int64_t(fault.code));
 	parameters[1] = fault.address;
 	Snapshot snapshot;
+#if SPRT_ANDROID
+	snapshot.platform = Platform::Android;
+#endif
 	snapshot.architecture = NativeArchitecture;
 	snapshot.exception = {thread.id, uint32_t(fault.signal), fault.regs.pc, {parameters, 2}};
 	snapshot.threads = {&thread, 1};
@@ -296,6 +325,42 @@ Registers registersFromSignal(const ucontext_t &context) {
 	return result;
 }
 
+#if SPRT_ANDROID
+#include "SPRuntimeCrashAndroid.cc"
+
+void forwardAndroidSignal(int signal, siginfo_t *info, void *context, int tid,
+		const struct sigaction &previous) {
+	if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN) {
+		sigset_t saved{}, mask = static_cast<const ucontext_t *>(context)->uc_sigmask;
+		for (int i = 1; i < NSIG; ++i) {
+			if (::sigismember(&previous.sa_mask, i) == 1) {
+				::sigaddset(&mask, i);
+			}
+		}
+		if (!(previous.sa_flags & SA_NODEFER)) {
+			::sigaddset(&mask, signal);
+		}
+		if (previous.sa_flags & SA_RESETHAND) {
+			struct sigaction reset{};
+			reset.sa_handler = SIG_DFL;
+			::sigaction(signal, &reset, nullptr);
+		}
+		::sigprocmask(SIG_SETMASK, &mask, &saved);
+		if (previous.sa_flags & SA_SIGINFO) {
+			previous.sa_sigaction(signal, info, context);
+		} else {
+			previous.sa_handler(signal);
+		}
+		::sigprocmask(SIG_SETMASK, &saved, nullptr);
+	} else {
+		::sigaction(signal, &previous, nullptr);
+		if (previous.sa_handler == SIG_DFL && (info->si_code <= 0 || signal == SIGABRT)) {
+			::syscall(SYS_tgkill, ::getpid(), tid, signal);
+		}
+	}
+}
+#endif
+
 void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 	auto savedErrno = errno;
 	auto tid = int(::syscall(SYS_gettid));
@@ -316,12 +381,24 @@ void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 
 		int reply = 0;
 		bool miniReady = false;
-		if (s_state.channel >= 0 && sendPacket(s_state.channel, fault)) {
+#if SPRT_ANDROID
+		auto channel = s_state.androidChannel.load(memory_order_acquire);
+		const auto collectorDeadline = deadline - min(int64_t(500), int64_t(s_state.setup.timeoutMs) / 3);
+		auto collectorFault = fault;
+		collectorFault.deadline = collectorDeadline;
+#else
+		auto channel = s_state.channel;
+		const auto collectorDeadline = deadline;
+		const auto &collectorFault = fault;
+#endif
+		if (channel >= 0 && sendPacket(channel, collectorFault)) {
 			do {
-				if (!waitReadable(s_state.channel, deadline)
-						|| !receivePacket(s_state.channel, reply)) {
+				if (!waitReadable(channel, collectorDeadline) || !receivePacket(channel, reply)) {
 					reply = 0;
 					::syscall(SYS_pidfd_send_signal, s_state.pidfd, SIGKILL, nullptr, 0);
+#if SPRT_ANDROID
+					waitReadable(s_state.pidfd, min(deadline, nowMs() + 40));
+#endif
 					break;
 				}
 				miniReady |= reply == 2;
@@ -331,6 +408,11 @@ void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 				&& publish(s_state.directory, s_state.miniName, s_state.finalName)) {
 			reply = 1;
 		}
+#if SPRT_ANDROID
+		if (reply != 1 && requestAndroidMini(fault)) {
+			reply = 1;
+		}
+#endif
 		if (reply != 1) {
 			Thread thread{};
 			uint64_t parameters[2];
@@ -345,6 +427,9 @@ void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 		::unlinkat(s_state.directory, s_state.emergencyName, 0);
 		::unlinkat(s_state.directory, s_state.collectorName, 0);
 		::unlinkat(s_state.directory, s_state.miniName, 0);
+#if SPRT_ANDROID
+		::unlinkat(s_state.directory, s_state.localName, 0);
+#endif
 		if (s_state.helper > 0) {
 			const auto reapUntil = nowMs() + 50;
 			do {
@@ -370,13 +455,20 @@ void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 	}
 	for (size_t i = 0; i < sizeof(Signals) / sizeof(Signals[0]); ++i) {
 		if (Signals[i] == signal) {
+#if SPRT_ANDROID
+			errno = savedErrno;
+			forwardAndroidSignal(signal, info, ucontext, tid, s_state.previous[i]);
+#else
 			::sigaction(signal, &s_state.previous[i], nullptr);
+#endif
 			break;
 		}
 	}
+#if !SPRT_ANDROID
 	if (info->si_code <= 0 || signal == SIGABRT) {
 		::syscall(SYS_tgkill, ::getpid(), tid, signal);
 	}
+#endif
 	errno = savedErrno;
 }
 
@@ -436,7 +528,7 @@ Vector<Mapping> readMaps(pid_t pid, bool detailed = false) {
 		result.emplace_back(Mapping{start, end, offset, read, protection, type, false,
 			path.starts_with("[vvar") || path == "[vsyscall]", Text(path.data(), path.size())});
 	}
-	::free(line);
+	::__sprt_free(line);
 	::fclose(file);
 	return result;
 }
@@ -455,7 +547,7 @@ Vector<pid_t> readThreads(pid_t pid) {
 	if (auto dir = ::opendir(path)) {
 		while (auto entry = ::readdir(dir)) {
 			char *end = nullptr;
-			auto tid = ::strtol(entry->d_name, &end, 10);
+			auto tid = ::__sprt_strtol(entry->d_name, &end, 10);
 			if (tid > 0 && *end == '\0') {
 				result.emplace_back(pid_t(tid));
 			}
@@ -557,7 +649,7 @@ void readModule(pid_t &pid, const Mapping &map, ModuleData &out) {
 			load = map.start - p.p_vaddr;
 			found = true;
 		}
-		end = max(end, p.p_vaddr + p.p_memsz);
+		end = max<uint64_t>(end, p.p_vaddr + p.p_memsz);
 	}
 	if (!found || end > UINT64_MAX - load || load + end <= map.start
 			|| load + end - map.start > UINT32_MAX) {
@@ -675,7 +767,7 @@ bool collectWide(pid_t &pid, const Vector<Mapping> &maps, auto &stacks, ReadByte
 	return finishMinidump(snapshot, {&stacks, readStacks}, {&output, writeDump}, payload);
 }
 
-bool collect(const Setup &setup, const Fault &fault) {
+bool collect(const Setup &setup, const Fault &fault, int channel, int directory) {
 	const auto deadline = fault.deadline - min(int64_t(250), int64_t(setup.timeoutMs) / 5);
 	auto pid = setup.parent;
 	Thread first{};
@@ -729,6 +821,11 @@ bool collect(const Setup &setup, const Fault &fault) {
 			}
 		}
 		stopped.clear();
+#if SPRT_ANDROID
+		if (!success) {
+			::_exit(2);
+		}
+#endif
 		return success;
 	};
 	auto maps = readMaps(pid, setup.full);
@@ -744,7 +841,13 @@ bool collect(const Setup &setup, const Fault &fault) {
 	const uint64_t fixed = 4'096 + threads.size() * 1'400;
 	remaining = remaining > fixed ? remaining - fixed : 0;
 	for (const auto &map : maps) {
-		if (!map.readable || map.offset || map.path.empty() || map.path.front() != '/') {
+		if (!map.readable ||
+#if SPRT_ANDROID
+				(map.offset && !StringView(map.path).ends_with(".apk")) ||
+#else
+				map.offset ||
+#endif
+				 map.path.empty() || map.path.front() != '/') {
 			continue;
 		}
 		if (nowMs() >= deadline || map.path.size() > 2'048
@@ -762,6 +865,13 @@ bool collect(const Setup &setup, const Fault &fault) {
 				unicode::utf16EncodeCb([&](char16_t v) { data.path.emplace_back(v); }, c);
 				text += consumed ? consumed : 1;
 			}
+#if SPRT_ANDROID
+			if (map.offset) {
+				char offset[32];
+				::snprintf(offset, sizeof(offset), "!+0x%llx", static_cast<unsigned long long>(map.offset));
+				for (auto c : StringView(offset)) { data.path.emplace_back(char16_t(c)); }
+			}
+#endif
 			remaining -= 120 + map.path.size() * 2 + 68;
 			moduleData.emplace_back(sprt::move(data));
 		}
@@ -833,8 +943,8 @@ bool collect(const Setup &setup, const Fault &fault) {
 	::snprintf(temporary, sizeof(temporary), "%s.collector.part", setup.name);
 	::snprintf(final, sizeof(final), "%s.dmp", setup.name);
 	::snprintf(mini, sizeof(mini), "%s.mini.part", setup.name);
-	auto create = [](const char *name) {
-		return ::openat(DirectoryFd, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	auto create = [directory](const char *name) {
+		return ::openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	};
 	auto writeSmall = [&](const char *name) {
 		const auto fd = create(name);
@@ -847,7 +957,7 @@ bool collect(const Setup &setup, const Fault &fault) {
 			result = false;
 		}
 		if (!result) {
-			::unlinkat(DirectoryFd, name, 0);
+			::unlinkat(directory, name, 0);
 		}
 		return result;
 	};
@@ -858,7 +968,7 @@ bool collect(const Setup &setup, const Fault &fault) {
 		snapshot.coverageReason = "full: mini fallback";
 		const bool miniReady = writeSmall(mini);
 		if (miniReady) {
-			sendPacket(ServiceFd, 2);
+			sendPacket(channel, 2);
 		}
 		if (completeMap && nowMs() < deadline) {
 			Vector<MemoryRegion> regions;
@@ -888,26 +998,27 @@ bool collect(const Setup &setup, const Fault &fault) {
 			}
 		}
 		if (written) {
-			written = publish(DirectoryFd, temporary, final);
+			written = publish(directory, temporary, final);
 		}
 		if (!written && miniReady) {
-			written = publish(DirectoryFd, mini, final);
+			written = publish(directory, mini, final);
 		}
 	} else {
-		written = writeSmall(temporary) && publish(DirectoryFd, temporary, final);
+		written = writeSmall(temporary) && publish(directory, temporary, final);
 	}
 	releaseThreads();
-	::unlinkat(DirectoryFd, mini, 0);
-	::unlinkat(DirectoryFd, temporary, 0);
+	::unlinkat(directory, mini, 0);
+	::unlinkat(directory, temporary, 0);
 	return written;
 }
 
+#if !SPRT_ANDROID
 void closeInheritedDescriptors() {
 	if (auto directory = ::opendir("/proc/self/fd")) {
 		auto listing = ::dirfd(directory);
 		while (auto entry = ::readdir(directory)) {
 			char *end = nullptr;
-			auto fd = ::strtol(entry->d_name, &end, 10);
+			auto fd = ::__sprt_strtol(entry->d_name, &end, 10);
 			if (!*end && fd > STDERR_FILENO && fd != ServiceFd && fd != DirectoryFd
 					&& fd != listing) {
 				::close(int(fd));
@@ -917,22 +1028,26 @@ void closeInheritedDescriptors() {
 	}
 }
 
-int runCollector() {
+#endif
+
+int runCollector(int channel = ServiceFd, int directory = DirectoryFd, int binderPid = 0) {
 	ucred cred{};
 	socklen_t size = sizeof(cred);
 	struct stat type{};
-	if (::getsockopt(ServiceFd, SOL_SOCKET, SO_PEERCRED, &cred, &size) != 0
-			|| cred.pid != ::getppid() || cred.uid != ::getuid() || ::fstat(DirectoryFd, &type) != 0
+	if (::getsockopt(channel, SOL_SOCKET, SO_PEERCRED, &cred, &size) != 0
+			|| cred.pid != (binderPid ? binderPid : ::getppid()) || cred.uid != ::getuid() || ::fstat(directory, &type) != 0
 			|| !S_ISDIR(type.st_mode) || type.st_uid != cred.uid || (type.st_mode & 0077)
-			|| ::prctl(PR_SET_PDEATHSIG, static_cast<unsigned long>(SIGKILL), 0UL, 0UL, 0UL) != 0
-			|| cred.pid != ::getppid()) {
+			|| (!binderPid && (::prctl(PR_SET_PDEATHSIG, static_cast<unsigned long>(SIGKILL), 0UL, 0UL, 0UL) != 0
+			|| cred.pid != ::getppid()))) {
 		return 2;
 	}
+#if !SPRT_ANDROID
 	closeInheritedDescriptors();
-	::fcntl(ServiceFd, F_SETFD, FD_CLOEXEC);
-	::fcntl(DirectoryFd, F_SETFD, FD_CLOEXEC);
+#endif
+	::fcntl(channel, F_SETFD, FD_CLOEXEC);
+	::fcntl(directory, F_SETFD, FD_CLOEXEC);
 	Setup setup{};
-	if (!waitReadable(ServiceFd, nowMs() + 10'000) || !receivePacket(ServiceFd, setup)
+	if (!waitReadable(channel, nowMs() + 10'000) || !receivePacket(channel, setup)
 			|| setup.version != Protocol || setup.parent != cred.pid || setup.maxBytes < 4'096
 			|| setup.maxBytes > uint64_t(INT64_MAX) || setup.full > 1 || setup.timeoutMs < 50
 			|| setup.timeoutMs > 60'000 || !setup.name[0] || setup.name[sizeof(setup.name) - 1]) {
@@ -944,37 +1059,70 @@ int runCollector() {
 			return 2;
 		}
 	}
-	if (!sendPacket(ServiceFd, Protocol)) {
+#if SPRT_ANDROID
+	uint64_t marker = 0;
+	if (!binderPid || !setup.full || !setup.token
+			|| !readProcess(&setup.parent, setup.probeAddress,
+					reinterpret_cast<uint8_t *>(&marker), sizeof(marker)) || marker != setup.token) {
 		return 2;
 	}
-	pollfd item{ServiceFd, POLLIN, 0};
+	struct Ready { uint64_t token; int pid; };
+	auto ids = readThreads(setup.parent);
+	int pending = 0;
+	bool attached = false;
+	if (setup.probeThread <= 0
+			|| sprt::find(ids.begin(), ids.end(), setup.probeThread) == ids.end()
+			|| !stopThread(setup.probeThread, nowMs() + 70, pending, attached)) {
+		if (attached) {
+			::_exit(2);
+		}
+		return 2;
+	}
+	if (::ptrace(PTRACE_DETACH, setup.probeThread, nullptr, uintptr_t(pending)) != 0) {
+		::_exit(2);
+	}
+	if (!sendPacket(channel, Ready{setup.token, ::getpid()})) {
+#else
+	if (!sendPacket(channel, Protocol)) {
+#endif
+		return 2;
+	}
+	pollfd item{channel, POLLIN, 0};
 	int waitResult;
 	do { waitResult = ::poll(&item, 1, -1); } while (waitResult < 0 && errno == EINTR);
 	if (waitResult <= 0 || !(item.revents & POLLIN)) {
 		return 0;
 	}
 	Fault fault{};
-	if (!receivePacket(ServiceFd, fault) || fault.version != Protocol || fault.thread <= 0
-			|| ::getppid() != setup.parent) {
+	if (!receivePacket(channel, fault) || fault.version != Protocol || fault.thread <= 0
+			|| (!binderPid && ::getppid() != setup.parent)) {
 		return 2;
 	}
-	auto result = int(collect(setup, fault));
+	auto result = int(collect(setup, fault, channel, directory));
 	char unused[80];
 	::snprintf(unused, sizeof(unused), "%s.emergency.part", setup.name);
 	if (result) {
-		::unlinkat(DirectoryFd, unused, 0);
+		::unlinkat(directory, unused, 0);
 	}
-	sendPacket(ServiceFd, result);
+	sendPacket(channel, result);
 	return result ? 0 : 1;
 }
 
 void warn(StringView message) { oslog::vpwarn(__SPRT_LOCATION, "crash-dump", message); }
 
+const char *crashEnvironment(const char *key) {
+#if SPRT_ANDROID
+	return ::__sprt_getenv(key);
+#else
+	return ::secure_getenv(key);
+#endif
+}
+
 uint64_t numericEnvironment(const char *key, uint64_t base, uint64_t low, uint64_t high) {
-	if (auto value = ::secure_getenv(key)) {
+	if (auto value = crashEnvironment(key)) {
 		char *end = nullptr;
 		errno = 0;
-		auto n = ::strtoull(value, &end, 10);
+			auto n = ::__sprt_strtoull(value, &end, 10);
 		if (value[0] >= '0' && value[0] <= '9' && !*end && !errno && n >= low && n <= high) {
 			return n;
 		}
@@ -1111,6 +1259,16 @@ bool openDirectory(const Text &path) {
 }
 
 void releaseCapture() {
+#if SPRT_ANDROID
+	s_state.androidChannel.store(-1, memory_order_release);
+	if (s_state.setup.full) {
+		if (auto app = jni::Env::getApp()) {
+			app->Application.unbindCrashCollector(jni::Ref(app->jApplication, jni::Env::getEnv()));
+		}
+	}
+	terminateAndroidMini();
+	::pthread_mutex_lock(&s_state.binding);
+#endif
 	stopHelper();
 	if (s_state.directory >= 0) {
 		if (s_state.emergency >= 0) {
@@ -1121,6 +1279,9 @@ void releaseCapture() {
 	closeFd(s_state.directory);
 	crash::setThreadStacksEnabled(false);
 	unregisterCrashThread();
+#if SPRT_ANDROID
+	::pthread_mutex_unlock(&s_state.binding);
+#endif
 }
 #endif
 
@@ -1128,7 +1289,7 @@ void releaseCapture() {
 
 bool tryRunSelfRole(int argc, const char *const argv[], int &resultCode) {
 	if (argc > 1 && argv && StringView(argv[1]) == Role) {
-#if SPRT_NATIVE_CRASH
+#if SPRT_NATIVE_CRASH && !SPRT_ANDROID
 		if (argc == 2) {
 			::_exit(runCollector());
 		}
@@ -1155,11 +1316,18 @@ namespace crash {
 
 void initializeCapture(const CrashConfig &config) {
 #if SPRT_NATIVE_CRASH
+#if SPRT_ANDROID
+	// Zygote forks app processes without replacing the auxiliary vector.
+	if (::getuid() != ::geteuid() || ::getgid() != ::getegid()) {
+		return;
+	}
+#else
 	if (::getauxval(AT_SECURE)) {
 		return;
 	}
+#endif
 	auto mode = config.mode;
-	if (auto raw = ::secure_getenv("SPRT_CRASH_DUMP_MODE")) {
+	if (auto raw = crashEnvironment("SPRT_CRASH_DUMP_MODE")) {
 		StringView value(raw);
 		if (value == "off") {
 			mode = CrashDumpMode::Off;
@@ -1176,7 +1344,7 @@ void initializeCapture(const CrashConfig &config) {
 	}
 
 	StringView directory = config.directory;
-	if (auto raw = ::secure_getenv("SPRT_CRASH_DUMP_DIR")) {
+	if (auto raw = crashEnvironment("SPRT_CRASH_DUMP_DIR")) {
 		if (raw[0] == '/') {
 			directory = raw;
 		} else {
@@ -1184,6 +1352,21 @@ void initializeCapture(const CrashConfig &config) {
 		}
 	}
 	if (directory.empty()) {
+#if SPRT_ANDROID
+		if (auto app = jni::Env::getApp()) {
+			auto ref = jni::Ref(app->jApplication, jni::Env::getEnv());
+			auto files = app->Application.getFilesDir(ref);
+			if (files) {
+				auto value = app->File.getAbsolutePath(files);
+				auto path = StringView(value.getString());
+				if (!path.empty() && path.front() == '/') {
+					Text dest(path.data(), path.size());
+					dest.append("/crash-dumps");
+					openDirectory(dest);
+				}
+			}
+		}
+#else
 		using namespace filesystem;
 		enumeratePaths(LocationCategory::AppData, LookupFlags::Writable,
 				[&](const LocationInfo &location, StringView) {
@@ -1203,6 +1386,7 @@ void initializeCapture(const CrashConfig &config) {
 			path.append("/crash-dumps");
 			return !openDirectory(path);
 		});
+#endif
 	} else if (directory.front() == '/') {
 		openDirectory(Text(directory.data(), directory.size()));
 	}
@@ -1228,7 +1412,7 @@ void initializeCapture(const CrashConfig &config) {
 																 : 2'000,
 			50, 60'000));
 	unsigned long long token = 0;
-	if (::getrandom(&token, sizeof(token), 0) != sizeof(token)) {
+	if (::syscall(SYS_getrandom, &token, sizeof(token), 0) != sizeof(token)) {
 		warn("Cannot generate dump name");
 		releaseCapture();
 		return;
@@ -1248,9 +1432,15 @@ void initializeCapture(const CrashConfig &config) {
 		releaseCapture();
 		return;
 	}
+#if !SPRT_ANDROID
 	if (!spawnSelf()) {
 		warn("Collector unavailable; using emergency capture");
 	}
+#else
+	s_state.token = token;
+	::snprintf(s_state.localName, sizeof(s_state.localName), "%s.local.part", s_state.setup.name);
+	initializeAndroidMini();
+#endif
 	setThreadStacksEnabled(true);
 	if (!registerCrashThread()) {
 		warn("Cannot prepare alternate signal stack");
@@ -1284,6 +1474,13 @@ void initializeCapture(const CrashConfig &config) {
 	}
 	s_state.enabled = true;
 	s_state.armed.store(true, memory_order_release);
+#if SPRT_ANDROID
+	if (s_state.setup.full) {
+		if (auto app = jni::Env::getApp()) {
+			app->Application.bindCrashCollector(jni::Ref(app->jApplication, jni::Env::getEnv()));
+		}
+	}
+#endif
 #elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
 	windows::initialize(config);
 #endif
@@ -1310,4 +1507,67 @@ void terminateCapture() {
 }
 
 } // namespace crash
+
+#if SPRT_ANDROID && SPRT_NATIVE_CRASH
+extern "C" JNIEXPORT jintArray Java_org_stappler_runtime_CrashCollectorService_openChannel(
+		JNIEnv *env, jclass) {
+	::pthread_mutex_lock(&s_state.binding);
+	jintArray result = nullptr;
+	int pair[2]{-1, -1};
+	int directory = -1;
+	if (s_state.armed.load(memory_order_acquire) && s_state.setup.full && s_state.directory >= 0
+			&& ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair) == 0) {
+		directory = ::fcntl(s_state.directory, F_DUPFD_CLOEXEC, 0);
+		Setup setup = s_state.setup;
+		setup.token = s_state.token;
+		setup.probeAddress = reinterpret_cast<uintptr_t>(&s_state.token);
+		setup.probeThread = s_android.workerTid.load(memory_order_acquire);
+		if (directory >= 0 && sendPacket(pair[0], setup)) {
+			result = env->NewIntArray(3);
+			if (result) {
+				jint descriptors[] = {pair[0], pair[1], directory};
+				env->SetIntArrayRegion(result, 0, 3, descriptors);
+				if (!env->ExceptionCheck()) {
+					pair[0] = pair[1] = directory = -1;
+				}
+			}
+		}
+	}
+	closeFd(pair[0]);
+	closeFd(pair[1]);
+	closeFd(directory);
+	::pthread_mutex_unlock(&s_state.binding);
+	return result;
+}
+
+extern "C" JNIEXPORT void Java_org_stappler_runtime_CrashCollectorService_finishChannel(
+		JNIEnv *, jclass, jint channel, jint pid) {
+	struct Ready { uint64_t token; int pid; } ready{};
+	if (waitReadable(channel, nowMs() + 500) && receivePacket(channel, ready)
+			&& ready.pid == pid) {
+		auto pidfd = int(::syscall(SYS_pidfd_open, pid, 0));
+		if (pidfd >= 0 && ::syscall(SYS_pidfd_send_signal, pidfd, 0, nullptr, 0) == 0) {
+			::pthread_mutex_lock(&s_state.binding);
+			if (s_state.armed.load(memory_order_acquire) && s_state.channel < 0
+					&& ready.token == s_state.token) {
+				s_state.channel = channel;
+				s_state.pidfd = pidfd;
+				s_state.androidChannel.store(channel, memory_order_release);
+				channel = pidfd = -1;
+			}
+			::pthread_mutex_unlock(&s_state.binding);
+		}
+		closeFd(pidfd);
+	}
+	closeFd(channel);
+}
+
+extern "C" JNIEXPORT void Java_org_stappler_runtime_CrashCollectorService_collect(
+		JNIEnv *, jclass, jint channel, jint directory, jint caller) {
+	runCollector(channel, directory, caller);
+	closeFd(channel);
+	closeFd(directory);
+}
+#endif
+
 } // namespace sprt

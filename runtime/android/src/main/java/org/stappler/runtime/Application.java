@@ -32,6 +32,24 @@ public class Application extends android.app.Application {
 	public static Application s_application;
 
 	private long _native = 0;
+	private android.content.ServiceConnection crashCollector;
+
+	protected void bindCrashCollector() {
+		new android.os.Handler(getMainLooper()).post(() -> {
+			if (crashCollector == null) {
+				crashCollector = CrashCollectorService.bind(this);
+			}
+		});
+	}
+
+	protected void unbindCrashCollector() {
+		new android.os.Handler(getMainLooper()).post(() -> {
+			if (crashCollector != null) {
+				unbindService(crashCollector);
+				crashCollector = null;
+			}
+		});
+	}
 
 	@Override
 	public void onCreate() {
@@ -57,13 +75,13 @@ public class Application extends android.app.Application {
 	@Override
 	public void onConfigurationChanged(Configuration newConfig) {
 		super.onConfigurationChanged(newConfig);
-		handleConfigurationChanged(_native, newConfig);
+		if (_native != 0) handleConfigurationChanged(_native, newConfig);
 	}
 
 	@Override
 	public void onLowMemory() {
 		super.onLowMemory();
-		handleLowMemory(_native);
+		if (_native != 0) handleLowMemory(_native);
 	}
 
 	@Override
