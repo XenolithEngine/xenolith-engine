@@ -762,6 +762,18 @@ bool initAppContainer(StringView appConfigBundleName, StringView appConfigName) 
 	}
 }
 
+static BOOL spawnSelf(STARTUPINFOEXW &startup, PROCESS_INFORMATION &process,
+		wchar_t *commandLine, bool inheritHandles) {
+	wchar_t path[32'768];
+	auto length = GetModuleFileNameW(nullptr, path, sizeof(path) / sizeof(path[0]));
+	if (!length || length >= sizeof(path) / sizeof(path[0])) {
+		return FALSE;
+	}
+	return ::CreateProcessW(path, commandLine, nullptr, nullptr, inheritHandles,
+			EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+			reinterpret_cast<LPSTARTUPINFOW>(&startup), &process);
+}
+
 bool runSelfInContainer(int &resultCode) {
 	// run self in app container
 	constexpr auto capsCount = sizeof(s_defaultAppContainerCaps) / sizeof(DWORD);
@@ -798,28 +810,28 @@ bool runSelfInContainer(int &resultCode) {
 	PROCESS_INFORMATION pi;
 	sprt::memset(&pi, 0, sizeof(PROCESS_INFORMATION));
 
-	SIZE_T AttributesSize;
-	InitializeProcThreadAttributeList(NULL, 1, 0, &AttributesSize);
-	si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
-			AttributesSize);
-	InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &AttributesSize);
-
-	if (!::UpdateProcThreadAttribute(si.lpAttributeList, 0,
-				PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &sc, sizeof(SECURITY_CAPABILITIES),
-				nullptr, nullptr)) {
-		oslog::vperror(__SPRT_LOCATION, "rt-libc",
-				"Fail to update proc attributes for AppContainer: ",
-				status::lastErrorToStatus(GetLastError()));
-		return false;
+	SIZE_T attributesSize = 0;
+	InitializeProcThreadAttributeList(nullptr, 1, 0, &attributesSize);
+	auto heap = GetProcessHeap();
+	si.lpAttributeList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+			HeapAlloc(heap, HEAP_ZERO_MEMORY, attributesSize));
+	const bool initialized = si.lpAttributeList
+			&& InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attributesSize);
+	BOOL created = FALSE;
+	if (initialized && ::UpdateProcThreadAttribute(si.lpAttributeList, 0,
+				PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &sc, sizeof(sc), nullptr, nullptr)) {
+		auto original = GetCommandLineW();
+		size_t length = 0;
+		while (original[length]) { ++length; }
+		auto command = static_cast<wchar_t *>(HeapAlloc(heap, 0, (length + 1) * sizeof(wchar_t)));
+		if (command) {
+			sprt::memcpy(command, original, (length + 1) * sizeof(wchar_t));
+			created = spawnSelf(si, pi, command, true);
+			const auto error = GetLastError();
+			HeapFree(heap, 0, command);
+			SetLastError(error);
+		}
 	}
-
-	wchar_t fullpath[32'768] = {0};
-	fullpath[GetModuleFileNameW(NULL, fullpath, 32'768)] = 0;
-
-	auto commandLine = GetCommandLineW();
-
-	BOOL created = ::CreateProcessW(fullpath, commandLine, nullptr, nullptr, TRUE,
-			EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, (LPSTARTUPINFOW)&si, &pi);
 
 	if (created) {
 		WaitForSingleObject(pi.hProcess, INFINITE);
@@ -828,6 +840,8 @@ bool runSelfInContainer(int &resultCode) {
 		GetExitCodeProcess(pi.hProcess, &code);
 
 		resultCode = code;
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
 	} else {
 		auto lastError = GetLastError();
 		oslog::vperror(__SPRT_LOCATION, "rt-libc",
@@ -835,7 +849,8 @@ bool runSelfInContainer(int &resultCode) {
 		resultCode = -1'024;
 	}
 
-	DeleteProcThreadAttributeList(si.lpAttributeList);
+	if (initialized) { DeleteProcThreadAttributeList(si.lpAttributeList); }
+	if (si.lpAttributeList) { HeapFree(heap, 0, si.lpAttributeList); }
 	for (int j = 0; j < capsAllocated; ++j) { FreeSid(capsAttrs[j].Sid); }
 
 	// The launcher (parent) ran the app as a child in the container above and is
