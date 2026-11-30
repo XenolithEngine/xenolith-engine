@@ -94,6 +94,24 @@ bool initialize(int argc, const char *argv[], int &resultCode) {
 	if (auto limit = value("APPCONFIG_CRASH_DUMP_MAX_BYTES"); limit && *limit > 0) {
 		crashConfig.maxBytes = uint64_t(*limit);
 	}
+	if (auto limit = SharedModule::acquireTypedSymbol<const char *>(
+				buildconfig::MODULE_APPCONFIG_NAME, "APPCONFIG_CRASH_DUMP_MAX_BYTES_TEXT");
+			limit && *limit) {
+		uint64_t number = 0;
+		bool valid = true;
+		for (auto c : StringView(limit)) {
+			if (c < '0' || c > '9' || number > (uint64_t(INT64_MAX) - (c - '0')) / 10) {
+				valid = false;
+				break;
+			}
+			number = number * 10 + (c - '0');
+		}
+		if (valid && number >= 4'096) {
+			crashConfig.maxBytes = number;
+		} else {
+			log::source().warn("crash-dump", "Invalid APPCONFIG_CRASH_DUMP_MAX_BYTES");
+		}
+	}
 	if (auto timeout = value("APPCONFIG_CRASH_DUMP_TIMEOUT_MS"); timeout && *timeout > 0) {
 		crashConfig.timeoutMs = uint32_t(*timeout);
 	}

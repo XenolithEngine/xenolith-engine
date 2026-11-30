@@ -118,8 +118,8 @@ enum class CrashDumpMode { Off, Mini, Full };
 struct CrashConfig {
 	CrashDumpMode mode = CrashDumpMode::Off;
 	StringView directory;
-	uint64_t maxBytes = 8 * 1024 * 1024;
-	uint32_t timeoutMs = 2'000;
+	uint64_t maxBytes = 0; // Zero selects the mode default.
+	uint32_t timeoutMs = 0;
 };
 
 // Call at the executable entry point before initialization. True consumes the invocation.

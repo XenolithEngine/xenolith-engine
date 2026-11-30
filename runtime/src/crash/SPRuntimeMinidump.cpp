@@ -66,9 +66,12 @@ struct Writer {
 	uint64_t next = 0;
 	uint32_t count = 0;
 	bool valid = true;
+	bool measure = false;
+	uint32_t rangeCapacity = 0;
+	uint64_t storedPayload = 0;
 
 	bool write(uint64_t offset, const uint8_t *bytes, size_t size) {
-		if (valid && size) {
+		if (!measure && valid && size) {
 			valid = output.write(output.data, offset, bytes, size);
 		}
 		return valid;
@@ -104,6 +107,9 @@ struct Writer {
 	}
 
 	void copyMemory(uint64_t offset, MemoryRange range) {
+		if (measure) {
+			return;
+		}
 		uint8_t buffer[16 * 1'024];
 		while (valid && range.size) {
 			auto size = size_t(range.size < sizeof(buffer) ? range.size : sizeof(buffer));
@@ -145,7 +151,7 @@ bool Writer::run() {
 			return false;
 		}
 	}
-	if (!output.write || !context || name.empty() || snapshot.threads.empty()
+	if ((!measure && !output.write) || !context || name.empty() || snapshot.threads.empty()
 			|| (snapshot.platform != Platform::Windows && snapshot.platform != Platform::Linux)
 			|| snapshot.exception.parameters.size() > 15
 			|| snapshot.threads.size() > (UINT32_MAX - 4) / 48
@@ -306,8 +312,15 @@ bool Writer::run() {
 			info += sizeof(entry);
 		}
 
-		auto ranges = stream(Stream::Memory64, uint32_t(16 + 16 * snapshot.memory.size()));
-		auto payload = next;
+		const auto rangesCount = measure ? rangeCapacity : snapshot.memory.size();
+		if (rangesCount > (UINT32_MAX - 16) / 16) {
+			return false;
+		}
+		auto ranges = stream(Stream::Memory64, uint32_t(16 + 16 * rangesCount));
+		auto payload = storedPayload ? storedPayload : next;
+		if (payload < next) {
+			return false;
+		}
 		uint8_t entry[16] = {};
 		put(entry, snapshot.memory.size(), 8);
 		put(entry + 8, payload, 8);
@@ -321,7 +334,9 @@ bool Writer::run() {
 			put(entry + 8, range.size, 8);
 			write(ranges, entry, sizeof(entry));
 			ranges += sizeof(entry);
-			copyMemory(payload, range);
+			if (!storedPayload) {
+				copyMemory(payload, range);
+			}
 			payload += range.size;
 		}
 	}
@@ -343,6 +358,25 @@ bool Writer::run() {
 
 bool writeMinidump(const Snapshot &snapshot, SnapshotMemory memory, DumpOutput output) {
 	return Writer{snapshot, memory, output}.run();
+}
+
+uint64_t measureMinidumpPrefix(const Snapshot &snapshot, uint32_t rangeCapacity) {
+	Writer writer{snapshot, {}, {}};
+	writer.measure = true;
+	writer.rangeCapacity = rangeCapacity;
+	return writer.run() ? writer.next : 0;
+}
+
+bool finishMinidump(const Snapshot &snapshot, SnapshotMemory stacks, DumpOutput output,
+		uint64_t payloadOffset) {
+	if (!payloadOffset
+			|| (snapshot.coverage != Coverage::Full
+					&& (snapshot.coverage != Coverage::Partial || snapshot.regions.empty()))) {
+		return false;
+	}
+	Writer writer{snapshot, stacks, output};
+	writer.storedPayload = payloadOffset;
+	return writer.run();
 }
 
 } // namespace sprt::crash

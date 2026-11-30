@@ -26,7 +26,11 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
+#ifndef NULL
+#define NULL __null
+#endif
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
@@ -55,7 +59,7 @@ using Vector = __malloc_vector<T>;
 constexpr int ServiceFd = 198;
 constexpr int DirectoryFd = 199;
 constexpr int Signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
-constexpr uint32_t Protocol = 0x5350'0101;
+constexpr uint32_t Protocol = 0x5350'0102;
 constexpr size_t MaxStack = 64 * 1'024;
 constexpr size_t MaxThreads = 256;
 #if __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
@@ -69,6 +73,7 @@ struct Setup {
 	pid_t parent = 0;
 	uint64_t maxBytes = 0;
 	uint32_t timeoutMs = 0;
+	uint32_t full = 0;
 	char name[64]{};
 };
 struct Fault {
@@ -77,6 +82,7 @@ struct Fault {
 	int signal = 0;
 	int code = 0;
 	uint64_t address = 0;
+	int64_t deadline = 0;
 	Registers regs{};
 };
 struct State {
@@ -92,6 +98,7 @@ struct State {
 	Setup setup{};
 	char emergencyName[80]{};
 	char collectorName[80]{};
+	char miniName[80]{};
 	char finalName[80]{};
 	struct sigaction previous[sizeof(Signals) / sizeof(Signals[0])]{};
 	atomic<int> first{0};
@@ -295,6 +302,7 @@ void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 		s_state.deadline.store(deadline, memory_order_release);
 		Fault fault{};
 		fault.thread = tid;
+		fault.deadline = deadline;
 		fault.signal = signal;
 		fault.code = info->si_code;
 		if (info->si_code > 0 && signal != SIGABRT) {
@@ -303,11 +311,21 @@ void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 		fault.regs = registersFromSignal(*static_cast<const ucontext_t *>(ucontext));
 
 		int reply = 0;
+		bool miniReady = false;
 		if (s_state.channel >= 0 && sendPacket(s_state.channel, fault)) {
-			if (!waitReadable(s_state.channel, deadline)
-					|| !receivePacket(s_state.channel, reply)) {
-				::syscall(SYS_pidfd_send_signal, s_state.pidfd, SIGKILL, nullptr, 0);
-			}
+			do {
+				if (!waitReadable(s_state.channel, deadline)
+						|| !receivePacket(s_state.channel, reply)) {
+					reply = 0;
+					::syscall(SYS_pidfd_send_signal, s_state.pidfd, SIGKILL, nullptr, 0);
+					break;
+				}
+				miniReady |= reply == 2;
+			} while (reply == 2);
+		}
+		if (reply != 1 && miniReady
+				&& publish(s_state.directory, s_state.miniName, s_state.finalName)) {
+			reply = 1;
 		}
 		if (reply != 1) {
 			Thread thread{};
@@ -319,9 +337,10 @@ void fatalSignal(int signal, siginfo_t *info, void *ucontext) {
 			if (writeMinidump(snapshot, {}, {&output, writeDump})) {
 				publish(s_state.directory, s_state.emergencyName, s_state.finalName);
 			}
-			::unlinkat(s_state.directory, s_state.emergencyName, 0);
-			::unlinkat(s_state.directory, s_state.collectorName, 0);
 		}
+		::unlinkat(s_state.directory, s_state.emergencyName, 0);
+		::unlinkat(s_state.directory, s_state.collectorName, 0);
+		::unlinkat(s_state.directory, s_state.miniName, 0);
 		if (s_state.helper > 0) {
 			const auto reapUntil = nowMs() + 50;
 			do {
@@ -362,12 +381,16 @@ struct Mapping {
 	uint64_t end;
 	uint64_t offset;
 	bool readable;
+	uint32_t protection;
+	uint32_t type;
+	bool flagsKnown = false;
+	bool excluded = false;
 	Text path;
 };
 
-Vector<Mapping> readMaps(pid_t pid) {
+Vector<Mapping> readMaps(pid_t pid, bool detailed = false) {
 	char filename[64];
-	::snprintf(filename, sizeof(filename), "/proc/%d/maps", pid);
+	::snprintf(filename, sizeof(filename), "/proc/%d/%s", pid, detailed ? "smaps" : "maps");
 	auto file = ::fopen(filename, "re");
 	Vector<Mapping> result;
 	if (!file) {
@@ -376,6 +399,16 @@ Vector<Mapping> readMaps(pid_t pid) {
 	char *line = nullptr;
 	size_t capacity = 0;
 	while (::getline(&line, &capacity, file) > 0 && result.size() < 65'536) {
+		if (detailed && StringView(line).starts_with("VmFlags:") && !result.empty()) {
+			auto &map = result.back();
+			map.flagsKnown = true;
+			for (auto flag = ::strtok(line + 8, " \n"); flag; flag = ::strtok(nullptr, " \n")) {
+				StringView name(flag);
+				map.excluded |= name == "dd" || name == "io" || name == "pf" || name == "um"
+						|| name == "ui";
+			}
+			continue;
+		}
 		unsigned long long start = 0, end = 0, offset = 0;
 		char mode[5]{};
 		int prefix = 0;
@@ -388,8 +421,16 @@ Vector<Mapping> readMaps(pid_t pid) {
 		if (!path.empty() && path.back() == '\n') {
 			path = path.sub(0, path.size() - 1);
 		}
-		result.emplace_back(
-				Mapping{start, end, offset, mode[0] == 'r', Text(path.data(), path.size())});
+		const bool read = mode[0] == 'r', write = mode[1] == 'w', exec = mode[2] == 'x';
+		const uint32_t protection = exec ? (write ? 0x40
+														   : read ? 0x20
+																  : 0x10)
+										 : (write ? 4
+														   : read ? 2
+																  : 1);
+		const uint32_t type = path.starts_with("/") || mode[3] == 's' ? 0x4'0000 : 0x2'0000;
+		result.emplace_back(Mapping{start, end, offset, read, protection, type, false,
+			path.starts_with("[vvar") || path == "[vsyscall]", Text(path.data(), path.size())});
 	}
 	::free(line);
 	::fclose(file);
@@ -555,8 +596,83 @@ struct Stopped {
 	int pending;
 };
 
+bool collectWide(pid_t &pid, const Vector<Mapping> &maps, auto &stacks, ReadBytes readStacks,
+		Snapshot &snapshot, Output &output, uint64_t payload, uint32_t capacity, int64_t deadline,
+		bool partial, auto &&releaseThreads) {
+	Vector<MemoryRange> saved;
+	uint8_t buffer[256 * 1'024];
+	const auto page = ::sysconf(_SC_PAGESIZE);
+	if (page <= 0 || size_t(page) > sizeof(buffer)) {
+		return false;
+	}
+	const char *reason = partial ? "full: incomplete thread capture" : nullptr;
+	uint64_t offset = payload;
+	bool stop = false;
+	for (const auto &map : maps) {
+		if (!map.readable || map.excluded) {
+			continue;
+		}
+		if (!map.flagsKnown) {
+			reason = "full: missing mapping flags";
+			continue;
+		}
+		for (auto address = map.start; address < map.end;) {
+			if (nowMs() >= deadline) {
+				reason = "full: capture deadline";
+				stop = true;
+				break;
+			}
+			if (offset >= output.maxBytes) {
+				reason = "full: byte limit";
+				stop = true;
+				break;
+			}
+			auto count = size_t(min(min(map.end - address, uint64_t(sizeof(buffer))),
+					output.maxBytes - offset));
+			if (!readProcess(&pid, address, buffer, count)) {
+				count = min(count, size_t(page));
+				if (!readProcess(&pid, address, buffer, count)) {
+					reason = "full: unreadable pages";
+					address += count;
+					continue;
+				}
+			}
+			const bool adjacent =
+					!saved.empty() && saved.back().address + saved.back().size == address;
+			if (!adjacent && saved.size() == capacity) {
+				reason = "full: range limit";
+				stop = true;
+				break;
+			}
+			if (!writeDump(&output, offset, buffer, count)) {
+				return false;
+			}
+			if (adjacent) {
+				saved.back().size += count;
+			} else {
+				saved.emplace_back(MemoryRange{address, count});
+			}
+			address += count;
+			offset += count;
+		}
+		if (stop) {
+			break;
+		}
+	}
+	if (saved.empty()) {
+		return false;
+	}
+	if (!releaseThreads()) {
+		reason = "full: incomplete thread release";
+	}
+	snapshot.memory = saved;
+	snapshot.coverage = reason ? Coverage::Partial : Coverage::Full;
+	snapshot.coverageReason = reason ? StringView(reason) : StringView();
+	return finishMinidump(snapshot, {&stacks, readStacks}, {&output, writeDump}, payload);
+}
+
 bool collect(const Setup &setup, const Fault &fault) {
-	auto deadline = nowMs() + setup.timeoutMs;
+	const auto deadline = fault.deadline - min(int64_t(250), int64_t(setup.timeoutMs) / 5);
 	auto pid = setup.parent;
 	Thread first{};
 	uint64_t parameters[2];
@@ -600,7 +716,24 @@ bool collect(const Setup &setup, const Fault &fault) {
 		}
 	}
 
-	auto maps = readMaps(pid);
+	auto releaseThreads = [&] {
+		bool success = true;
+		for (auto it = stopped.rbegin(); it != stopped.rend(); ++it) {
+			if (::ptrace(PTRACE_DETACH, it->tid, nullptr, uintptr_t(it->pending)) != 0) {
+				// Exiting the service releases any tracee still attached.
+				success = false;
+			}
+		}
+		stopped.clear();
+		return success;
+	};
+	auto maps = readMaps(pid, setup.full);
+	const bool completeMap =
+			!maps.empty() && maps.size() < 65'536 && (!setup.full || maps.back().flagsKnown);
+	if (!completeMap && setup.full) {
+		maps = readMaps(pid);
+		partial = true;
+	}
 	Vector<ModuleData> moduleData;
 	Vector<Module> modules;
 	uint64_t remaining = setup.maxBytes;
@@ -643,7 +776,8 @@ bool collect(const Setup &setup, const Fault &fault) {
 	for (auto &thread : threads) {
 		for (const auto &map : maps) {
 			auto sp = thread.registers.sp;
-			if (!map.readable || sp < map.start || sp >= map.end) {
+			if (!map.readable || sp < map.start || sp >= map.end
+					|| (setup.full && (!map.flagsKnown || map.excluded))) {
 				continue;
 			}
 			auto start = sp;
@@ -665,11 +799,9 @@ bool collect(const Setup &setup, const Fault &fault) {
 			partial = true;
 		}
 	}
-	for (auto it = stopped.rbegin(); it != stopped.rend(); ++it) {
-		if (::ptrace(PTRACE_DETACH, it->tid, nullptr, uintptr_t(it->pending)) != 0) {
-			// Exiting the service also releases any tracee still attached.
-			partial = true;
-		}
+
+	if (!setup.full && !releaseThreads()) {
+		partial = true;
 	}
 	snapshot.threads = threads;
 	snapshot.modules = modules;
@@ -681,14 +813,7 @@ bool collect(const Setup &setup, const Fault &fault) {
 		snapshot.coverageReason = "thread, stack or module coverage incomplete";
 	}
 	snapshot.timestamp = uint32_t(::time(nullptr));
-	char temporary[80], final[80];
-	::snprintf(temporary, sizeof(temporary), "%s.collector.part", setup.name);
-	::snprintf(final, sizeof(final), "%s.dmp", setup.name);
-	auto fd = ::openat(DirectoryFd, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-	if (fd < 0) {
-		return false;
-	}
-	Output output{fd, setup.maxBytes};
+
 	auto read = +[](void *data, uint64_t address, uint8_t *out, size_t size) {
 		for (auto &entry : *static_cast<Vector<StackBytes> *>(data)) {
 			if (address >= entry.address && address - entry.address <= entry.bytes.size()
@@ -699,11 +824,77 @@ bool collect(const Setup &setup, const Fault &fault) {
 		}
 		return false;
 	};
-	bool written = writeMinidump(snapshot, {&stacks, read}, {&output, writeDump});
-	written = ::close(fd) == 0 && written && publish(DirectoryFd, temporary, final);
-	if (!written) {
-		::unlinkat(DirectoryFd, temporary, 0);
+
+	char temporary[80], final[80], mini[80];
+	::snprintf(temporary, sizeof(temporary), "%s.collector.part", setup.name);
+	::snprintf(final, sizeof(final), "%s.dmp", setup.name);
+	::snprintf(mini, sizeof(mini), "%s.mini.part", setup.name);
+	auto create = [](const char *name) {
+		return ::openat(DirectoryFd, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	};
+	auto writeSmall = [&](const char *name) {
+		const auto fd = create(name);
+		if (fd < 0) {
+			return false;
+		}
+		Output output{fd, setup.maxBytes};
+		auto result = writeMinidump(snapshot, {&stacks, read}, {&output, writeDump});
+		if (::close(fd) != 0) {
+			result = false;
+		}
+		if (!result) {
+			::unlinkat(DirectoryFd, name, 0);
+		}
+		return result;
+	};
+
+	bool written = false;
+	if (setup.full && snapshot.coverage != Coverage::Emergency) {
+		snapshot.coverage = Coverage::Partial;
+		snapshot.coverageReason = "full: mini fallback";
+		const bool miniReady = writeSmall(mini);
+		if (miniReady) {
+			sendPacket(ServiceFd, 2);
+		}
+		if (completeMap && nowMs() < deadline) {
+			Vector<MemoryRegion> regions;
+			for (const auto &map : maps) {
+				regions.emplace_back(MemoryRegion{{map.start, map.end - map.start}, map.protection,
+					0x1000, map.type});
+			}
+			snapshot.regions = regions;
+			const char largestReason[MaxCoverageReason] = {};
+			char padding[sizeof(largestReason)];
+			__builtin_memset(padding, ' ', sizeof(padding));
+			snapshot.coverageReason = StringView(padding, sizeof(padding));
+			const auto fixed = measureMinidumpPrefix(snapshot, 0);
+			if (fixed && fixed < setup.maxBytes) {
+				const auto capacity =
+						uint32_t(min(uint64_t(65'536), (setup.maxBytes - fixed) / 64));
+				const auto payload = measureMinidumpPrefix(snapshot, capacity);
+				const auto fd = payload && capacity ? create(temporary) : -1;
+				if (fd >= 0) {
+					Output output{fd, setup.maxBytes};
+					written = collectWide(pid, maps, stacks, read, snapshot, output, payload,
+							capacity, deadline, partial, releaseThreads);
+					if (::close(fd) != 0) {
+						written = false;
+					}
+				}
+			}
+		}
+		if (written) {
+			written = publish(DirectoryFd, temporary, final);
+		}
+		if (!written && miniReady) {
+			written = publish(DirectoryFd, mini, final);
+		}
+	} else {
+		written = writeSmall(temporary) && publish(DirectoryFd, temporary, final);
 	}
+	releaseThreads();
+	::unlinkat(DirectoryFd, mini, 0);
+	::unlinkat(DirectoryFd, temporary, 0);
 	return written;
 }
 
@@ -739,8 +930,8 @@ int runCollector() {
 	Setup setup{};
 	if (!waitReadable(ServiceFd, nowMs() + 10'000) || !receivePacket(ServiceFd, setup)
 			|| setup.version != Protocol || setup.parent != cred.pid || setup.maxBytes < 4'096
-			|| setup.maxBytes > UINT32_MAX || setup.timeoutMs < 50 || setup.timeoutMs > 60'000
-			|| !setup.name[0] || setup.name[sizeof(setup.name) - 1]) {
+			|| setup.maxBytes > uint64_t(INT64_MAX) || setup.full > 1 || setup.timeoutMs < 50
+			|| setup.timeoutMs > 60'000 || !setup.name[0] || setup.name[sizeof(setup.name) - 1]) {
 		return 2;
 	}
 	for (size_t i = 0; setup.name[i]; ++i) {
@@ -786,6 +977,118 @@ uint64_t numericEnvironment(const char *key, uint64_t base, uint64_t low, uint64
 		oslog::vpwarn(__SPRT_LOCATION, "crash-dump", "Invalid environment setting: ", key);
 	}
 	return base;
+}
+
+bool isDumpName(StringView name) {
+	if (!name.ends_with(".dmp")) {
+		return false;
+	}
+	name = name.sub(0, name.size() - 4);
+	auto dash = name.find('-');
+	if (!dash || dash >= name.size() - 1 || dash > 8 || name.size() - dash - 1 > 16) {
+		return false;
+	}
+	for (size_t i = 0; i < name.size(); ++i) {
+		if (i == dash) {
+			continue;
+		}
+		auto c = name[i];
+		if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool hasStapplerComment(int dir, const char *name, const struct stat &expected) {
+	auto file = ::openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (file < 0) {
+		return false;
+	}
+	struct stat identity{};
+	uint8_t header[32];
+	auto load = [](const uint8_t *p) {
+		return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16)
+				| (uint32_t(p[3]) << 24);
+	};
+	bool stamped = false;
+	if (::fstat(file, &identity) == 0 && identity.st_ino == expected.st_ino
+			&& S_ISREG(identity.st_mode)
+			&& ::pread(file, header, sizeof(header), 0) == sizeof(header)
+			&& load(header) == MinidumpSignature
+			&& (load(header + 4) & 0xffff) == MinidumpVersion) {
+		const auto count = min(load(header + 8), uint32_t(64));
+		const auto directory = uint64_t(load(header + 12));
+		for (uint32_t i = 0; i < count; ++i) {
+			uint8_t entry[12];
+			if (::pread(file, entry, sizeof(entry), off_t(directory + i * 12)) != sizeof(entry)) {
+				break;
+			}
+			if (load(entry) == uint32_t(Stream::Comment)
+					&& load(entry + 4) >= MinidumpComment.size()) {
+				char marker[MinidumpComment.size()];
+				stamped = ::pread(file, marker, sizeof(marker), off_t(load(entry + 8)))
+								== sizeof(marker)
+						&& StringView(marker, sizeof(marker)) == MinidumpComment;
+				break;
+			}
+		}
+	}
+	::close(file);
+	return stamped;
+}
+
+void pruneDumps(int fd) {
+	auto scanFd = ::openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (scanFd < 0) {
+		return;
+	}
+	auto dir = ::fdopendir(scanFd);
+	if (!dir) {
+		::close(scanFd);
+		return;
+	}
+	struct Entry {
+		Text name;
+		uint64_t size;
+		time_t mtime;
+		ino_t inode;
+	};
+	Vector<Entry> files;
+	const auto now = ::time(nullptr);
+	auto remove = [fd](const Entry &entry) {
+		struct stat info{};
+		return ::fstatat(fd, entry.name.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0
+				&& info.st_ino == entry.inode && info.st_nlink == 1 && info.st_uid == ::geteuid()
+				&& S_ISREG(info.st_mode) && ::unlinkat(fd, entry.name.c_str(), 0) == 0;
+	};
+	uint64_t total = 0;
+	while (auto entry = ::readdir(dir)) {
+		if (!isDumpName(entry->d_name)) {
+			continue;
+		}
+		struct stat info{};
+		if (::fstatat(fd, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(info.st_mode)
+				|| info.st_nlink != 1 || info.st_uid != ::geteuid() || info.st_size < 0
+				|| !hasStapplerComment(fd, entry->d_name, info)) {
+			continue;
+		}
+		Entry item{Text(entry->d_name), uint64_t(info.st_size), info.st_mtime, info.st_ino};
+		if (now > item.mtime && now - item.mtime > 7 * 24 * 60 * 60 && remove(item)) {
+			continue;
+		}
+		total = item.size > UINT64_MAX - total ? UINT64_MAX : total + item.size;
+		files.emplace_back(sprt::move(item));
+	}
+	::closedir(dir);
+	sprt::sort(files.begin(), files.end(), [](const Entry &a, const Entry &b) {
+		return a.mtime != b.mtime ? a.mtime < b.mtime : a.name < b.name;
+	});
+	for (size_t i = 0; i + 1 < files.size() && total > uint64_t(2) * 1'024 * 1'024 * 1'024; ++i) {
+		if (remove(files[i])) {
+			total -= files[i].size;
+		}
+	}
 }
 
 bool openDirectory(const Text &path) {
@@ -862,9 +1165,6 @@ void initializeCapture(const CrashConfig &config) {
 	if (mode == CrashDumpMode::Off) {
 		return;
 	}
-	if (mode == CrashDumpMode::Full) {
-		warn("Full capture is unavailable; using mini");
-	}
 
 	StringView directory = config.directory;
 	if (auto raw = ::secure_getenv("SPRT_CRASH_DUMP_DIR")) {
@@ -902,15 +1202,22 @@ void initializeCapture(const CrashConfig &config) {
 		return;
 	}
 
+	if (directory.empty()) {
+		pruneDumps(s_state.directory);
+	}
 	s_state.owner = ::getpid();
 	s_state.setup.parent = s_state.owner;
+	s_state.setup.full = mode == CrashDumpMode::Full;
 	s_state.setup.maxBytes = numericEnvironment("SPRT_CRASH_DUMP_MAX_BYTES",
-			config.maxBytes >= 4'096 && config.maxBytes <= UINT32_MAX ? config.maxBytes
-																	  : 8 * 1'024 * 1'024,
-			4'096, UINT32_MAX);
+			config.maxBytes >= 4'096 && config.maxBytes <= uint64_t(INT64_MAX)
+					? config.maxBytes
+					: uint64_t(mode == CrashDumpMode::Full ? 512 : 8) * 1'024 * 1'024,
+			4'096, uint64_t(INT64_MAX));
 	s_state.setup.timeoutMs = uint32_t(numericEnvironment("SPRT_CRASH_DUMP_TIMEOUT_MS",
-			config.timeoutMs >= 50 && config.timeoutMs <= 60'000 ? config.timeoutMs : 2'000, 50,
-			60'000));
+			config.timeoutMs >= 50 && config.timeoutMs <= 60'000 ? config.timeoutMs
+					: mode == CrashDumpMode::Full				 ? 10'000
+																 : 2'000,
+			50, 60'000));
 	unsigned long long token = 0;
 	if (::getrandom(&token, sizeof(token), 0) != sizeof(token)) {
 		warn("Cannot generate dump name");
@@ -923,6 +1230,7 @@ void initializeCapture(const CrashConfig &config) {
 			s_state.setup.name);
 	::snprintf(s_state.collectorName, sizeof(s_state.collectorName), "%s.collector.part",
 			s_state.setup.name);
+	::snprintf(s_state.miniName, sizeof(s_state.miniName), "%s.mini.part", s_state.setup.name);
 	::snprintf(s_state.finalName, sizeof(s_state.finalName), "%s.dmp", s_state.setup.name);
 	s_state.emergency = ::openat(s_state.directory, s_state.emergencyName,
 			O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);

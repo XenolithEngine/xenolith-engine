@@ -146,6 +146,12 @@ struct DumpOutput {
 // A failed write must be discarded by the caller. The header is written last.
 SPRT_API bool writeMinidump(const Snapshot &, SnapshotMemory, DumpOutput);
 
+// Size of the prefix for a wide dump with room for up to the specified number of ranges.
+SPRT_API uint64_t measureMinidumpPrefix(const Snapshot &, uint32_t rangeCapacity);
+// The concatenated Memory64 payload is already in the output at payloadOffset.
+SPRT_API bool finishMinidump(const Snapshot &, SnapshotMemory stacks, DumpOutput,
+		uint64_t payloadOffset);
+
 } // namespace sprt::crash
 
 #endif
