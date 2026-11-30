@@ -79,6 +79,25 @@ bool initialize(int argc, const char *argv[], int &resultCode) {
 	auto scheme = SharedModule::acquireTypedSymbol<int *>(buildconfig::MODULE_APPCONFIG_NAME,
 			"APPCONFIG_APP_PATH_COMMON");
 
+	sprt::CrashConfig crashConfig;
+	auto value = [](const char *key) {
+		return SharedModule::acquireTypedSymbol<const int *>(buildconfig::MODULE_APPCONFIG_NAME, key);
+	};
+	auto mode = SharedModule::acquireTypedSymbol<const char *>(
+			buildconfig::MODULE_APPCONFIG_NAME, "APPCONFIG_CRASH_DUMP_MODE");
+	if (mode) {
+		crashConfig.mode = StringView(mode) == "mini" ? sprt::CrashDumpMode::Mini
+				: StringView(mode) == "full" ? sprt::CrashDumpMode::Full : sprt::CrashDumpMode::Off;
+	}
+	crashConfig.directory = SharedModule::acquireTypedSymbol<const char *>(
+			buildconfig::MODULE_APPCONFIG_NAME, "APPCONFIG_CRASH_DUMP_DIR");
+	if (auto limit = value("APPCONFIG_CRASH_DUMP_MAX_BYTES"); limit && *limit > 0) {
+		crashConfig.maxBytes = uint64_t(*limit);
+	}
+	if (auto timeout = value("APPCONFIG_CRASH_DUMP_TIMEOUT_MS"); timeout && *timeout > 0) {
+		crashConfig.timeoutMs = uint32_t(*timeout);
+	}
+
 	if (!sprt::initialize(
 				sprt::AppConfig{
 					getAppconfigBundleName(),
@@ -88,7 +107,7 @@ bool initialize(int argc, const char *argv[], int &resultCode) {
 					getAppconfigVersionIndex(),
 					sprt::AppLocationScheme(scheme ? *scheme : 0),
 				},
-				resultCode)) {
+				crashConfig, resultCode)) {
 		return false;
 	}
 

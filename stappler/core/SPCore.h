@@ -32,6 +32,7 @@
  * To enable precompiled headers, use SPCommon.h as a first include in translation unit instead
  */
 
+#include <sprt/runtime/platform.h>
 #include "stappler-buildconfig.h" // IWYU pragma: keep
 
 namespace stappler::buildconfig {
@@ -304,6 +305,9 @@ SP_PUBLIC bool addInitializer(void *ptr, NotNull<void(void *)> init, NotNull<voi
 template <typename Callback>
 inline int perform_main(int argc, const char *argv[], const Callback &cb) {
 	int resultCode = 0;
+	if (sprt::tryRunSelfRole(argc, argv, resultCode)) {
+		return resultCode;
+	}
 	if (initialize(argc, argv, resultCode)) {
 		auto ret = cb();
 

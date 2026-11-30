@@ -81,6 +81,10 @@ extern "C" int xenolith_main(int argc, const char **argv) {
 #else
 int main(int argc, const char *argv[]) {
 #endif
+	int resultCode = 0;
+	if (sprt::tryRunSelfRole(argc, argv, resultCode)) {
+		return resultCode;
+	}
 	// Main symbol should depend only on stappler_core for successful linkage
 	// So, use SharedModule to load `Context::run`
 #if MODULE_XENOLITH_APPLICATION

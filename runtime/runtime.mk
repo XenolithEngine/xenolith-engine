@@ -139,6 +139,9 @@ endif
 
 MODULE_RUNTIME_PRIVATE_CFLAGS := $(MODULE_RUNTIME_COMMON_CFLAGS) -Wno-unused-command-line-argument
 MODULE_RUNTIME_PRIVATE_CXXFLAGS := $(MODULE_RUNTIME_COMMON_CFLAGS) -Wno-unused-command-line-argument
+ifeq ($(TARGET_SYSTEM),Linux)
+MODULE_RUNTIME_PRIVATE_CXXFLAGS += $(addprefix -idirafter ,$(TARGET_INCLUDE_DIR_LIBC))
+endif
 MODULE_RUNTIME_PRIVATE_CFLAGS += -nostdinc++
 MODULE_RUNTIME_PRIVATE_CXXFLAGS += -nostdinc++
 # lcc (e2k): модуль потребляет umbrella-обёртки (malloc/open → sprt-слой);

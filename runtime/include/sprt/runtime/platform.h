@@ -113,10 +113,27 @@ struct AppConfig {
 	AppLocationScheme pathScheme = AppLocationScheme::ExecutableRelative;
 };
 
+enum class CrashDumpMode { Off, Mini, Full };
+
+struct CrashConfig {
+	CrashDumpMode mode = CrashDumpMode::Off;
+	StringView directory;
+	uint64_t maxBytes = 8 * 1024 * 1024;
+	uint32_t timeoutMs = 2'000;
+};
+
+// Call at the executable entry point before initialization. True consumes the invocation.
+SPRT_API bool tryRunSelfRole(int argc, const char *const argv[], int &resultCode);
+
+// Registers an external thread for stack-overflow capture. Release it on the same thread.
+SPRT_API bool registerCrashThread();
+SPRT_API void unregisterCrashThread();
+
 // Static-safe check
 SPRT_API bool isInitialized();
 
 SPRT_API bool initialize(AppConfig &&, int &resultCode);
+SPRT_API bool initialize(AppConfig &&, const CrashConfig &, int &resultCode);
 
 SPRT_API void terminate();
 

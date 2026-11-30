@@ -29,6 +29,7 @@ THE SOFTWARE.
 extern "C" bool __sprt_malloc_thread_attach(void) __SPRT_NOEXCEPT;
 #endif
 #include <sprt/c/__sprt_sched.h>
+#include <sprt/runtime/platform.h>
 
 #if SPRT_WASM
 #include "pthread_native_wasm.cc"
@@ -185,6 +186,7 @@ static SPRT_RUNTHREAD_CALLCONV thread_result_t __runthead(void *arg) {
 	thread->state.set_and_signal(thread_t::StateInternalInit);
 	thread->state.wait(thread_t::StateExternalInit);
 
+	const bool crashStack = sprt::registerCrashThread();
 	if (__sprt_setjmp(thread->jmpToRunthread) == 0) {
 		thread->arg = thread->cb(thread);
 	}
@@ -225,6 +227,9 @@ static SPRT_RUNTHREAD_CALLCONV thread_result_t __runthead(void *arg) {
 	//    `thread` afterwards: the joiner may already have freed it.
 	// `result` is read above (before signalling) because the joiner may free the
 	// thread the moment we release the mutex.
+	if (crashStack) {
+		sprt::unregisterCrashThread();
+	}
 	thread->state.set_and_signal(thread_t::StateFinalized);
 
 	if (hasFlag(thread->attr.attr, ThreadAttrFlags::Detached)) {

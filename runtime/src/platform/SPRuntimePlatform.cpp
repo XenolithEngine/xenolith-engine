@@ -24,6 +24,7 @@
 #include <sprt/cxx/new>
 
 #include "private/SPRTPrivate.h"
+#include "../crash/SPRuntimeCrash.h"
 
 #if SPRT_LINUX || SPRT_ANDROID || SPRT_APPLE || SPRT_WINDOWS || SPRT_NUTTX || SPRT_EMBOX_ANY || SPRT_TAU
 #include "SPRuntimePlatform-posix.cc"
@@ -89,10 +90,15 @@ static int s_isInitialized = 0;
 bool isInitialized() { return s_isInitialized == 1; }
 
 bool initialize(AppConfig &&cfg, int &resultCode) {
+	return initialize(sprt::move(cfg), CrashConfig{}, resultCode);
+}
+
+bool initialize(AppConfig &&cfg, const CrashConfig &crashConfig, int &resultCode) {
 	memory::pool::initialize();
 	if (platform::initialize(sprt::move(cfg), resultCode)) {
 		backtrace::initialize();
 		filesystem::initialize();
+		crash::initializeCapture(crashConfig);
 		s_isInitialized = 1;
 		return true;
 	}
@@ -109,6 +115,7 @@ void terminate() {
 	// pool, which everything above allocates out of, so it has to run before
 	// memory::pool::terminate() takes the pool subsystem down — the old order
 	// had it last, which only ever worked because it did nothing.
+	crash::terminateCapture();
 	filesystem::terminate();
 	backtrace::terminate();
 	platform::terminate();
