@@ -111,6 +111,7 @@ CLI = [
     ("tests/uigen", "uigen-parse-check", [os.path.join(ROOT, "utils/xluigen/fixtures/minimal")], True),
     ("tests/tau-wsi", "tauwsitest", [], False),
     ("tests/runtime", "runtimetest", [], True),
+    ("tests/crash", "crashtest", [], True),
     ("tests/libc", "libctest", [], True),
     ("tests/libc-freestanding", "lfstest", [], True),
     ("tests/locale", "localetest", [], True),
@@ -178,6 +179,10 @@ OWES = [
     ("stappler/vg", ["tesstest", "stapplertest"]),
     ("stappler/vstore", ["vstoretest", "flowtest"]),
     ("stappler/flow", ["flowtest"]),
+    ("stappler/crash", ["crashtest"]),
+    ("tests/crash", ["crashtest"]),
+    ("runtime/src/crash", ["crashtest", "runtimetest", "libctest"]),
+    ("runtime/include/sprt/runtime/minidump.h", ["crashtest", "runtimetest", "libctest"]),
     ("runtime/libc_freestanding", ["lfstest", "libctest", "runtimetest"]),
     ("runtime/musl-adapters", ["lfstest", "libctest", "runtimetest"]),
     ("tests/libc-freestanding", ["lfstest"]),
@@ -640,7 +645,7 @@ def plan(args):
     owed, wide = set(), None
     for p in paths:
         for prefix, names in OWES:
-            if p.startswith(prefix + "/"):
+            if p == prefix or p.startswith(prefix + "/"):
                 owed |= set(names)
                 break
         else:

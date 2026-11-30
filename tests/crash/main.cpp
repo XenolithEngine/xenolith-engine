@@ -1,0 +1,411 @@
+/**
+ Copyright (c) 2025 Stappler Team <admin@stappler.org>
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ THE SOFTWARE.
+ **/
+
+#include "SPMinidump.h"
+
+#include <sprt/c/__sprt_stdio.h>
+#include <sprt/c/__sprt_string.h>
+#include <sprt/runtime/utils/dso.h>
+
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+#include <sprt/wrappers/windows/windows.h>
+#endif
+
+using namespace sprt::crash;
+using STAPPLER_VERSIONIZED_NAMESPACE::crash::DumpInput;
+using STAPPLER_VERSIONIZED_NAMESPACE::crash::Minidump;
+namespace sp = STAPPLER_VERSIONIZED_NAMESPACE;
+
+namespace {
+
+constexpr uint64_t Stack = 0x7000'1000;
+constexpr uint64_t Heap = 0x9'0000'0000;
+constexpr uint64_t Image = 0x40'0000;
+constexpr uint64_t Large = 0x1'0000'0000;
+constexpr uint8_t Marker = 0x5a;
+constexpr uint32_t ThreadId = 42;
+
+struct File {
+	__sprt_FILE *file = nullptr;
+	bool sparse = false;
+};
+
+bool writeFile(void *opaque, uint64_t offset, const uint8_t *p, size_t size) {
+	auto &out = *static_cast<File *>(opaque);
+	// Zero-filled chunks in the large test represent holes in a synthetic snapshot.
+	if (out.sparse && offset >= 16'384 && size == 16'384 && p[0] == 0) {
+		return true;
+	}
+	return offset <= INT64_MAX && __sprt_fseeko(out.file, offset, 0) == 0
+			&& __sprt_fwrite(p, 1, size, out.file) == size;
+}
+
+#if SPRT_LINUX
+bool readFile(void *opaque, uint64_t offset, uint8_t *p, size_t size) {
+	auto &in = *static_cast<File *>(opaque);
+	return offset <= INT64_MAX && __sprt_fseeko(in.file, offset, 0) == 0
+			&& __sprt_fread(p, 1, size, in.file) == size;
+}
+
+#endif
+
+bool readFixtureMemory(void *, uint64_t address, uint8_t *p, size_t size) {
+	__sprt_memset(p, address >= Stack + 64 && address < Heap ? 0 : Marker, size);
+	return true;
+}
+
+using Buffer = sprt::__malloc_vector<uint8_t>;
+
+bool writeBuffer(void *opaque, uint64_t offset, const uint8_t *p, size_t size) {
+	auto &buffer = *static_cast<Buffer *>(opaque);
+	if (offset > SIZE_MAX || size > SIZE_MAX - offset) {
+		return false;
+	}
+	if (offset + size > buffer.size()) {
+		buffer.resize(offset + size);
+	}
+	__sprt_memcpy(buffer.data() + offset, p, size);
+	return true;
+}
+
+bool readBuffer(void *opaque, uint64_t offset, uint8_t *p, size_t size) {
+	const auto &buffer = *static_cast<const Buffer *>(opaque);
+	if (offset > buffer.size() || size > buffer.size() - offset) {
+		return false;
+	}
+	__sprt_memcpy(p, buffer.data() + offset, size);
+	return true;
+}
+
+bool fixture(DumpOutput output, Platform platform, Architecture architecture, Coverage coverage,
+		bool sparse = false) {
+	Thread thread;
+	thread.id = ThreadId;
+	thread.registers.pc = Image + 0x120;
+	thread.registers.sp = Stack + 8;
+	thread.registers.flags = 0x202;
+	thread.registers.integer[0] = 0x1122'3344;
+	thread.stack = {Stack, coverage == Coverage::Emergency ? uint64_t(0) : uint64_t(64)};
+	const char16_t name[] = u"crash-fixture";
+	const uint8_t elf[] = {0x4c, 0x45, 0x70, 0x42, 0x12, 0x34, 0x56, 0x78};
+	const uint8_t pdb[] = {'R', 'S', 'D', 'S', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+		16, 1, 0, 0, 0, 't', '.', 'p', 'd', 'b', 0};
+	Module module{Image, 0x1000, 0, {name, 13},
+		platform == Platform::Linux ? sprt::BytesView(elf, sizeof(elf))
+									: sprt::BytesView(pdb, sizeof(pdb))};
+	Snapshot snapshot;
+	snapshot.architecture = architecture;
+	snapshot.platform = platform;
+	snapshot.coverage = coverage;
+	if (coverage == Coverage::Partial) {
+		snapshot.coverageReason = "read budget exhausted";
+	} else if (coverage == Coverage::Emergency) {
+		snapshot.coverageReason = "collector unavailable";
+	}
+	const uint64_t parameters[] = {1, 0x10};
+	snapshot.exception = {ThreadId, platform == Platform::Linux ? 11u : 0xc000'0005u,
+		thread.registers.pc, {parameters, 2}};
+	snapshot.threads = {&thread, 1};
+	if (coverage != Coverage::Emergency) {
+		snapshot.modules = {&module, 1};
+	}
+	MemoryRange ranges[] = {{Stack, 64}, {Heap, 16}};
+	if (sparse) {
+		// Keep the first 64 bytes separate so the zero-filled range starts on a chunk boundary.
+		ranges[0] = {Stack + 64, Large};
+	}
+	MemoryRegion regions[] = {{ranges[0], 4, 0x1000, 0x2'0000}, {ranges[1], 4, 0x1000, 0x2'0000}};
+	if (coverage == Coverage::Full || coverage == Coverage::Partial) {
+		snapshot.regions = {regions, 2};
+		snapshot.memory = {ranges, coverage == Coverage::Full ? size_t(2) : size_t(1)};
+	}
+	return writeMinidump(snapshot, {nullptr, readFixtureMemory}, output);
+}
+
+#if SPRT_LINUX
+uint64_t fileSize(File &file) {
+	if (__sprt_fseeko(file.file, 0, 2) != 0) {
+		return 0;
+	}
+	auto end = __sprt_ftello(file.file);
+	return end < 0 ? 0 : uint64_t(end);
+}
+
+#endif
+
+uint32_t get32(const uint8_t *value) {
+	return uint32_t(value[0]) | (uint32_t(value[1]) << 8) | (uint32_t(value[2]) << 16)
+			| (uint32_t(value[3]) << 24);
+}
+
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+bool emitNativeWindows(const char *path) {
+	auto base = reinterpret_cast<const uint8_t *>(GetModuleHandleW(nullptr));
+	if (!base) {
+		return false;
+	}
+	const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+	const auto *pe = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(base + dos->e_lfanew);
+	const auto &debug = pe->OptionalHeader.DataDirectory[__SPRT_IMAGE_DIRECTORY_ENTRY_DEBUG];
+	const auto imageSize = pe->OptionalHeader.SizeOfImage;
+	if (debug.VirtualAddress > imageSize || debug.Size > imageSize - debug.VirtualAddress) {
+		return false;
+	}
+	sprt::BytesView codeView;
+	// IMAGE_DEBUG_DIRECTORY is 28 bytes. AddressOfRawData is an image-relative RVA.
+	for (uint32_t i = 0; i + 28 <= debug.Size; i += 28) {
+		const auto *entry = base + debug.VirtualAddress + i;
+		auto length = get32(entry + 16);
+		auto offset = get32(entry + 20);
+		if (get32(entry + 12) == 2 && length >= 25 && offset <= imageSize
+				&& length <= imageSize - offset && get32(base + offset) == 0x5344'5352) {
+			codeView = sprt::BytesView(base + offset, length);
+			break;
+		}
+	}
+	if (codeView.empty()) {
+		return false;
+	}
+
+	CONTEXT ctx{};
+	RtlCaptureContext(&ctx);
+	Thread thread;
+	thread.id = GetCurrentThreadId();
+	auto &regs = thread.registers;
+	regs.pc = ctx.Rip;
+	regs.sp = ctx.Rsp;
+	regs.flags = ctx.EFlags;
+	regs.codeSegment = ctx.SegCs;
+	regs.stackSegment = ctx.SegSs;
+	const uint64_t values[] = {ctx.Rax, ctx.Rcx, ctx.Rdx, ctx.Rbx, ctx.Rsp, ctx.Rbp, ctx.Rsi,
+		ctx.Rdi, ctx.R8, ctx.R9, ctx.R10, ctx.R11, ctx.R12, ctx.R13, ctx.R14, ctx.R15};
+	__sprt_memcpy(regs.integer, values, sizeof(values));
+	thread.stack = {regs.sp, 256};
+	const char16_t name[] = u"crashtest.exe";
+	Module module{reinterpret_cast<uintptr_t>(base), imageSize, pe->FileHeader.TimeDateStamp,
+		{name, 13}, codeView};
+	Snapshot snapshot;
+	snapshot.platform = Platform::Windows;
+	OSVERSIONINFOW version{};
+	version.dwOSVersionInfoSize = sizeof(version);
+	if (GetVersionExW(&version)) {
+		snapshot.osMajor = version.dwMajorVersion;
+		snapshot.osMinor = version.dwMinorVersion;
+		snapshot.osBuild = version.dwBuildNumber;
+	}
+	snapshot.threads = {&thread, 1};
+	snapshot.modules = {&module, 1};
+	const uint64_t parameters[] = {1, 0x10};
+	snapshot.exception = {thread.id, 0xc000'0005, regs.pc, {parameters, 2}};
+	File file{__sprt_fopen(path, "wb")};
+	if (!file.file) {
+		return false;
+	}
+	auto read = +[](void *, uint64_t address, uint8_t *out, size_t size) {
+		__sprt_memcpy(out, reinterpret_cast<const void *>(address), size);
+		return true;
+	};
+	bool ok = writeMinidump(snapshot, {nullptr, read}, {&file, writeFile});
+	if (__sprt_fclose(file.file) != 0 || !ok) {
+		return false;
+	}
+	__sprt_printf("TID=%u PC=0x%llx SP=0x%llx\n", thread.id,
+			static_cast<unsigned long long>(regs.pc), static_cast<unsigned long long>(regs.sp));
+	return true;
+}
+
+bool wineStreams(Buffer &bytes, bool full) {
+	sprt::Dso dbghelp("dbghelp.dll");
+	// On AMD64 the SDK WINAPI calling convention is the native Windows ABI.
+	using ReadStream = int (*)(void *, unsigned long, void **, void **, unsigned long *);
+	auto readStream = dbghelp.sym<ReadStream>("MiniDumpReadDumpStream");
+	if (!readStream) {
+		return false;
+	}
+
+	void *data = nullptr;
+	unsigned long size = 0;
+	auto read = [&](Stream stream, size_t expected) -> const uint8_t * {
+		if (!readStream(bytes.data(), uint32_t(stream), nullptr, &data, &size)
+				|| size != expected) {
+			return nullptr;
+		}
+		return static_cast<const uint8_t *>(data);
+	};
+	auto exception = read(Stream::Exception, 168);
+	auto module = read(Stream::Modules, 112);
+	auto memory = read(Stream::Memory, 20);
+	if (!exception || !module || !memory) {
+		return false;
+	}
+	auto ctx = bytes.data() + get32(exception + 164);
+	if (full) {
+		auto wide = read(Stream::Memory64, 48);
+		if (!wide || get32(wide) != 2
+				|| (get32(wide + 32) != uint32_t(Heap) || get32(wide + 36) != uint32_t(Heap >> 32))
+				|| bytes[get32(wide + 8) + 64] != Marker) {
+			return false;
+		}
+	}
+	return get32(exception) == ThreadId && get32(exception + 8) == 0xc000'0005
+			&& get32(ctx + 248) == Image + 0x120 && get32(ctx + 152) == Stack + 8
+			&& get32(module + 4) == Image && bytes[get32(memory + 16)] == Marker;
+}
+#endif
+
+int checkFixtures() {
+	unsigned checks = 0;
+	unsigned failures = 0;
+	auto check = [&](bool success, const char *name) {
+		++checks;
+		if (!success) {
+			++failures;
+			__sprt_printf("FAIL %s\n", name);
+		}
+	};
+	for (auto arch : {Architecture::X86_64, Architecture::Arm64}) {
+		for (auto coverage :
+				{Coverage::Mini, Coverage::Full, Coverage::Partial, Coverage::Emergency}) {
+			Buffer file;
+			Minidump dump;
+			check(fixture({&file, writeBuffer}, Platform::Linux, arch, coverage),
+					"write Linux fixture");
+			auto size = file.size();
+			check(dump.open({&file, readBuffer, size}), "read Linux fixture");
+			check(dump.getCoverage() == coverage && dump.getArchitecture() == arch
+							&& dump.getThreads().size() == 1
+							&& dump.getException().threadId == ThreadId,
+					"mode, architecture and crash thread");
+			sprt::StringView reason;
+			if (coverage == Coverage::Partial) {
+				reason = "read budget exhausted";
+			} else if (coverage == Coverage::Emergency) {
+				reason = "collector unavailable";
+			}
+			check(dump.getCoverageReason() == reason, "coverage reason");
+			const auto &regs = dump.getException().registers;
+			check(regs.pc == Image + 0x120 && regs.sp == Stack + 8
+							&& regs.integer[0] == 0x1122'3344,
+					"registers");
+			check(dump.getException().parameters.size() == 2
+							&& dump.getException().parameters[1] == 0x10,
+					"exception parameters");
+			uint8_t byte = 0;
+			check(coverage == Coverage::Emergency
+							? dump.getModules().empty()
+							: (dump.getModules().size() == 1 && dump.getModules()[0].base == Image
+									  && dump.getModules()[0].codeView.size() == 8),
+					"module identity");
+			check(dump.readMemory(Stack + 8, &byte, 1) == (coverage != Coverage::Emergency)
+							&& (coverage == Coverage::Emergency || byte == Marker),
+					"stack bytes");
+			check(dump.readMemory(Heap, &byte, 1) == (coverage == Coverage::Full)
+							&& (coverage != Coverage::Full || byte == Marker),
+					"heap bytes");
+			check(size > 8 && !dump.open({&file, readBuffer, size - 8})
+							&& dump.getCoverage() == coverage,
+					"reject truncation atomically");
+		}
+	}
+
+	Buffer invalid;
+	if (!fixture({&invalid, writeBuffer}, Platform::Linux, Architecture::X86_64, Coverage::Mini)) {
+		return 1;
+	}
+	Minidump validation;
+	auto input = DumpInput{&invalid, readBuffer, invalid.size()};
+	auto type = invalid[44];
+	invalid[44] = uint8_t(Stream::System);
+	check(!validation.open(input), "reject duplicate standard stream");
+	invalid[44] = type;
+	auto rva = get32(invalid.data() + 52);
+	auto rvaHigh = invalid[rva + 51];
+	invalid[rva + 51] = 0xff;
+	check(!validation.open(input), "reject out-of-bounds thread context");
+	invalid[rva + 51] = rvaHigh;
+	auto comment = 32 + (get32(invalid.data() + 8) - 1) * 12;
+	invalid[comment + 3] = 0x61;
+	check(validation.open(input) && validation.getCoverage() == Coverage::Unknown,
+			"skip unknown stream");
+
+#if SPRT_LINUX
+	File large{__sprt_tmpfile(), true};
+	if (!large.file) {
+		return 1;
+	}
+	Minidump dump;
+	check(fixture({&large, writeFile}, Platform::Linux, Architecture::X86_64, Coverage::Full, true),
+			"write sparse fixture");
+	auto size = fileSize(large);
+	uint8_t byte = 0;
+	check(size > Large && dump.open({&large, readFile, size}) && dump.readMemory(Heap, &byte, 1)
+					&& byte == Marker,
+			"read payload beyond 4 GiB");
+	__sprt_fclose(large.file);
+#endif
+
+	Buffer win;
+	check(fixture({&win, writeBuffer}, Platform::Windows, Architecture::X86_64, Coverage::Mini),
+			"write Windows fixture");
+	uint8_t signature[4];
+	check(readBuffer(&win, 0, signature, sizeof(signature))
+					&& get32(signature) == MinidumpSignature,
+			"Windows fixture signature");
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+	check(wineStreams(win, false), "read Windows mini through DbgHelp");
+	Buffer full;
+	check(fixture({&full, writeBuffer}, Platform::Windows, Architecture::X86_64, Coverage::Full)
+					&& wineStreams(full, true),
+			"read Windows full through DbgHelp");
+#endif
+	__sprt_printf("%u checks, %u failures\n", checks, failures);
+	return failures ? 1 : 0;
+}
+
+} // namespace
+
+int main(int argc, const char *argv[]) {
+	return sp::perform_main(argc, argv, [&] {
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+		if (argc == 3 && sprt::StringView(argv[1]) == "--emit-native-windows") {
+			return emitNativeWindows(argv[2]) ? 0 : 1;
+		}
+#endif
+		if (argc == 6 && sprt::StringView(argv[1]) == "--emit") {
+			auto platform =
+					sprt::StringView(argv[2]) == "windows" ? Platform::Windows : Platform::Linux;
+			auto arch = sprt::StringView(argv[3]) == "arm64" ? Architecture::Arm64
+															 : Architecture::X86_64;
+			auto mode = sprt::StringView(argv[4]);
+			auto coverage = mode == "full" ? Coverage::Full
+					: mode == "emergency"  ? Coverage::Emergency
+										   : Coverage::Mini;
+			File file{__sprt_fopen(argv[5], "wb")};
+			if (!file.file) {
+				return 1;
+			}
+			bool written = fixture({&file, writeFile}, platform, arch, coverage);
+			return __sprt_fclose(file.file) == 0 && written ? 0 : 1;
+		}
+		return argc == 1 ? checkFixtures() : 2;
+	});
+}

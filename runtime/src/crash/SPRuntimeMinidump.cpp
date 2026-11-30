@@ -135,6 +135,16 @@ bool Writer::run() {
 	const bool wide = snapshot.coverage == Coverage::Full
 			|| (snapshot.coverage == Coverage::Partial && !snapshot.regions.empty());
 	const bool emergency = snapshot.coverage == Coverage::Emergency;
+	const auto reason = snapshot.coverageReason;
+	if (reason.size() > MaxCoverageReason
+			|| (!reason.empty() && !emergency && snapshot.coverage != Coverage::Partial)) {
+		return false;
+	}
+	for (auto c : reason) {
+		if (c < ' ' || c > '~') {
+			return false;
+		}
+	}
 	if (!output.write || !context || name.empty() || snapshot.threads.empty()
 			|| (snapshot.platform != Platform::Windows && snapshot.platform != Platform::Linux)
 			|| snapshot.exception.parameters.size() > 15
@@ -155,6 +165,9 @@ bool Writer::run() {
 
 	uint8_t system[56] = {};
 	put(system, uint16_t(snapshot.architecture), 2);
+	put(system + 8, snapshot.osMajor, 4);
+	put(system + 12, snapshot.osMinor, 4);
+	put(system + 16, snapshot.osBuild, 4);
 	put(system + 20, uint32_t(snapshot.platform), 4);
 	write(stream(Stream::System, sizeof(system)), system, sizeof(system));
 
@@ -256,10 +269,14 @@ bool Writer::run() {
 		}
 	}
 
-	uint8_t comment[32] = {};
+	uint8_t comment[32 + MaxCoverageReason] = {};
 	size_t length = 0;
 	for (auto c : MinidumpComment) { comment[length++] = uint8_t(c); }
 	for (auto c : name) { comment[length++] = uint8_t(c); }
+	if (!reason.empty()) {
+		comment[length++] = ' ';
+		for (auto c : reason) { comment[length++] = uint8_t(c); }
+	}
 	write(stream(Stream::Comment, uint32_t(length + 1)), comment, length + 1);
 
 	if (wide) {

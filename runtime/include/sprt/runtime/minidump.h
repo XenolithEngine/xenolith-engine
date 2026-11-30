@@ -31,6 +31,7 @@ inline constexpr uint32_t MinidumpSignature = 0x504d'444d;
 inline constexpr uint16_t MinidumpVersion = 0xa793;
 inline constexpr uint64_t MinidumpFullMemory = 2;
 inline constexpr uint64_t MinidumpFullMemoryInfo = 0x800;
+inline constexpr size_t MaxCoverageReason = 192;
 inline constexpr StringView MinidumpComment = "Stappler/1 ";
 
 enum class Stream : uint32_t {
@@ -117,7 +118,11 @@ struct Snapshot {
 	Architecture architecture = Architecture::X86_64;
 	Platform platform = Platform::Linux;
 	Coverage coverage = Coverage::Mini;
+	StringView coverageReason; // Optional printable ASCII for partial or emergency captures.
 	uint32_t timestamp = 0;
+	uint32_t osMajor = 0;
+	uint32_t osMinor = 0;
+	uint32_t osBuild = 0;
 	Exception exception;
 	SpanView<Thread> threads;
 	SpanView<Module> modules;
