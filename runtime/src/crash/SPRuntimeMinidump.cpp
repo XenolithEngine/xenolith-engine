@@ -153,7 +153,7 @@ bool Writer::run() {
 	}
 	if ((!measure && !output.write) || !context || name.empty() || snapshot.threads.empty()
 			|| (snapshot.platform != Platform::Windows && snapshot.platform != Platform::Linux
-					&& snapshot.platform != Platform::Android)
+					&& snapshot.platform != Platform::Android && snapshot.platform != Platform::MacOS)
 			|| snapshot.exception.parameters.size() > 15
 			|| snapshot.threads.size() > (UINT32_MAX - 4) / 48
 			|| snapshot.modules.size() > (UINT32_MAX - 4) / 108

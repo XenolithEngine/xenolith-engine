@@ -3,6 +3,11 @@
 #define __SPRT_BUILD 1
 #include "SPRuntimeCrash.h"
 
+#if SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+#define SPRT_NATIVE_CRASH_MAC 1
+#include "SPRuntimeCrashMac.cc"
+#endif
+
 #if SPRT_LINUX
 #include <features.h>
 #endif
@@ -1296,6 +1301,8 @@ bool tryRunSelfRole(int argc, const char *const argv[], int &resultCode) {
 		resultCode = 2;
 #elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
 		resultCode = crash::windows::runCollector(argc, argv);
+#elif defined(SPRT_NATIVE_CRASH_MAC)
+		resultCode = crash::macos::runCollector(argc);
 #else
 		resultCode = 2;
 #endif
@@ -1308,6 +1315,8 @@ bool tryRunSelfRole(int argc, const char *const argv[], int &resultCode) {
 #endif
 #if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
 	crash::windows::setEntry(argc > 0 && argv);
+#elif defined(SPRT_NATIVE_CRASH_MAC)
+	crash::macos::setEntry(argc > 0 && argv);
 #endif
 	return false;
 }
@@ -1483,6 +1492,8 @@ void initializeCapture(const CrashConfig &config) {
 #endif
 #elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
 	windows::initialize(config);
+#elif defined(SPRT_NATIVE_CRASH_MAC)
+	macos::initialize(config);
 #endif
 }
 
@@ -1503,6 +1514,8 @@ void terminateCapture() {
 	releaseCapture();
 #elif SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
 	windows::terminate();
+#elif defined(SPRT_NATIVE_CRASH_MAC)
+	macos::terminate();
 #endif
 }
 

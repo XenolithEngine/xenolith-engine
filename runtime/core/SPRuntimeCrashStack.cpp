@@ -7,7 +7,7 @@
 #if SPRT_LINUX
 #include <features.h>
 #endif
-#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID
+#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID || (SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__))
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -22,14 +22,14 @@
 
 namespace sprt {
 
-#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID \
+#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID || (SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)) \
 		|| (SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64)
 namespace {
 atomic<bool> s_enabled{false};
 }
 #endif
 
-#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID
+#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID || (SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__))
 namespace {
 constexpr size_t StackSize = 128 * 1'024;
 
@@ -67,7 +67,7 @@ namespace crash {
 const atomic<int> *androidCrashThreads() { return s_threads; }
 #endif
 SPRT_API void setThreadStacksEnabled(bool enabled) {
-#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID \
+#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID || (SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)) \
 		|| (SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64)
 	s_enabled.store(enabled, memory_order_release);
 #endif
@@ -75,7 +75,7 @@ SPRT_API void setThreadStacksEnabled(bool enabled) {
 } // namespace crash
 
 bool registerCrashThread() {
-#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID
+#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID || (SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__))
 	if (t_stack.mapping) {
 		return true;
 	}
@@ -142,7 +142,7 @@ void unregisterCrashThread() {
 		t_slot = -1;
 	}
 #endif
-#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID
+#if (SPRT_LINUX && defined(__GLIBC__)) || SPRT_ANDROID || (SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__))
 	if (!t_stack.mapping) {
 		return;
 	}

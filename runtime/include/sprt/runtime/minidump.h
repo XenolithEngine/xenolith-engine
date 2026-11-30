@@ -51,6 +51,7 @@ enum class Architecture : uint16_t {
 };
 enum class Platform : uint32_t {
 	Windows = 2,
+	MacOS = 0x8101,
 	Linux = 0x8201,
 	Android = 0x8203
 };

@@ -130,6 +130,7 @@ struct StackTrace {
 
 SP_PUBLIC StackTrace unwindWindows(const Minidump &, uint32_t thread, StringView symbolRoot);
 SP_PUBLIC StackTrace unwindLinux(const Minidump &, uint32_t thread, StringView symbolRoot);
+SP_PUBLIC StackTrace unwindMacOS(const Minidump &, uint32_t thread, StringView symbolRoot);
 
 } // namespace stappler::crash
 

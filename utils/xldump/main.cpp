@@ -105,6 +105,11 @@ int execute(const Minidump &dump, int argc, const char *argv[]) {
 				__sprt_printf(" 0x%llx", U64(value));
 			}
 			__sprt_putchar('\n');
+		} else if (dump.getPlatform() == Platform::MacOS && fault.parameters.size() == 4) {
+			__sprt_printf("Mach flags=0x%x signal=%u si_code=%d address=0x%llx syndrome=0x%x\n",
+					fault.flags,
+					unsigned(fault.parameters[0]), int(fault.parameters[1]), U64(fault.parameters[2]),
+					unsigned(fault.parameters[3]));
 		}
 		for (const auto &module : dump.getModules()) {
 			__sprt_printf("module 0x%llx size 0x%x ", U64(module.base), module.size);
@@ -153,9 +158,12 @@ int execute(const Minidump &dump, int argc, const char *argv[]) {
 				return usage();
 			}
 		}
-		auto stack = dump.getPlatform() == Platform::Windows
-				? unwindWindows(dump, uint32_t(thread), directory)
-				: unwindLinux(dump, uint32_t(thread), directory);
+		StackTrace stack;
+		switch (dump.getPlatform()) {
+		case Platform::Windows: stack = unwindWindows(dump, uint32_t(thread), directory); break;
+		case Platform::MacOS: stack = unwindMacOS(dump, uint32_t(thread), directory); break;
+		default: stack = unwindLinux(dump, uint32_t(thread), directory); break;
+		}
 		for (size_t i = 0; i < stack.frames.size(); ++i) {
 			const auto &frame = stack.frames[i];
 			__sprt_printf("#%zu 0x%llx sp=0x%llx", i, U64(frame.pc), U64(frame.sp));

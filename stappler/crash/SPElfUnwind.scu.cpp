@@ -156,6 +156,7 @@ struct Image {
 	uint64_t base = 0;
 	uint64_t frameAddress = 0;
 	Bytes frames;
+	Bytes compact;
 	Bytes lines;
 	SymbolTable symbols;
 };
@@ -329,6 +330,8 @@ bool loadImage(StringView root, const ModuleInfo &mod, Architecture arch, Image 
 	loadElf(debug, arch, id, image, true);
 	return image.present = true;
 }
+
+#include "SPMachOUnwind.cc"
 
 StringView symbolAt(const Image &image, uint64_t pc) {
 	const auto &entries = image.symbols.entries;
@@ -902,6 +905,104 @@ bool unwindFramePointer(const Minidump &dump, RegistersAt &regs) {
 	return true;
 }
 
+uint32_t compactEncoding(const Image &image, uint64_t offset) {
+	const auto bytes = SpanView<uint8_t>(image.compact.data(), image.compact.size());
+	auto at = [&](uint64_t position) { return machCursor(bytes, position); };
+	auto header = at(0);
+	if (header.word(4) != 1) {
+		return 0;
+	}
+	auto commonOffset = header.word(4), commonCount = header.word(4);
+	header.word(8); // Personality table
+	auto indexOffset = header.word(4), indexCount = header.word(4);
+	if (!header.ok || indexCount < 2 || indexOffset > bytes.size()
+			|| indexCount > (bytes.size() - indexOffset) / 12) {
+		return 0;
+	}
+	uint64_t low = 0, high = indexCount;
+	while (low < high) {
+		auto mid = (low + high) / 2;
+		if (at(indexOffset + mid * 12).word(4) <= offset) {
+			low = mid + 1;
+		} else {
+			high = mid;
+		}
+	}
+	if (!low || low == indexCount) {
+		return 0;
+	}
+	auto index = at(indexOffset + (low - 1) * 12);
+	auto start = index.word(4), pageOffset = index.word(4);
+	auto page = at(pageOffset);
+	auto kind = page.word(4), entryOffset = page.word(2), count = page.word(2);
+	auto encodingOffset = kind == 3 ? page.word(2) : 0;
+	auto encodingCount = kind == 3 ? page.word(2) : 0;
+	auto stride = kind == 3 ? 4 : 8;
+	auto entries = pageOffset + entryOffset;
+	if (!page.ok || (kind != 2 && kind != 3) || entries > bytes.size()
+			|| count > (bytes.size() - entries) / stride) {
+		return 0;
+	}
+	low = 0;
+	high = count;
+	while (low < high) {
+		auto mid = (low + high) / 2;
+		auto value = at(entries + mid * stride).word(4);
+		auto address = kind == 3 ? start + (value & 0xffffff) : value;
+		if (address <= offset) {
+			low = mid + 1;
+		} else {
+			high = mid;
+		}
+	}
+	if (!low) {
+		return 0;
+	}
+	auto entry = at(entries + (low - 1) * stride);
+	auto value = entry.word(4);
+	if (kind == 2) {
+		return uint32_t(entry.word(4));
+	}
+	auto code = value >> 24;
+	if (code < commonCount) {
+		return uint32_t(at(commonOffset + code * 4).word(4));
+	}
+	code -= commonCount;
+	return code < encodingCount ? uint32_t(at(pageOffset + encodingOffset + code * 4).word(4)) : 0;
+}
+
+bool unwindCompact(const Minidump &dump, const Image &image, uint64_t offset, RegistersAt &regs) {
+	auto encoding = compactEncoding(image, offset);
+	auto mode = encoding & 0x0f000000;
+	auto arm = regs.ip == 32;
+	if (mode == (arm ? 0x04000000 : 0x01000000)) {
+		return unwindFramePointer(dump, regs);
+	}
+	if (mode != 0x02000000) {
+		return false;
+	}
+	auto size = arm ? ((encoding >> 12) & 0xfff) * 16 : ((encoding >> 16) & 0xff) * 8;
+	uint64_t nextSp = 0, pc = 0;
+	if (__builtin_add_overflow(regs.values[regs.sp], size, &nextSp)) {
+		return false;
+	}
+	if (arm) {
+		if (!regs.has(30)) {
+			return false;
+		}
+		pc = regs.values[30];
+	} else if (!size || !readWord(dump, nextSp - 8, pc)) {
+		return false;
+	}
+	if ((!size && pc == regs.values[regs.ip]) || !pc) {
+		return false;
+	}
+	regs.mask &= uint64_t(1) << regs.fp;
+	regs.set(regs.ip, pc);
+	regs.set(regs.sp, nextSp);
+	return true;
+}
+
 Text moduleName(const ModuleInfo &module) {
 	Text out;
 	for (size_t i = 0; i < module.name.size();) {
@@ -914,14 +1015,8 @@ Text moduleName(const ModuleInfo &module) {
 	return out;
 }
 
-} // namespace
-
-StackTrace unwindLinux(const Minidump &dump, uint32_t tid, StringView symbolRoot) {
+StackTrace unwindDwarf(const Minidump &dump, uint32_t tid, StringView symbolRoot, bool mac) {
 	StackTrace trace;
-	if (dump.getPlatform() != Platform::Linux && dump.getPlatform() != Platform::Android) {
-		trace.reason = "ELF stack unwinding is supported for Linux and Android";
-		return trace;
-	}
 	const Registers *source = nullptr;
 	for (const auto &thread : dump.getThreads()) {
 		if (thread.id == tid) {
@@ -967,7 +1062,11 @@ StackTrace unwindLinux(const Minidump &dump, uint32_t tid, StringView symbolRoot
 			auto &image = images[i];
 			if (!image.tried && !symbolRoot.empty() && opened < 32) {
 				++opened;
-				loadImage(symbolRoot, module, dump.getArchitecture(), image);
+				if (mac) {
+					loadMachImage(symbolRoot, module, dump.getArchitecture(), image);
+				} else {
+					loadImage(symbolRoot, module, dump.getArchitecture(), image);
+				}
 			}
 			haveSymbols = image.present;
 			if (haveSymbols && frame.moduleOffset <= UINT64_MAX - image.base) {
@@ -977,7 +1076,8 @@ StackTrace unwindLinux(const Minidump &dump, uint32_t tid, StringView symbolRoot
 					frame.function.assign(name.data(), name.size());
 				}
 				lineAt(image, relative, frame);
-				advanced = unwindCfi(dump, image, relative, regs);
+				advanced = unwindCfi(dump, image, relative, regs)
+						|| (mac && unwindCompact(dump, image, frame.moduleOffset, regs));
 			}
 			break;
 		}
@@ -990,6 +1090,22 @@ StackTrace unwindLinux(const Minidump &dump, uint32_t tid, StringView symbolRoot
 	}
 	trace.reason = "frame limit reached";
 	return trace;
+}
+
+} // namespace
+
+StackTrace unwindLinux(const Minidump &dump, uint32_t tid, StringView symbolRoot) {
+	if (dump.getPlatform() != Platform::Linux && dump.getPlatform() != Platform::Android) {
+		return {{}, "ELF stack unwinding is supported for Linux and Android"};
+	}
+	return unwindDwarf(dump, tid, symbolRoot, false);
+}
+
+StackTrace unwindMacOS(const Minidump &dump, uint32_t tid, StringView symbolRoot) {
+	if (dump.getPlatform() != Platform::MacOS) {
+		return {{}, "Mach-O stack unwinding is supported for macOS"};
+	}
+	return unwindDwarf(dump, tid, symbolRoot, true);
 }
 
 } // namespace stappler::crash

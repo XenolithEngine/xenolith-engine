@@ -163,3 +163,62 @@ SPRT. Для них используется `SIGURG` с коротким бюд
 восстановил кадры с функциями и строками из ELF. Готовность положительного
 `full` и освобождение потоков при гибели службы после остановки
 остаются частью приёмки в конфигурации с разрешённым доступом.
+
+## macOS
+
+Локальный Mach-сборщик поддерживает `mini` на ARM64 и x86-64. По умолчанию
+захват выключен. `APPCONFIG_CRASH_DUMP_MODE` и `SPRT_CRASH_DUMP_MODE` принимают
+`off`, `mini`, `full`. Если каталог не задан, рантайм создаёт `crash-dumps` в
+AppData, в том числе внутри контейнера sandbox. Для явного пути нужен
+существующий каталог владельца с правами `0700`. Файлы создаются с правами
+`0600`. Бюджеты по умолчанию составляют 8 МиБ и 2 секунды для `mini`, 512 МиБ
+и 10 секунд для `full`. Их переопределяют `SPRT_CRASH_DUMP_MAX_BYTES` и
+`SPRT_CRASH_DUMP_TIMEOUT_MS`.
+
+`full` запускает тот же бинарник с внутренней ролью коллектора. Доступ к
+целевому task port зависит от подписи и решения macOS. Тестовый профиль
+`developer` подписывает временную копию приложения с `get-task-allow` и
+`com.apple.security.cs.debugger`. Для Hardened Runtime без разрешения
+отладки и для App Sandbox `full` даёт локальный `partial`. При разрешённом
+task port результат содержит карту VM и захваченные диапазоны. Дамп с
+достигнутым лимитом, отсутствующими читаемыми страницами или неполным списком
+потоков также помечается `partial`. Чтение отображений ввода-вывода IOKit
+исключено. В обоих режимах исходный сбой возвращается macOS, включая
+системный отчёт `.ips` там, где он разрешён.
+
+Соберите стенд и CLI на Mac. Для release добавьте `--release` и сохраните
+`CRASH_SYMBOLS=1`, чтобы получить DWARF 4 и dSYM. Для Rosetta соберите стенд
+с `x86_64-apple-macosx` и запустите скрипт с `--arch x86-64`.
+
+```sh
+target=aarch64-apple-macosx
+CRASH_SYMBOLS=1 xenolith-cli build "$PWD/tests/crash" --engine "$PWD" --target "$target"
+xenolith-cli build "$PWD/utils/xldump" --engine "$PWD" --target "$target"
+
+app="$PWD/tests/crash/stappler-build/$target/debug/cc/crashtest.app"
+exe="$app/Contents/MacOS/crashtest"
+xldump="$PWD/utils/xldump/stappler-build/$target/debug/cc/xldump.app/Contents/MacOS/xldump"
+symbols=$(mktemp -d)
+python3 utils/xldump/archive-macos-symbols.py "$symbols" "$exe" "$exe.dSYM"
+python3 tests/crash/check-macos.py "$app" "$xldump" "$symbols" \
+  --arch aarch64 --lldb lldb --system-report
+```
+
+Архиватор проверяет совпадение UUID и архитектуры Mach-O и dSYM. Он кладёт
+каждый срез в `.uuid/<uuid>/image` и `.uuid/<uuid>/symbols`. Этот архив
+используется командой `xldump stack <dump> --symbols <archive>` на любых
+хостах, где собран CLI. В `info` код и флаги исключения соответствуют Mach,
+а строки `signal`, `si_code` и `address` сохраняют исходные данные POSIX.
+
+Скрипт подписывает копии ad-hoc, проверяет исходный сигнал, переполнение
+стека, предыдущий обработчик, LC_UUID и строки dSYM, сравнивает PC с LLDB и
+читает контрольную страницу в широком дампе. При остановке или гибели
+сборщика предыдущий обработчик проверяет, что другой поток продолжил
+исполнение. На Mac без допуска к task port можно проверить локальные
+профили с `--skip-developer`.
+
+На macOS 26.3.1 проверены debug и release для ARM64 и x86-64 под Rosetta.
+Во всех четырёх сборках тесты подтвердили `.ips`, PC/SP в LLDB, строки dSYM,
+контрольную страницу из широкого дампа и выход при отказе сборщика. В
+отдельном прогоне ARM64 записан дамп со статусом `full` и прочитан диапазон
+из блока `Memory64ListStream` за границей 4 ГиБ.

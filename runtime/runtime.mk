@@ -226,6 +226,11 @@ endif
 # Shared Darwin family (macOS + iOS): same libSystem/Foundation/Metal stack.
 # Differs only in the UI framework (AppKit on macOS, UIKit on iOS), handled below.
 ifneq ($(filter Darwin iOS,$(TARGET_SYSTEM)),)
+ifeq ($(TARGET_SYSTEM),Darwin)
+MODULE_RUNTIME_PRIVATE_CXXFLAGS += $(HOST_GENERAL_CFLAGS) \
+	$(addprefix -idirafter ,$(TARGET_INCLUDE_DIR_LIBC)) \
+	-idirafter $(OSTYPE_SDK_PATH)/usr/include -F$(OSTYPE_SDK_PATH)/System/Library/Frameworks
+endif
 ifeq ($(findstring +open,$(TARGET_SYSROOT)),)
 MODULE_RUNTIME_GENERAL_CFLAGS += \
 	-isystem $(RUNTIME_MODULE_DIR)/include_libc \

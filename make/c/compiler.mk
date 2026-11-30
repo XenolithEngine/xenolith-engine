@@ -91,6 +91,13 @@ BUILD_TYPE_LDFLAGS_RELEASE += -Wl,--build-id=sha1
 endif
 endif
 
+ifeq ($(TARGET_SYSTEM):$(CRASH_SYMBOLS),Darwin:1)
+BUILD_TYPE_CFLAGS_DEBUG += -gdwarf-4
+BUILD_TYPE_CXXFLAGS_DEBUG += -gdwarf-4
+BUILD_TYPE_CFLAGS_RELEASE += -g -gdwarf-4 -funwind-tables
+BUILD_TYPE_CXXFLAGS_RELEASE += -g -gdwarf-4 -funwind-tables
+endif
+
 BUILD_TYPE_CFLAGS_COVERAGE := -g -fprofile-arcs -ftest-coverage
 BUILD_TYPE_CXXFLAGS_COVERAGE := -g -fprofile-arcs -ftest-coverage
 BUILD_TYPE_LDFLAGS_COVERAGE := -fprofile-arcs -ftest-coverage

@@ -26,7 +26,7 @@ BUILD_EXECUTABLE_DSYM_GOAL :=
 
 ifdef BUILD_EXECUTABLE
 
-ifneq ($(RELEASE),1)
+ifneq ($(if $(filter 1,$(CRASH_SYMBOLS)),symbols,$(RELEASE)),1)
 BUILD_EXECUTABLE_DSYM := $(BUILD_EXECUTABLE).dSYM
 
 # Цель должна указывать на конкретный файл, чтобы сравнить даты создания
@@ -36,7 +36,7 @@ $(BUILD_EXECUTABLE_DSYM_GOAL) : $(BUILD_EXECUTABLE)
 	dsymutil $(BUILD_EXECUTABLE) -o $(BUILD_EXECUTABLE_DSYM)
 
 all: $(BUILD_EXECUTABLE_DSYM_GOAL)
-endif # ($(RELEASE),1)
+endif # dSYM
 
 
 ifdef OSTYPE_IS_IOS

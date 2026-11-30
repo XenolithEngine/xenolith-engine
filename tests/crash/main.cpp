@@ -26,6 +26,7 @@
 #include <sprt/c/__sprt_stdlib.h>
 #include <sprt/c/__sprt_signal.h>
 #include <sprt/c/__sprt_unistd.h>
+#include <sprt/c/__sprt_time.h>
 #include <sprt/c/sys/__sprt_mman.h>
 #include <sprt/cxx/atomic>
 #include <sprt/cxx/thread>
@@ -515,6 +516,87 @@ bool wineStreams(Buffer &bytes, bool full) {
 }
 #endif
 
+#if SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+sprt::atomic<unsigned> s_macRecovery{0};
+
+[[gnu::noinline]] uint64_t crashMacLeaf(uintptr_t address) {
+	volatile uint64_t marker = 0x5aa5'7744'1234'5678;
+	*reinterpret_cast<volatile uint64_t *>(address) = marker;
+	return marker;
+}
+
+[[gnu::noinline]] uint64_t crashMacCaller(uintptr_t address) {
+	volatile auto marker = crashMacLeaf(address);
+	return marker + 1;
+}
+
+void crashMacOverflow(volatile uint64_t &counter) {
+	volatile uint64_t words[512];
+	words[0] = counter;
+	counter = words[0] + 1;
+	if (counter != UINT64_MAX) {
+		crashMacOverflow(counter);
+	}
+	counter = words[0];
+}
+
+int crashMac(sprt::StringView mode, uintptr_t address) {
+	if (mode == "exit") {
+		return 0;
+	}
+	if (mode == "worker") {
+		sprt::thread worker([&] { crashMacCaller(address); });
+		worker.join();
+	} else if (mode == "overflow") {
+		sprt::thread worker([] {
+			volatile uint64_t counter = 0;
+			crashMacOverflow(counter);
+		});
+		worker.join();
+	} else if (mode == "parallel") {
+		sprt::atomic<unsigned> ready{0};
+		auto fault = [&] {
+			ready.fetch_add(1);
+			while (ready.load() != 2) { }
+			crashMacCaller(address);
+		};
+		sprt::thread first(fault), second(fault);
+		first.join();
+		second.join();
+	} else if (mode == "abort") {
+		__sprt_abort();
+	} else if (mode == "raised") {
+		__sprt_raise(__SPRT_SIGSEGV);
+	} else if (mode == "recover") {
+		sprt::thread observer([] {
+			while (s_macRecovery.load() != 1) { }
+			s_macRecovery.store(2);
+		});
+		__sprt_puts("ready");
+		__sprt_fflush(nullptr);
+		__sprt_getchar();
+		return int(crashMacCaller(address));
+	} else if (mode == "wide" || mode == "wait") {
+		auto data = static_cast<volatile uint8_t *>(__sprt_mmap(nullptr, 65536,
+				__SPRT_PROT_READ | __SPRT_PROT_WRITE, __SPRT_MAP_ANONYMOUS | __SPRT_MAP_PRIVATE,
+				-1, 0));
+		if (data == __SPRT_MAP_FAILED) {
+			return 2;
+		}
+		*data = 0xa6;
+		__sprt_printf("heap=0x%llx\n", (unsigned long long)uintptr_t(data));
+		__sprt_fflush(nullptr);
+		if (mode == "wait") {
+			__sprt_getchar();
+		}
+		return int(crashMacCaller(address));
+	} else {
+		return int(crashMacCaller(address));
+	}
+	return 3;
+}
+#endif
+
 #if SPRT_LINUX
 extern "C" int prctl(int, ...);
 
@@ -836,7 +918,28 @@ int main(int argc, const char *argv[]) {
 		}
 	}
 #endif
+#if SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+	if (argc == 4 && sprt::StringView(argv[1]) == "--crash-macos") {
+		auto mode = sprt::StringView(argv[2]);
+		if (mode == "previous") {
+			__sprt_signal(__SPRT_SIGSEGV, +[](int) { __sprt__Exit(42); });
+		} else if (mode == "recover") {
+			__sprt_signal(__SPRT_SIGSEGV, +[](int) {
+				s_macRecovery.store(1);
+				auto deadline = __sprt_clock_gettime_nsec_np(__SPRT_CLOCK_MONOTONIC) + 500'000'000;
+				while (s_macRecovery.load() != 2
+						&& __sprt_clock_gettime_nsec_np(__SPRT_CLOCK_MONOTONIC) < deadline) { }
+				__sprt__Exit(s_macRecovery.load() == 2 ? 42 : 43);
+			});
+		}
+	}
+#endif
 	return sp::perform_main(argc, argv, [&] {
+#if SPRT_APPLE && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+		if (argc == 4 && sprt::StringView(argv[1]) == "--crash-macos") {
+			return crashMac(argv[2], uintptr_t(__sprt_strtoull(argv[3], nullptr, 0)));
+		}
+#endif
 #if SPRT_LINUX
 		if (argc == 4 && sprt::StringView(argv[1]) == "--capture") {
 			return captureFixture(argv[2], int(__sprt_strtol(argv[3], nullptr, 0)));
