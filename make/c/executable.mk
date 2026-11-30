@@ -70,8 +70,17 @@ BUILD_APP_CONFIG_STRINGS += \
 	APPCONFIG_EXEC_LIVE_RELOAD_LIBRARY=$$(BUILD_SHARED_LIBRARY)
 endif
 
+# Keep appconfig current when crash settings change through the build environment.
+BUILD_CRASH_CONFIG_STAMP := $(dir $(BUILD_APP_CONFIG))crash-dump-config.flags
+BUILD_CRASH_CONFIG_INPUTS := mode=$(APPCONFIG_CRASH_DUMP_MODE) dir=$(APPCONFIG_CRASH_DUMP_DIR) bytes=$(APPCONFIG_CRASH_DUMP_MAX_BYTES) timeout=$(APPCONFIG_CRASH_DUMP_TIMEOUT_MS)
+ifneq ($(strip $(call shell_cat,$(BUILD_CRASH_CONFIG_STAMP))),$(strip $(BUILD_CRASH_CONFIG_INPUTS)))
+$(call shell_mkdir,$(dir $(BUILD_CRASH_CONFIG_STAMP)))
+$(call shell_override_file,$(BUILD_CRASH_CONFIG_STAMP),$(BUILD_CRASH_CONFIG_INPUTS))
+endif
+
 $(eval $(call BUILD_config_header,$(BUILD_APP_CONFIG),appconfig,$(BUILD_APP_CONFIG_FLAGS),$(BUILD_APP_CONFIG_VALUES),$(BUILD_APP_CONFIG_STRINGS)))
 $(eval $(call BUILD_appconfig_source,$(BUILD_APP_CONFIG_SOURCE),$(BUILD_APP_CONFIG_FLAGS),$(BUILD_APP_CONFIG_VALUES),$(BUILD_APP_CONFIG_STRINGS)))
+$(BUILD_APP_CONFIG): $(BUILD_CRASH_CONFIG_STAMP)
 
 endif # ifeq ($(filter stappler_core,$(GLOBAL_MODULES)),stappler_core)
 

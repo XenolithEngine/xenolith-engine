@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".CrashFixtureActivity"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="application" />
+        </activity>
+        <provider android:name=".CrashFixtureProvider"
+            android:authorities="${applicationId}.crashfixture"
+            android:exported="true" android:readPermission="android.permission.DUMP" />
+    </application>
+</manifest>

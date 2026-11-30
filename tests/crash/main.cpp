@@ -117,8 +117,8 @@ bool fixture(DumpOutput output, Platform platform, Architecture architecture, Co
 	const uint8_t pdb[] = {'R', 'S', 'D', 'S', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 		16, 1, 0, 0, 0, 't', '.', 'p', 'd', 'b', 0};
 	Module module{Image, 0x1000, 0, {name, 13},
-		platform == Platform::Linux ? sprt::BytesView(elf, sizeof(elf))
-									: sprt::BytesView(pdb, sizeof(pdb))};
+		platform == Platform::Windows ? sprt::BytesView(pdb, sizeof(pdb))
+									  : sprt::BytesView(elf, sizeof(elf))};
 	Snapshot snapshot;
 	snapshot.architecture = architecture;
 	snapshot.platform = platform;
@@ -129,7 +129,7 @@ bool fixture(DumpOutput output, Platform platform, Architecture architecture, Co
 		snapshot.coverageReason = "collector unavailable";
 	}
 	const uint64_t parameters[] = {1, 0x10};
-	snapshot.exception = {ThreadId, platform == Platform::Linux ? 11u : 0xc000'0005u,
+	snapshot.exception = {ThreadId, platform == Platform::Windows ? 0xc000'0005u : 11u,
 		thread.registers.pc, {parameters, 2}};
 	snapshot.threads = {&thread, 1};
 	if (coverage != Coverage::Emergency) {
@@ -773,6 +773,17 @@ int checkFixtures() {
 	Buffer win;
 	check(fixture({&win, writeBuffer}, Platform::Windows, Architecture::X86_64, Coverage::Mini),
 			"write Windows fixture");
+	for (auto arch : {Architecture::X86_64, Architecture::Arm64}) {
+		Buffer android;
+		Minidump dump;
+		uint8_t marker = 0;
+		check(fixture({&android, writeBuffer}, Platform::Android, arch, Coverage::Full)
+						&& dump.open({&android, readBuffer, android.size()})
+						&& dump.getPlatform() == Platform::Android
+						&& dump.getArchitecture() == arch && dump.getCoverage() == Coverage::Full
+						&& dump.readMemory(Heap, &marker, 1) && marker == Marker,
+				"Android full fixture with wide memory");
+	}
 	uint8_t signature[4];
 	check(readBuffer(&win, 0, signature, sizeof(signature))
 					&& get32(signature) == MinidumpSignature,

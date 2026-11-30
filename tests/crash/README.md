@@ -119,3 +119,47 @@ EXE и PDB того же билда. Выполните проверки WinDbg 
 `APPCONFIG_APP_PATH_COMMON=3`. На Windows проверьте допустимый и запрещённый
 запуск сборщика, завершение при подключённом отладчике и контрольные адреса
 полного дампа.
+
+## Реальные падения Android
+
+Вариант стенда использует обычные JNI и NativeActivity. Соберите нативную
+библиотеку через `xenolith-cli`, затем упакуйте APK инструментами Android SDK.
+Для release используйте `--release`, `APPCONFIG_CRASH_DUMP_MODE=full` и путь
+`release/ndk-build/obj/local`. Для сборки с отключённым захватом задайте `off`.
+
+```sh
+export ANDROID_NDK_ROOT="$HOME/Android/Sdk/ndk/29.0.14206865"
+sdk="$HOME/Android/Sdk"
+jdk="$HOME/Android/android-studio/jbr"
+out="$(mktemp -d)"
+APPCONFIG_CRASH_DUMP_MODE=mini CRASH_SYMBOLS=1 NDK_ABIS="x86_64 arm64-v8a" \
+  xenolith-cli build "$PWD/tests/window" --engine "$PWD" --target unknown-ndk-linux-android -j1
+obj="$PWD/tests/window/stappler-build/unknown-ndk-linux-android/debug/ndk-build/obj/local"
+python3 tests/crash/package-android.py "$obj" "$out/fixture.apk" \
+  --sdk "$sdk" --ndk "$ANDROID_NDK_ROOT" --java "$jdk" --debuggable
+python3 utils/xldump/archive-symbols.py "$out/symbols" "$obj/x86_64/libapplication.so"
+xldump="$PWD/utils/xldump/stappler-build/x86_64-unknown-linux-gnu/debug/cc/xldump"
+python3 tests/crash/check-android.py "$out/fixture.apk" "$xldump" "$out/results" \
+  --adb "$sdk/platform-tools/adb" --serial emulator-5554 --mode mini --symbols "$out/symbols"
+```
+
+Упаковщик включает тестовый провайдер только в APK стенда, создаёт ключ
+для этой папки и проверяет zipalign для страниц 16 КиБ. Скрипт проверок
+очищает данные пакета `org.stappler.xenolith.gui.crashfixture` перед
+каждым случаем. Сохраняйте APK, результаты, точные ELF и архив по Build ID.
+
+Локальный снимок включает упавший поток и потоки, зарегистрированные через
+SPRT. Для них используется `SIGURG` с коротким бюджетом удержания. При
+занятом или заблокированном сигнале результат помечается `partial`.
+Идентификаторы модулей берутся из ELF, загруженных при инициализации
+захвата. В режиме `full` приложение запускает закрытую службу
+`:sprt_crash`. Ей нужен штатный доступ к памяти и потокам, а приложению
+нужен pidfd службы для ограниченного ожидания. Если проверка доступа не
+проходит, используется локальный снимок со статусом `partial`.
+
+На штатном x86_64-эмуляторе Android 35 с SELinux Enforcing проверены
+`off` и debug `mini`. Подписанный release APK запустил службу в режиме
+`full` и сохранил локальные `partial`. В обоих вариантах `xldump`
+восстановил кадры с функциями и строками из ELF. Готовность положительного
+`full` и освобождение потоков при гибели службы после остановки
+остаются частью приёмки в конфигурации с разрешённым доступом.

@@ -918,8 +918,8 @@ Text moduleName(const ModuleInfo &module) {
 
 StackTrace unwindLinux(const Minidump &dump, uint32_t tid, StringView symbolRoot) {
 	StackTrace trace;
-	if (dump.getPlatform() != Platform::Linux) {
-		trace.reason = "stack unwinding is supported for Linux";
+	if (dump.getPlatform() != Platform::Linux && dump.getPlatform() != Platform::Android) {
+		trace.reason = "ELF stack unwinding is supported for Linux and Android";
 		return trace;
 	}
 	const Registers *source = nullptr;
