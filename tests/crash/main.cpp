@@ -34,6 +34,7 @@
 
 #if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
 #include <sprt/wrappers/windows/windows.h>
+#include <sprt/wrappers/windows/tlhelp32.h>
 #endif
 
 using namespace sprt::crash;
@@ -167,29 +168,206 @@ uint32_t get32(const uint8_t *value) {
 [[clang::noinline]] void overflowWindows(unsigned depth) {
 	volatile unsigned char page[4'096];
 	page[0] = depth;
+	page[sizeof(page) - 1] = depth >> 8;
+	__asm__ volatile("" : : "r"(&page[0]) : "memory");
 	if (depth != 0) {
 		overflowWindows(depth - 1);
 	}
-	page[1] = page[0];
+	__asm__ volatile("" : : "r"(&page[0]), "r"(page[sizeof(page) - 1]) : "memory");
+}
+
+[[clang::noinline]] void crashWindowsLeaf(volatile uint32_t *pointer) {
+	*pointer = 42;
+}
+
+[[clang::noinline]] void crashWindowsCaller(volatile uint32_t *pointer) {
+	crashWindowsLeaf(pointer);
+	__asm__ volatile("" : : "r"(pointer) : "memory");
+}
+
+DWORD WINAPI holdWindowsThread(void *data) {
+	volatile uint64_t marker = 0x247d'26ff'da13'511aull;
+	WaitForSingleObject(static_cast<HANDLE>(data), INFINITE);
+	return unsigned(marker);
+}
+
+HANDLE s_winResume = nullptr;
+HANDLE s_winWorker = nullptr;
+
+LONG WINAPI verifyWindowsRecovery(EXCEPTION_POINTERS *info) {
+	DWORD workerCode = 0;
+	auto ok = s_winResume && s_winWorker && SetEvent(s_winResume)
+			&& WaitForSingleObject(s_winWorker, 2'000) == WAIT_OBJECT_0
+			&& GetExitCodeThread(s_winWorker, &workerCode) && workerCode == 0xda13'511a;
+	TerminateProcess(GetCurrentProcess(), ok ? info->ExceptionRecord->ExceptionCode : 91);
+	return __SPRT_EXCEPTION_CONTINUE_SEARCH;
+}
+
+bool disruptWindowsCollector(bool timeout) {
+	auto processes = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	PROCESSENTRY32W process{};
+	process.dwSize = sizeof(process);
+	DWORD pid = 0;
+	if (processes != INVALID_HANDLE_VALUE) {
+		if (Process32FirstW(processes, &process)) {
+			do {
+				if (process.th32ParentProcessID == GetCurrentProcessId()) {
+					pid = process.th32ProcessID;
+					break;
+				}
+			} while (Process32NextW(processes, &process));
+		}
+		CloseHandle(processes);
+	}
+	if (!pid) {
+		return false;
+	}
+	if (!timeout) {
+		auto helper = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+		auto ok = helper && TerminateProcess(helper, 11)
+				&& WaitForSingleObject(helper, 2'000) == WAIT_OBJECT_0;
+		if (helper) { CloseHandle(helper); }
+		return ok;
+	}
+	auto threads = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	if (threads == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	THREADENTRY32 entry{};
+	entry.dwSize = sizeof(entry);
+	bool suspended = false;
+	if (Thread32First(threads, &entry)) {
+		do {
+			if (entry.th32OwnerProcessID != pid) {
+				continue;
+			}
+			auto helper = OpenThread(THREAD_SUSPEND_RESUME, FALSE, entry.th32ThreadID);
+			if (helper) {
+				suspended |= SuspendThread(helper) != DWORD(-1);
+				CloseHandle(helper);
+			}
+		} while (Thread32Next(threads, &entry));
+	}
+	CloseHandle(threads);
+	return suspended;
+}
+
+int handleWindowsFault() {
+	__try {
+		crashWindowsCaller(reinterpret_cast<volatile uint32_t *>(uintptr_t(0x10)));
+	} __except (1) {
+		return 0;
+	}
+	return 2;
 }
 
 int crashWindows(sprt::StringView scenario) {
 	if (scenario == "worker-overflow") {
 		auto thread = CreateThread(nullptr, 0, +[](void *) -> DWORD {
-			sprt::registerCrashThread();
+			if (!sprt::registerCrashThread()) {
+				return 92;
+			}
 			overflowWindows(65'536);
 			return 0;
 		}, nullptr, 0, nullptr);
 		if (!thread) {
 			return 2;
 		}
-		WaitForSingleObject(thread, 10'000);
+		DWORD code = 0;
+		auto result = WaitForSingleObject(thread, 10'000);
+		GetExitCodeThread(thread, &code);
 		CloseHandle(thread);
+		__sprt_printf("overflow worker wait=%lu status=0x%08lx\n",
+				static_cast<unsigned long>(result), static_cast<unsigned long>(code));
 		return 2;
 	}
+	if (scenario == "handled") {
+		return handleWindowsFault();
+	}
+	if (scenario == "collector-dead" || scenario == "collector-timeout") {
+		s_winResume = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		s_winWorker = s_winResume ? CreateThread(nullptr, 0, holdWindowsThread, s_winResume, 0,
+				nullptr) : nullptr;
+		if (!s_winWorker || !disruptWindowsCollector(scenario == "collector-timeout")) {
+			return 2;
+		}
+	}
+	if (scenario == "normal") {
+		return 0;
+	}
+	if (scenario == "abort") {
+		__sprt_abort();
+	}
+	if (scenario == "terminate") {
+		std::terminate();
+	}
+	if (scenario == "markers") {
+		auto event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		auto worker = event ? CreateThread(nullptr, 0, holdWindowsThread, event, 0, nullptr) : nullptr;
+		SYSTEM_INFO system{};
+		GetSystemInfo(&system);
+		auto memory = static_cast<uint64_t *>(VirtualAlloc(nullptr, system.dwPageSize * 2u,
+				MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+		DWORD old = 0;
+		wchar_t path[1024]{};
+		DWORD length = GetEnvironmentVariableW(L"XL_CRASH_FIXTURE_FILE", path, 1024);
+		auto file = length && length < 1024 ? CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+				FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+				nullptr) : INVALID_HANDLE_VALUE;
+		auto mapping = file != INVALID_HANDLE_VALUE
+				? CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, 0, nullptr) : nullptr;
+		auto view = mapping ? static_cast<uint64_t *>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS,
+				0, 0, sizeof(uint64_t))) : nullptr;
+		if (!worker || !memory || !view || !VirtualProtect(
+				reinterpret_cast<uint8_t *>(memory) + system.dwPageSize, system.dwPageSize,
+				PAGE_READWRITE | PAGE_GUARD, &old)) {
+			return 2;
+		}
+		*memory = 0x9b15'5603'6d70'cc72ull;
+		*view = 0x1684'cd95'c73b'4872ull;
+		__sprt_printf("HEAP=0x%llx MAP=0x%llx GUARD=0x%llx TID=%u\n",
+				static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(memory)),
+				static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(view)),
+				static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(memory) + system.dwPageSize),
+				GetThreadId(worker));
+		__sprt_fflush(__sprt_stdout_impl());
+	}
 	auto bad = reinterpret_cast<volatile uint32_t *>(uintptr_t(0x10));
-	*bad = 42;
+	crashWindowsCaller(bad);
 	return 2;
+}
+
+int superviseWindows(sprt::StringView scenario) {
+	wchar_t program[32'768]{};
+	auto length = GetModuleFileNameW(nullptr, program, 32'768);
+	if (!length || length >= 32'768 || scenario.size() > 32) {
+		return 2;
+	}
+	wchar_t command[80] = L"crashtest --crash-windows ";
+	size_t offset = sizeof(L"crashtest --crash-windows ") / sizeof(wchar_t) - 1;
+	for (char ch : scenario) {
+		if (!((ch >= 'a' && ch <= 'z') || ch == '-')) {
+			return 2;
+		}
+		command[offset++] = ch;
+	}
+	STARTUPINFOW startup{};
+	startup.cb = sizeof(startup);
+	PROCESS_INFORMATION child{};
+	if (!CreateProcessW(program, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup,
+			&child)) {
+		return 2;
+	}
+	DWORD code = 0;
+	bool done = WaitForSingleObject(child.hProcess, 20'000) == WAIT_OBJECT_0
+			&& GetExitCodeProcess(child.hProcess, &code);
+	if (!done) {
+		TerminateProcess(child.hProcess, 2);
+	}
+	CloseHandle(child.hThread);
+	CloseHandle(child.hProcess);
+	__sprt_printf("EXIT=0x%08lx\n", static_cast<unsigned long>(code));
+	return done ? 0 : 2;
 }
 
 bool emitNativeWindows(const char *path) {
@@ -265,6 +443,37 @@ bool emitNativeWindows(const char *path) {
 	__sprt_printf("TID=%u PC=0x%llx SP=0x%llx\n", thread.id,
 			static_cast<unsigned long long>(regs.pc), static_cast<unsigned long long>(regs.sp));
 	return true;
+}
+
+bool nativeWindowsStreams(const char *path, bool full) {
+	wchar_t wide[32'768]{};
+	if (!MultiByteToWideChar(65001, 8, path, -1, wide, 32'768)) {
+		return false;
+	}
+	auto file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	auto mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+	auto view = mapping ? MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) : nullptr;
+	sprt::Dso dbghelp("dbghelp.dll");
+	using ReadStream = BOOL (WINAPI *)(void *, ULONG, void **, void **, ULONG *);
+	auto readStream = dbghelp.sym<ReadStream>("MiniDumpReadDumpStream");
+	auto inspect = [&](Stream type, ULONG minimum) {
+		void *data = nullptr;
+		ULONG size = 0;
+		return readStream && view
+				&& readStream(view, uint32_t(type), nullptr, &data, &size) && data && size >= minimum;
+	};
+	bool success = inspect(Stream::System, 56) && inspect(Stream::Exception, 168)
+			&& inspect(Stream::Threads, 52) && inspect(Stream::Modules, 112)
+			&& inspect(Stream::Memory, 20)
+			&& (!full || (inspect(Stream::Memory64, 32) && inspect(Stream::MemoryInfo, 64)));
+	if (view) { UnmapViewOfFile(view); }
+	if (mapping) { CloseHandle(mapping); }
+	CloseHandle(file);
+	return success;
 }
 
 bool wineStreams(Buffer &bytes, bool full) {
@@ -582,6 +791,16 @@ int checkFixtures() {
 } // namespace
 
 int main(int argc, const char *argv[]) {
+#if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+	if (argc == 3 && sprt::StringView(argv[1]) == "--supervise-windows") {
+		return superviseWindows(argv[2]);
+	}
+	if (argc == 3 && sprt::StringView(argv[1]) == "--crash-windows"
+			&& (sprt::StringView(argv[2]) == "collector-dead"
+					|| sprt::StringView(argv[2]) == "collector-timeout")) {
+		SetUnhandledExceptionFilter(verifyWindowsRecovery);
+	}
+#endif
 #if SPRT_LINUX
 	if (argc == 4 && sprt::StringView(argv[1]) == "--capture") {
 		auto mode = sprt::StringView(argv[2]);
@@ -616,6 +835,9 @@ int main(int argc, const char *argv[]) {
 		}
 #endif
 #if SPRT_WINDOWS && __SPRT_ARCH_ID == __SPRT_ARCH_ID_X86_64
+		if (argc == 4 && sprt::StringView(argv[1]) == "--check-windows-streams") {
+			return nativeWindowsStreams(argv[3], sprt::StringView(argv[2]) == "full") ? 0 : 1;
+		}
 		if (argc == 3 && sprt::StringView(argv[1]) == "--crash-windows") {
 			return crashWindows(argv[2]);
 		}

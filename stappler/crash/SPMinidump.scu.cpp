@@ -390,7 +390,8 @@ bool Minidump::parseRegions(Location loc) {
 			return false;
 		}
 		MemoryRegion region{{get(entry, 8), get(entry + 24, 8)}, uint32_t(get(entry + 36, 4)),
-			uint32_t(get(entry + 32, 4)), uint32_t(get(entry + 40, 4))};
+			uint32_t(get(entry + 32, 4)), uint32_t(get(entry + 40, 4)), get(entry + 8, 8),
+			uint32_t(get(entry + 16, 4))};
 		if (!validRange(region.range)) {
 			return false;
 		}

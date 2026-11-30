@@ -77,8 +77,8 @@ struct Writer {
 		return valid;
 	}
 
-	uint32_t reserve(uint64_t size) {
-		const auto offset = (next + 3) & ~uint64_t(3);
+	uint32_t reserve(uint64_t size, uint64_t alignment = 4) {
+		const auto offset = (next + alignment - 1) & ~(alignment - 1);
 		if (offset > UINT32_MAX || size > UINT32_MAX - offset) {
 			valid = false;
 			return 0;
@@ -87,11 +87,11 @@ struct Writer {
 		return uint32_t(offset);
 	}
 
-	uint32_t append(const uint8_t *bytes, size_t size) {
+	uint32_t append(const uint8_t *bytes, size_t size, uint64_t alignment = 4) {
 		if (!size) {
 			return 0;
 		}
-		auto offset = reserve(size);
+		auto offset = reserve(size, alignment);
 		write(offset, bytes, size);
 		return offset;
 	}
@@ -198,8 +198,16 @@ bool Writer::run() {
 			return false;
 		}
 		uint8_t registers[1'232] = {};
-		encodeContext(snapshot.architecture, thread.registers, registers);
-		auto registerOffset = append(registers, context);
+		if (!thread.nativeContext.empty()) {
+			if (snapshot.platform != Platform::Windows || snapshot.architecture != Architecture::X86_64
+					|| thread.nativeContext.size() != context) {
+				return false;
+			}
+		} else {
+			encodeContext(snapshot.architecture, thread.registers, registers);
+		}
+		auto registerOffset = thread.nativeContext.empty() ? append(registers, context)
+				: append(thread.nativeContext.data(), context, 16);
 
 		uint8_t entry[48] = {};
 		put(entry, thread.id, 4);
@@ -303,8 +311,10 @@ bool Writer::run() {
 			end = region.range.address + region.range.size;
 			uint8_t entry[48] = {};
 			put(entry, region.range.address, 8);
-			put(entry + 8, region.range.address, 8);
-			put(entry + 16, region.protection, 4);
+			put(entry + 8, snapshot.platform == Platform::Windows ? region.allocationBase
+					: region.range.address, 8);
+			put(entry + 16, snapshot.platform == Platform::Windows ? region.allocationProtection
+					: region.protection, 4);
 			put(entry + 24, region.range.size, 8);
 			put(entry + 32, region.state, 4);
 			put(entry + 36, region.protection, 4);

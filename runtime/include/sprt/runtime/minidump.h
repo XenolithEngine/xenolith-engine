@@ -90,12 +90,15 @@ struct MemoryRegion {
 	uint32_t protection = 0;
 	uint32_t state = 0;
 	uint32_t type = 0;
+	uint64_t allocationBase = 0;
+	uint32_t allocationProtection = 0;
 };
 
 struct Thread {
 	uint32_t id = 0;
 	Registers registers;
 	MemoryRange stack;
+	BytesView nativeContext = {}; // Optional fixed-size Windows AMD64 CONTEXT.
 };
 
 struct Module {
