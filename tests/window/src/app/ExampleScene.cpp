@@ -60,6 +60,8 @@ namespace STAPPLER_VERSIONIZED stappler::xenolith::app {
 // которые запускаются при входе.
 static constexpr float s_layoutSettle = 1.0f;
 
+[[gnu::noinline]] static void crashDemo() { __builtin_trap(); }
+
 bool ExampleScene::init(NotNull<AppThread> app, NotNull<core::RenderServerChannel> window,
 		const core::FrameConstraints &constraints) {
 	// Используем примитивы из пакета ui
@@ -367,6 +369,11 @@ void ExampleScene::handlePresented(Director *dir) {
 // списке `commands`, пока укладка на экране.
 void ExampleScene::registerCommands() {
 	auto content = getContent();
+
+	if (auto value = ::getenv("XL_CRASH_TEST"); value && StringView(value) == "1") {
+		inspector::addCommand(content, "crash-demo", "Trigger a native fault in the demo",
+				[](Value &&, Function<void(Value &&)> &&) { crashDemo(); });
+	}
 
 	inspector::addCommand(content, "layouts", "List the test layouts this app can show",
 			[](Value &&, Function<void(Value &&)> &&done) {

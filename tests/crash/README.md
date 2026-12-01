@@ -85,6 +85,22 @@ python3 tests/crash/check-full.py "$exe" "$xldump" --symbols "$symbols" --lldb l
 Быстрые проверки режима, страниц за концом файла, публикации резервного
 дампа и очистки входят в `suite crash`.
 
+## Приёмка демостенда Xenolith
+
+На Linux/glibc соберите `tests/window` с `CRASH_SYMBOLS=1`,
+`APPCONFIG_CRASH_DUMP_MODE=mini` и `--release`. Запустите `testapp --headless`
+из `tests/window` с отдельным сокетом инспектора и приватным
+`SPRT_CRASH_DUMP_DIR`. После первого показанного кадра команда `quit`
+должна завершить приложение с кодом 0 без снимка.
+
+Для второго запуска задайте `XL_CRASH_TEST=1`. После первого кадра вызовите
+`crash-demo` через команду инспектора `invoke`. На x86-64 ожидается `SIGILL`
+и один файл `.dmp` с правами `0600`. Проверьте `crashDemo` в стеке
+`xldump` с символами той же сборки и сравните PC/SP с LLDB. Чтобы проверить
+`full`, задайте режим через `SPRT_CRASH_DUMP_MODE` и при необходимости увеличьте
+`SPRT_CRASH_DUMP_MAX_BYTES`. При исчерпании бюджета ожидается `partial`.
+[Подключение к инспектору](../window/README.md#talking-to-the-socket).
+
 ## Реальные падения Windows x64
 
 Соберите `tests/crash` и хостовый `utils/xldump` через `xenolith-cli`.
