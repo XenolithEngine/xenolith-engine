@@ -30,6 +30,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#ifndef NULL
+#define NULL __null
+#endif
 #if !SPRT_ANDROID
 #include <spawn.h>
 #include <stdlib.h>
@@ -37,9 +40,6 @@
 #include <sprt/c/__sprt_stdlib.h>
 #endif
 #include <stdio.h>
-#ifndef NULL
-#define NULL __null
-#endif
 #include <string.h>
 #include <time.h>
 #include <sys/auxv.h>
@@ -486,6 +486,7 @@ struct Mapping {
 	uint32_t type;
 	bool flagsKnown = false;
 	bool excluded = false;
+	bool mayHaveGuard = false;
 	Text path;
 };
 
@@ -507,6 +508,7 @@ Vector<Mapping> readMaps(pid_t pid, bool detailed = false) {
 				StringView name(flag);
 				map.excluded |= name == "dd" || name == "io" || name == "pf" || name == "um"
 						|| name == "ui";
+				map.mayHaveGuard |= name == "gu";
 			}
 			continue;
 		}
@@ -531,7 +533,8 @@ Vector<Mapping> readMaps(pid_t pid, bool detailed = false) {
 																  : 1);
 		const uint32_t type = path.starts_with("/") || mode[3] == 's' ? 0x4'0000 : 0x2'0000;
 		result.emplace_back(Mapping{start, end, offset, read, protection, type, false,
-			path.starts_with("[vvar") || path == "[vsyscall]", Text(path.data(), path.size())});
+			path.starts_with("[vvar") || path == "[vsyscall]", false,
+			Text(path.data(), path.size())});
 	}
 	::__sprt_free(line);
 	::fclose(file);
@@ -697,6 +700,20 @@ struct Stopped {
 	int pending;
 };
 
+bool isGuardPage(pid_t pid, uint64_t address, uint64_t pageSize) {
+	char path[64];
+	::snprintf(path, sizeof(path), "/proc/%d/pagemap", pid);
+	auto fd = ::open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return false;
+	}
+	uint64_t entry = 0;
+	auto size = ::pread(fd, &entry, sizeof(entry), off_t(address / pageSize * sizeof(entry)));
+	::close(fd);
+	// Linux 6.15 and later expose guard pages in bit 58 of the pagemap entry.
+	return size == sizeof(entry) && (entry & (uint64_t(1) << 58));
+}
+
 bool collectWide(pid_t &pid, const Vector<Mapping> &maps, auto &stacks, ReadBytes readStacks,
 		Snapshot &snapshot, Output &output, uint64_t payload, uint32_t capacity, int64_t deadline,
 		bool partial, auto &&releaseThreads) {
@@ -733,7 +750,9 @@ bool collectWide(pid_t &pid, const Vector<Mapping> &maps, auto &stacks, ReadByte
 			if (!readProcess(&pid, address, buffer, count)) {
 				count = min(count, size_t(page));
 				if (!readProcess(&pid, address, buffer, count)) {
-					reason = "full: unreadable pages";
+					if (!map.mayHaveGuard || !isGuardPage(pid, address, uint64_t(page))) {
+						reason = "full: unreadable pages";
+					}
 					address += count;
 					continue;
 				}
