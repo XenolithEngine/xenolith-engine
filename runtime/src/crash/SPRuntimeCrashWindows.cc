@@ -3,6 +3,7 @@
 #include <sprt/runtime/filesystem/lookup.h>
 #include <sprt/runtime/log.h>
 #include <sprt/runtime/minidump.h>
+#include <sprt/c/__sprt_stdio.h>
 #include <sprt/cxx/atomic>
 #include <sprt/cxx/algorithm>
 #include <sprt/cxx/initializer_list>
@@ -214,6 +215,14 @@ bool wide(wchar_t *out, StringView path) {
 	if (path.empty() || path.size() >= PathSize) {
 		return false;
 	}
+	char native[PathSize];
+	if (path.starts_with('/')) {
+		auto size = __sprt_fpath_to_native(path.data(), path.size(), native, sizeof(native));
+		if (!size || size >= sizeof(native)) {
+			return false;
+		}
+		path = StringView(native, size);
+	}
 	auto length = MultiByteToWideChar(65'001, 8, path.data(), int(path.size()), out, PathSize - 1);
 	if (!length) {
 		return false;
@@ -367,7 +376,8 @@ void prune(wchar_t *directory, wchar_t *end) {
 	if (end - directory > PathSize - 261) {
 		return;
 	}
-	append(end, L"\\sprt-crash-*");
+	auto pattern = end;
+	append(pattern, L"\\sprt-crash-*");
 	WIN32_FIND_DATAW entry{};
 	auto find = FindFirstFileW(directory, &entry);
 	if (find == INVALID_HANDLE_VALUE) {

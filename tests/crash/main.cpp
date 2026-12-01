@@ -469,8 +469,9 @@ bool nativeWindowsStreams(const char *path, bool full) {
 	};
 	bool success = inspect(Stream::System, 56) && inspect(Stream::Exception, 168)
 			&& inspect(Stream::Threads, 52) && inspect(Stream::Modules, 112)
-			&& inspect(Stream::Memory, 20)
-			&& (!full || (inspect(Stream::Memory64, 32) && inspect(Stream::MemoryInfo, 64)));
+			&& (full ? !inspect(Stream::Memory, 0) && inspect(Stream::Memory64, 32)
+							&& inspect(Stream::MemoryInfo, 64)
+					 : inspect(Stream::Memory, 20));
 	if (view) { UnmapViewOfFile(view); }
 	if (mapping) { CloseHandle(mapping); }
 	CloseHandle(file);
@@ -497,8 +498,9 @@ bool wineStreams(Buffer &bytes, bool full) {
 	};
 	auto exception = read(Stream::Exception, 168);
 	auto module = read(Stream::Modules, 112);
+	auto thread = read(Stream::Threads, 52);
 	auto memory = read(Stream::Memory, 20);
-	if (!exception || !module || !memory) {
+	if (!exception || !module || !thread || (full ? memory != nullptr : memory == nullptr)) {
 		return false;
 	}
 	auto ctx = bytes.data() + get32(exception + 164);
@@ -512,7 +514,8 @@ bool wineStreams(Buffer &bytes, bool full) {
 	}
 	return get32(exception) == ThreadId && get32(exception + 8) == 0xc000'0005
 			&& get32(ctx + 248) == Image + 0x120 && get32(ctx + 152) == Stack + 8
-			&& get32(module + 4) == Image && bytes[get32(memory + 16)] == Marker;
+			&& get32(module + 4) == Image && bytes[get32(thread + 40)] == Marker
+			&& (full || get32(memory + 16) == get32(thread + 40));
 }
 #endif
 
@@ -855,6 +858,18 @@ int checkFixtures() {
 	Buffer win;
 	check(fixture({&win, writeBuffer}, Platform::Windows, Architecture::X86_64, Coverage::Mini),
 			"write Windows fixture");
+	Buffer fullWindows;
+	if (!fixture({&fullWindows, writeBuffer}, Platform::Windows, Architecture::X86_64,
+				Coverage::Full)) {
+		return 1;
+	}
+	auto threadsRva = get32(fullWindows.data() + 52);
+	for (size_t i = 0; i < 4; ++i) { fullWindows[threadsRva + 40 + i] = 0; }
+	Minidump wideStack;
+	uint8_t stackMarker = 0;
+	check(wideStack.open({&fullWindows, readBuffer, fullWindows.size()})
+					&& wideStack.readMemory(Stack, &stackMarker, 1) && stackMarker == Marker,
+			"read Windows full stack stored only in Memory64ListStream");
 	for (auto arch : {Architecture::X86_64, Architecture::Arm64}) {
 		Buffer android;
 		Minidump dump;

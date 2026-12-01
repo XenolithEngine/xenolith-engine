@@ -141,6 +141,9 @@ bool Writer::run() {
 	const bool wide = snapshot.coverage == Coverage::Full
 			|| (snapshot.coverage == Coverage::Partial && !snapshot.regions.empty());
 	const bool emergency = snapshot.coverage == Coverage::Emergency;
+	// Windows debuggers reject a MemoryListStream in a full-memory minidump.
+	const bool stackStream = !emergency
+			&& (snapshot.platform != Platform::Windows || snapshot.coverage != Coverage::Full);
 	const auto reason = snapshot.coverageReason;
 	if (reason.size() > MaxCoverageReason
 			|| (!reason.empty() && !emergency && snapshot.coverage != Coverage::Partial)) {
@@ -167,7 +170,7 @@ bool Writer::run() {
 		return false;
 	}
 
-	const uint32_t streams = (emergency ? 4 : 6) + (wide ? 2 : 0);
+	const uint32_t streams = (emergency ? 4 : 5) + (stackStream ? 1 : 0) + (wide ? 2 : 0);
 	next = 32 + 12 * streams;
 
 	uint8_t system[56] = {};
@@ -187,8 +190,8 @@ bool Writer::run() {
 	uint32_t exceptionContext = 0;
 	uint32_t stacks = 0;
 	for (const auto &thread : snapshot.threads) { stacks += thread.stack.size != 0; }
-	auto stackList = emergency ? 0 : stream(Stream::Memory, 4 + 16 * stacks);
-	if (!emergency) {
+	auto stackList = stackStream ? stream(Stream::Memory, 4 + 16 * stacks) : 0;
+	if (stackStream) {
 		put(listCount, stacks, 4);
 		write(stackList, listCount, sizeof(listCount));
 		stackList += 4;
@@ -218,8 +221,10 @@ bool Writer::run() {
 			put(entry + 24, thread.stack.address, 8);
 			put(entry + 32, thread.stack.size, 4);
 			put(entry + 36, stackOffset, 4);
-			write(stackList, entry + 24, 16);
-			stackList += 16;
+			if (stackStream) {
+				write(stackList, entry + 24, 16);
+				stackList += 16;
+			}
 		}
 		put(entry + 40, context, 4);
 		put(entry + 44, registerOffset, 4);

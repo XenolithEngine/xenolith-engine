@@ -92,7 +92,7 @@ private:
 	bool read(Location, uint8_t *) const;
 	bool valid(Location) const;
 	bool validPayload(Location) const;
-	bool parseThreads(Location);
+	bool parseThreads(Location, bool stacksInWideMemory);
 	bool parseModules(Location);
 	bool parseMemory(Location, bool wide);
 	bool parseRegions(Location);

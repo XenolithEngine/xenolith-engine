@@ -172,7 +172,12 @@ bool Minidump::parse() {
 		return false;
 	}
 
-	return parseThreads(streams[slot(Stream::Threads)])
+	// Microsoft full dumps describe thread stacks with a zero RVA and store their bytes
+	// in Memory64ListStream.
+	const bool stacksInWideMemory = _platform == Platform::Windows
+			&& (get(header + 24, 8) & MinidumpFullMemory)
+			&& streams[slot(Stream::Memory64)].size;
+	return parseThreads(streams[slot(Stream::Threads)], stacksInWideMemory)
 			&& parseModules(streams[slot(Stream::Modules)])
 			&& parseException(streams[slot(Stream::Exception)])
 			&& parseMemory(streams[slot(Stream::Memory)], false)
@@ -208,7 +213,7 @@ bool Minidump::readRegisters(Location context, Registers &regs) const {
 	return true;
 }
 
-bool Minidump::parseThreads(Location loc) {
+bool Minidump::parseThreads(Location loc, bool stacksInWideMemory) {
 	uint8_t count[4];
 	if (loc.size < sizeof(count) || !read({loc.offset, sizeof(count)}, count)) {
 		return false;
@@ -228,13 +233,15 @@ bool Minidump::parseThreads(Location loc) {
 		thread.id = uint32_t(get(entry, 4));
 		thread.stack = {get(entry + 24, 8), get(entry + 32, 4)};
 		auto stackOffset = get(entry + 36, 4);
-		if (!validRange(thread.stack) || !validPayload({stackOffset, thread.stack.size})
+		if (!validRange(thread.stack)
+				|| ((!stacksInWideMemory || stackOffset)
+						&& !validPayload({stackOffset, thread.stack.size}))
 				|| !readRegisters({get(entry + 44, 4), get(entry + 40, 4)}, thread.registers)) {
 			return false;
 		}
 		ids.emplace_back(thread.id);
 		_threads.emplace_back(thread);
-		if (thread.stack.size) {
+		if (thread.stack.size && stackOffset) {
 			_memory.emplace_back(StoredRange{thread.stack, stackOffset});
 		}
 	}

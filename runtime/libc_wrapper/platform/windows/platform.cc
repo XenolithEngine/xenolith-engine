@@ -1056,7 +1056,9 @@ static void defineAppPathFromCommon(LookupData &data, StringView bundleName) {
 static __malloc_string getAppContainerPath(PSID sid) {
 	__malloc_string ret;
 	PWSTR str = nullptr, path = nullptr;
-	::ConvertSidToStringSidW(sid, &str);
+	if (!sid || !::ConvertSidToStringSidW(sid, &str)) {
+		return ret;
+	}
 
 	if (SUCCEEDED(::GetAppContainerFolderPath(str, &path))) {
 		unicode::toUtf8([&](StringView str) {
@@ -1169,13 +1171,16 @@ void _initSystemPaths(LookupData &data) {
 			defineAppPathFromCommon(data, appConfig.bundleName);
 		}
 	} else if (appConfig.pathScheme == AppLocationScheme::ForceContainer) {
-		// CommonData and CommonCache already within container
+		// The returned SID is stored after the token information structure.
+		struct {
+			TOKEN_APPCONTAINER_INFORMATION info;
+			uint8_t sid[256];
+		} container{};
 		DWORD returnLength = 0;
-		TOKEN_APPCONTAINER_INFORMATION info = {nullptr};
-		::GetTokenInformation(::GetCurrentThreadEffectiveToken(), TokenAppContainerSid, &info,
-				sizeof(TOKEN_APPCONTAINER_INFORMATION), &returnLength);
-		if (info.TokenAppContainer) {
-			s_containerPath = getAppContainerPath(info.TokenAppContainer);
+		if (::GetTokenInformation(::GetCurrentThreadEffectiveToken(), TokenAppContainerSid,
+					&container, sizeof(container), &returnLength)
+				&& container.info.TokenAppContainer) {
+			s_containerPath = getAppContainerPath(container.info.TokenAppContainer);
 		} else {
 			s_containerPath = getAppContainerPath(sprt::platform::s_staticInit.containerId);
 		}

@@ -43,6 +43,8 @@ bool initialize(AppConfig &&cfg, int &resultCode) {
 	// see GlobalConfig::_pool in private/SPRTPrivate.h.
 	s_globalConfig.init();
 	s_globalConfig.config.bundleName = cfg.bundleName.pdup(s_globalConfig.pool());
+	s_globalConfig.config.appName = cfg.appName.empty() ? s_globalConfig.config.bundleName
+			: cfg.appName.pdup(s_globalConfig.pool());
 	s_globalConfig.config.bundlePath = cfg.bundlePath.pdup(s_globalConfig.pool());
 	s_globalConfig.config.pathScheme = cfg.pathScheme;
 
