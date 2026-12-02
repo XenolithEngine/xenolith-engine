@@ -318,7 +318,7 @@ void AppWindow::handleInputEvents(Vector<InputEventData> &&events) {
 			}
 		}
 		_client->handleInputEvents(getSharedWindowId(), sp::move(events));
-		if (_client->wantsFrameOnInput()) {
+		if (_automaticInputFrames && _client->wantsFrameOnInput()) {
 			setReadyForNextFrame();
 		}
 	}, this, true);

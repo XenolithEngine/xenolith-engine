@@ -170,6 +170,7 @@ public:
 	// Block current thread until next frame
 	virtual bool waitUntilFrame() override;
 
+	void setAutomaticInputFrames(bool value) { _automaticInputFrames = value; }
 	void setPresentationOnDemand(bool value); // from any thread
 	bool isPresentationOnDemand() const; // from any thread
 
@@ -299,6 +300,7 @@ public:
 	FrameCapture *getFrameCapture();
 
 protected:
+	bool _automaticInputFrames = true;
 	virtual core::ImageInfo getSwapchainImageInfo(const core::SwapchainConfig &cfg) const override;
 	virtual core::ImageViewInfo getSwapchainImageViewInfo(
 			const core::ImageInfo &image) const override;

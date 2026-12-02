@@ -74,6 +74,7 @@ public:
 	// channel, which drives many.
 	virtual void handleWindowGeometryChanged(uint64_t windowId,
 			const sprt::window::WindowGeometry &) override;
+	void setAutomaticInputFrames(bool value) { _automaticInputFrames = value; }
 	virtual void handleInputEvents(uint64_t windowId, Vector<core::InputEventData> &&) override;
 	virtual void handleTextInput(uint64_t windowId, const core::TextInputState &) override;
 	virtual void handleTextInputOcclusion(uint64_t, uint64_t,
@@ -196,6 +197,7 @@ protected:
 	Vector<core::InputTraceSample> _inputTraces;
 	uint32_t _inputTraceOverflow = 0;
 	bool _frameRequested = false;
+	bool _automaticInputFrames = true;
 	bool _frameBuilding = false;
 	bool _checkScheduled = false;
 
