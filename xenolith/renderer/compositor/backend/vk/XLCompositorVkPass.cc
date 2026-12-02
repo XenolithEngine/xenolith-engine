@@ -224,11 +224,13 @@ void CompositorPassHandle::collectPlanes(const PlaneSetInput &input, const Exten
 		int64_t width = sprt::min(it.src.width, extent.width - it.src.x);
 		int64_t height = sprt::min(it.src.height, extent.height - it.src.y);
 
-		// 1:1, clipped to the output; the source origin moves with the clip.
+		const bool scaled = it.src.width != it.dst.width || it.src.height != it.dst.height;
+		const auto dstWidth = scaled ? it.dst.width : uint32_t(width);
+		const auto dstHeight = scaled ? it.dst.height : uint32_t(height);
 		auto x0 = sprt::max(int64_t(it.dst.x), int64_t(0));
 		auto y0 = sprt::max(int64_t(it.dst.y), int64_t(0));
-		auto x1 = sprt::min(int64_t(it.dst.x) + width, int64_t(output.width));
-		auto y1 = sprt::min(int64_t(it.dst.y) + height, int64_t(output.height));
+		auto x1 = sprt::min(int64_t(it.dst.x) + dstWidth, int64_t(output.width));
+		auto y1 = sprt::min(int64_t(it.dst.y) + dstHeight, int64_t(output.height));
 		if (x0 >= x1 || y0 >= y1) {
 			continue;
 		}
@@ -236,8 +238,9 @@ void CompositorPassHandle::collectPlanes(const PlaneSetInput &input, const Exten
 		Plane plane;
 		plane.frame = it.frame;
 		plane.dst = URect(uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0));
-		plane.srcOrigin =
-				UVec2(uint32_t(it.src.x + (x0 - it.dst.x)), uint32_t(it.src.y + (y0 - it.dst.y)));
+		plane.srcOrigin = UVec2(it.src.x, it.src.y);
+		plane.scale = UVec4(uint32_t(width), uint32_t(height), dstWidth, dstHeight);
+		plane.origin = IVec2(it.dst.x, it.dst.y);
 		plane.alpha = it.alpha;
 		plane.blend = it.blend;
 		_planes.emplace_back(sp::move(plane));
@@ -346,6 +349,8 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 				auto isOpaque = it.blend == PlaneBlend::Opaque;
 				data.dst = UVec4(it.dst.x, it.dst.y, it.dst.width, it.dst.height);
 				data.srcOrigin = it.srcOrigin;
+				data.scale = it.scale;
+				data.origin = UVec2(uint32_t(it.origin.x), uint32_t(it.origin.y));
 				data.alpha = it.alpha;
 				data.opaque = isOpaque ? 1 : 0;
 				data.index = uint32_t(i);
@@ -399,7 +404,7 @@ bool CompositorPass::makeRenderQueue(core::Queue::Builder &builder,
 
 PlaneCaps CompositorPass::getCaps() {
 	PlaneCaps caps;
-	caps.scaling = false;
+	caps.scaling = true;
 	caps.planeAlpha = true;
 	caps.premultiplied = true;
 	caps.maxPlanes = MaxPlanes;

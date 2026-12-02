@@ -63,6 +63,10 @@ void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<vo
 	if (info.key == "retro-video" && ::getenv("XL_RETRO_UPLOAD_QUEUE")) {
 		request.setBool(true, "stream");
 	}
+	if (StringView(info.key).starts_with("plane:")) {
+		request.setString(StringView(info.key).sub(6), "layer");
+		request.setBool(true, "redraw");
+	}
 	if (info.key == "retro-video" && ::getenv("XL_RETRO_REDRAW_ON_UPDATE")) {
 		request.setBool(true, "redraw");
 		if (::getenv("XL_RETRO_VIDEO_REPLAY")) { request.setBool(true, "replay"); }
@@ -472,6 +476,9 @@ void RemoteSession::handleDynamicImage(const remote::MessageHeader &h, BytesView
 		state->window = window;
 		state->bytes = reserved;
 		state->streaming = streaming;
+		const auto &layer = static_cast<const Value &>(request).getString("layer");
+		if (layer.size() > 15) { refuse(); return; }
+		state->layer = layer;
 		state->redrawOnUpdate = request.getBool("redraw");
 		state->replay = state->redrawOnUpdate && request.getBool("replay")
 				&& ::getenv("XL_ALLOW_VIDEO_REPLAY");
@@ -527,7 +534,7 @@ void RemoteSession::submitDynamicImage(const Rc<DynamicImageState> &state, uint6
 	const auto create = requestCode == remote::WindowCode::CompileImage;
 	const auto code = toInt(requestCode);
 	const auto extent = state->image->getExtent();
-	const bool direct = !create && state->redrawOnUpdate && _host->handleClientVideo(this, state->window,
+	const bool direct = !create && state->redrawOnUpdate && _host->handleClientVideo(this, state->window, state->layer,
 			Extent2(extent.width, extent.height), pixels, trace);
 	auto complete = [host = Rc<ServerAppThread>(_host), self = Rc<RemoteSession>(this), state, id,
 							serial, code, create, direct](bool ok) {

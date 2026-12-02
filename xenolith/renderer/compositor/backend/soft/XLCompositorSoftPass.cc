@@ -158,7 +158,8 @@ bool CompositorDamage::update(const PlaneSetInput *input, uint64_t swapchain, ui
 					continue;
 				}
 				changed.clear();
-				if (!n.source || !n.source->getDamage(o.serial, n.serial, changed)) {
+				if (n.src.width != n.dst.width || n.src.height != n.dst.height
+						|| !n.source || !n.source->getDamage(o.serial, n.serial, changed)) {
 					CompositorDamage_push(rects, n.dst, extent);
 					continue;
 				}
@@ -345,6 +346,9 @@ void CompositorPassHandle::submit(core::FrameQueue &q, Rc<core::FrameSync> &&,
 			source.src = URect(it.src.x, it.src.y, sprt::min(it.src.width, extent.width - it.src.x),
 					sprt::min(it.src.height, extent.height - it.src.y));
 			source.origin = IVec2(it.dst.x, it.dst.y);
+			if (it.src.width != it.dst.width || it.src.height != it.dst.height) {
+				source.dstExtent = Extent2(it.dst.width, it.dst.height);
+			}
 			source.alpha = uint8_t(sprt::clamp(int32_t(it.alpha * 255.0f + 0.5f), 0, 255));
 			source.blend = it.blend;
 			sources.emplace_back(source);

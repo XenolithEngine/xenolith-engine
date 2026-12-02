@@ -43,6 +43,8 @@ struct CompositorPlaneData {
 	uint opaque; // the plane's pixels are taken as alpha 1
 	uint index; // the plane's image in the descriptor array
 	uint padding;
+	uvec4 scale; // source and destination extents
+	uvec2 origin; // destination origin before clipping
 };
 
 #ifndef SP_GLSL

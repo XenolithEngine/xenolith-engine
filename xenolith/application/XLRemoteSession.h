@@ -150,6 +150,7 @@ protected:
 		bool busy = true;
 		bool retired = false;
 		bool streaming = false;
+		String layer; // the layer claimed by the image owner
 		bool redrawOnUpdate = false;
 		bool replay = false;
 		bool rawTraceReported = false;

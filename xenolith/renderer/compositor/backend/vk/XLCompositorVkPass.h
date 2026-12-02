@@ -89,6 +89,8 @@ protected:
 		Rc<xvk::Image> shadow;
 		URect dst; // clipped to the output
 		UVec2 srcOrigin;
+		UVec4 scale;
+		IVec2 origin;
 		float alpha = 1.0f;
 		PlaneBlend blend = PlaneBlend::Opaque;
 	};
@@ -111,7 +113,7 @@ protected:
 
 class SP_PUBLIC CompositorPass : public core::QueuePassTyped<CompositorPassHandle, xvk::QueuePass> {
 public:
-	static constexpr uint32_t MaxPlanes = 8;
+	static constexpr uint32_t MaxPlanes = 16;
 
 	static bool makeRenderQueue(core::Queue::Builder &, const CompositorQueueInfo &);
 	static PlaneCaps getCaps();
