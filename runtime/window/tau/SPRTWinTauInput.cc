@@ -264,7 +264,8 @@ void TauWindow::usbEvent(const __sprt_tau_input_event &e, uint64_t now) {
 				_inputTraceUntil = stamp + _inputTraceDuration;
 			}
 			if (stamp <= _inputTraceUntil) {
-				ev.trace = {e.time, stamp, 0, 0, 0, _inputTraceUntil};
+				const uint64_t wireLimit = stamp + 120'000'000'000ull;
+				ev.trace = {e.time, stamp, 0, 0, 0, min(_inputTraceUntil, wireLimit)};
 			} else {
 				_inputTrace = false;
 			}
