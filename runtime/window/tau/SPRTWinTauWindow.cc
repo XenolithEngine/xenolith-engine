@@ -376,7 +376,7 @@ void TauWindow::startInput() {
 	_inputTrace = ::getenv("XL_INPUT_TRACE") && strcmp(::getenv("XL_INPUT_TRACE"), "1") == 0;
 	if (const char *duration = ::getenv("XL_INPUT_TRACE_MS")) {
 		const auto value = strtoull(duration, nullptr, 10);
-		if (value && value <= 120'000) {
+		if (value && value <= 300'000) {
 			_inputTraceDuration = value * 1'000'000;
 		}
 	}
