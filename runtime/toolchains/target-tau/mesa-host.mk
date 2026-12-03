@@ -18,20 +18,25 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-# Mesa's host tools a build of panfrost runs, natively from the same source: mesa_clc,
-# vtn_bindgen2, panfrost_compile. They take the system's LLVM, Clang, libclc and
-# SPIRV-LLVM-Translator, as Buildroot's host-mesa3d does.
+# Mesa host tools use the system LLVM, Clang, libclc and SPIRV-LLVM-Translator.
 
 .DEFAULT_GOAL := all
 
 MESA_SRC ?= $(LIB_SRC_DIR)/mesa
+MESA_HOST_VARIANT ?= panfrost
+ifeq ($(MESA_HOST_VARIANT),powervr)
+MESA_HOST_BUILD := $(MESA_HOST)/build-powervr
+MESA_HOST_TOOLS := src/compiler/clc/mesa_clc src/imagination/pco/uscgen/pco_clc
+MESA_HOST_DRIVERS := -Dgallium-drivers= -Dtools=imagination -Dvulkan-drivers=imagination
+else
 MESA_HOST_BUILD := $(MESA_HOST)/build
 MESA_HOST_TOOLS := src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/panfrost/clc/panfrost_compile
+MESA_HOST_DRIVERS := -Dgallium-drivers=panfrost -Dtools=panfrost -Dvulkan-drivers=
+endif
 MESA_HOST_OPTIONS := \
 	--buildtype release \
 	-Dglvnd=disabled \
-	-Dgallium-drivers=panfrost \
-	-Dtools=panfrost \
+	$(MESA_HOST_DRIVERS) \
 	-Dllvm=enabled \
 	-Dmesa-clc=enabled \
 	-Dprecomp-compiler=enabled \
@@ -39,8 +44,7 @@ MESA_HOST_OPTIONS := \
 	-Dglx=disabled \
 	-Degl=disabled \
 	-Dgles1=disabled \
-	-Dgles2=disabled \
-	-Dvulkan-drivers=
+	-Dgles2=disabled
 
 all:
 	meson setup --wipe $(MESA_HOST_BUILD) $(MESA_SRC) $(MESA_HOST_OPTIONS) \
