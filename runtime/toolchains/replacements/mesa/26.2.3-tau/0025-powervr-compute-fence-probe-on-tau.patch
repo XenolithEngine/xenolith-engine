@@ -1,0 +1,235 @@
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index e730573..f4fb7c4 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -20,4 +20,5 @@
+
+ #include "pvr_border.h"
++#include "pvr_job_compute.h"
+ #include "pvr_clear.h"
+ #include "pvr_entrypoints.h"
+@@ -692,6 +693,13 @@ static VkResult pvr_tau_prepare_compute(void *data)
+    VkResult result = pvr_arch_compute_ctx_create(device, PVR_WINSYS_CTX_PRIORITY_MEDIUM,
+                                                   &context);
+-   if (result == VK_SUCCESS)
+-      pvr_arch_compute_ctx_destroy(context);
++   if (result != VK_SUCCESS)
++      return result;
++
++   result = pvr_arch_border_color_table_init(device);
++   if (result == VK_SUCCESS) {
++      result = pvr_rogue_probe_compute_job(context);
++      pvr_arch_border_color_table_finish(device);
++   }
++   pvr_arch_compute_ctx_destroy(context);
+    return result;
+ }
+diff --git a/src/imagination/vulkan/pvr_arch_job_compute.c b/src/imagination/vulkan/pvr_arch_job_compute.c
+index c976eed..e5ce736 100644
+--- a/src/imagination/vulkan/pvr_arch_job_compute.c
++++ b/src/imagination/vulkan/pvr_arch_job_compute.c
+@@ -43,4 +43,5 @@
+ static void
+ pvr_submit_info_stream_init(struct pvr_compute_ctx *ctx,
++                            pvr_dev_addr_t control_addr,
+                             struct pvr_sub_cmd_compute *sub_cmd,
+                             struct pvr_winsys_compute_submit_info *submit_info)
+@@ -68,5 +69,5 @@ pvr_submit_info_stream_init(struct pvr_compute_ctx *ctx,
+
+    pvr_csb_pack ((uint64_t *)stream_ptr, CR_CDM_CTRL_STREAM_BASE, value) {
+-      value.addr = pvr_csb_get_start_address(&sub_cmd->control_stream);
++      value.addr = control_addr;
+    }
+    stream_ptr += pvr_cmd_length(CR_CDM_CTRL_STREAM_BASE);
+@@ -208,5 +209,8 @@ static void pvr_compute_job_ws_submit_info_init(
+    submit_info->wait = wait;
+
+-   pvr_submit_info_stream_init(ctx, sub_cmd, submit_info);
++   pvr_submit_info_stream_init(ctx,
++                               pvr_csb_get_start_address(&sub_cmd->control_stream),
++                               sub_cmd,
++                               submit_info);
+    pvr_submit_info_ext_stream_init(ctx, submit_info);
+    pvr_submit_info_flags_init(dev_info, sub_cmd, &submit_info->flags);
+@@ -236,2 +240,32 @@ VkResult pvr_arch_compute_job_submit(struct pvr_compute_ctx *ctx,
+                                           signal_sync);
+ }
++
++#if defined(__TAU__) && defined(PVR_BUILD_ARCH_ROGUE)
++VkResult pvr_rogue_probe_compute_job(struct pvr_compute_ctx *ctx)
++{
++   struct pvr_device *device = ctx->device;
++   struct pvr_bo *control;
++   /* The firmware fetch can read 64 bytes beyond STREAM_TERMINATE. */
++   VkResult result = pvr_bo_alloc(device, device->heaps.general_heap, 4 + 64, 4,
++                                 PVR_BO_ALLOC_FLAG_CPU_MAPPED,
++                                 &control);
++   if (result != VK_SUCCESS)
++      return result;
++
++   uint32_t *stream = control->bo->map;
++   memset(stream, 0, 4 + 64);
++   pvr_csb_pack (stream, CDMCTRL_STREAM_TERMINATE, value) {}
++   struct pvr_sub_cmd_compute sub_cmd = { 0 };
++   struct pvr_winsys_compute_submit_info info = { 0 };
++   pvr_submit_info_stream_init(ctx, control->vma->dev_addr, &sub_cmd, &info);
++   pvr_submit_info_ext_stream_init(ctx, &info);
++
++   const struct pvr_winsys_vma *border = device->border_color_table->table->vma;
++   const struct pvr_winsys_vma *state = ctx->ctx_switch.compute_state_bo->vma;
++   for (unsigned i = 0; i < 2 && result == VK_SUCCESS; ++i)
++      result = pvr_tau_compute_submit_sync(ctx->ws_ctx, &info, control->vma, border, state);
++
++   pvr_bo_free(device, control);
++   return result;
++}
++#endif
+diff --git a/src/imagination/vulkan/pvr_job_compute.h b/src/imagination/vulkan/pvr_job_compute.h
+index afd9a6e..6efaeef 100644
+--- a/src/imagination/vulkan/pvr_job_compute.h
++++ b/src/imagination/vulkan/pvr_job_compute.h
+@@ -39,3 +39,7 @@ VkResult PVR_PER_ARCH(compute_job_submit)(struct pvr_compute_ctx *ctx,
+ #define pvr_arch_compute_job_submit PVR_PER_ARCH(compute_job_submit)
+
++#if defined(__TAU__) && defined(PVR_BUILD_ARCH_ROGUE)
++VkResult pvr_rogue_probe_compute_job(struct pvr_compute_ctx *ctx);
++#endif
++
+ #endif /* PVR_JOB_COMPUTE_H */
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 0d74405..31f5286 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -23,4 +23,5 @@ enum {
+    TAU_PVR_UNCACHED_BO = 2,
+    TAU_PVR_CTX_COMPUTE = 1,
++   TAU_SUBMIT_PVR_COMPUTE = 7,
+    TAU_PVR_GENERAL = 0,
+    TAU_PVR_PDS,
+@@ -42,4 +43,21 @@ struct tau_pvr_params {
+ _Static_assert(sizeof(struct tau_pvr_params) == 112, "dev.gpu PowerVR params layout");
+
++struct tau_pvr_bo_slice {
++   uint32_t bo;
++   uint32_t offset;
++   uint32_t size;
++};
++
++struct tau_pvr_job {
++   struct tau_pvr_bo_slice stream;
++   struct tau_pvr_bo_slice fragment;
++   uint32_t flags;
++   uint32_t fragment_flags;
++   uint32_t hwrt;
++   uint32_t hwrt_index;
++};
++
++_Static_assert(sizeof(struct tau_pvr_job) == 40, "dev.gpu PowerVR job layout");
++
+ struct pvr_tau_winsys {
+    struct pvr_winsys base;
+@@ -53,4 +71,6 @@ struct pvr_tau_winsys {
+    __typeof__(&__sprt_tau_gpu_pvr_ctx_create) ctx_create;
+    __typeof__(&__sprt_tau_gpu_ctx_destroy) ctx_destroy;
++   __typeof__(&__sprt_tau_gpu_submit_job) submit_job;
++   __typeof__(&__sprt_tau_gpu_wait) wait;
+    __typeof__(&__sprt_tau_gpu_bo_create) bo_create;
+    __typeof__(&__sprt_tau_gpu_bo_destroy) bo_destroy;
+@@ -280,4 +300,5 @@ struct pvr_tau_compute_ctx {
+    struct pvr_winsys_compute_ctx base;
+    unsigned handle;
++   struct __sprt_tau_gpu_point last;
+ };
+
+@@ -347,4 +368,62 @@ static void tau_compute_ctx_destroy(struct pvr_winsys_compute_ctx *base)
+ }
+
++VkResult pvr_tau_compute_submit_sync(
++   struct pvr_winsys_compute_ctx *base,
++   const struct pvr_winsys_compute_submit_info *info,
++   const struct pvr_winsys_vma *control,
++   const struct pvr_winsys_vma *border,
++   const struct pvr_winsys_vma *state)
++{
++   struct pvr_tau_compute_ctx *ctx = container_of(base, struct pvr_tau_compute_ctx, base);
++   struct pvr_winsys *ws = base->ws;
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   if (!tau_alive(tau))
++      return VK_ERROR_DEVICE_LOST;
++   if (info->wait || !info->fw_stream_len || info->fw_stream_len > sizeof(info->fw_stream))
++      return VK_ERROR_INITIALIZATION_FAILED;
++
++   const struct pvr_winsys_vma *vmas[] = { control, border, state };
++   const unsigned flags[] = { 0, 0, TAU_GPU_VM_WRITE };
++   struct __sprt_tau_gpu_ref refs[ARRAY_SIZE(vmas)];
++   for (unsigned i = 0; i < ARRAY_SIZE(vmas); ++i) {
++      if (!vmas[i]->bo || vmas[i]->heap->ws != ws)
++         return VK_ERROR_INITIALIZATION_FAILED;
++      const struct pvr_tau_bo *bo = container_of(vmas[i]->bo, struct pvr_tau_bo, base);
++      refs[i] = (struct __sprt_tau_gpu_ref){ bo->handle, flags[i] };
++   }
++
++   struct pvr_winsys_bo *stream;
++   VkResult result = tau_buffer_create(ws, info->fw_stream_len, 8, PVR_WINSYS_BO_TYPE_GPU,
++                                       PVR_WINSYS_BO_FLAG_CPU_ACCESS, &stream);
++   if (result != VK_SUCCESS)
++      return result;
++
++   struct pvr_tau_bo *bo = container_of(stream, struct pvr_tau_bo, base);
++   memcpy(bo->data, info->fw_stream, info->fw_stream_len);
++   const struct tau_pvr_job job = {
++      .stream = { bo->handle, 0, info->fw_stream_len },
++      .flags = (info->flags.prevent_all_overlap ? 1 : 0) |
++               (info->flags.use_single_core ? 2 : 0),
++   };
++   struct __sprt_tau_gpu_point point = { .ctx = ctx->handle, .ring = 0 };
++   const bool have_last = ctx->last.value != 0;
++   int status = tau->submit_job(ctx->handle, 0, TAU_SUBMIT_PVR_COMPUTE, &job, sizeof(job),
++                                refs, ARRAY_SIZE(refs), have_last ? &ctx->last : NULL,
++                                have_last ? 1 : 0, &point.value);
++   if (!status) {
++      status = tau->wait(&point, 1, 0, 3000000000ULL);
++      if (!status)
++         ctx->last = point;
++   }
++
++   result = tau_result(status);
++   if (result == VK_ERROR_DEVICE_LOST && tau->get_session() == tau->session) {
++      p_atomic_set(&tau->failed, 1);
++      tau->close();
++   }
++   tau_buffer_destroy(stream);
++   return result;
++}
++
+ bool pvr_tau_device_alive(struct pvr_winsys *ws)
+ {
+@@ -442,4 +521,6 @@ VkResult pvr_winsys_create(const char *render_path,
+    ws->ctx_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_ctx_create");
+    ws->ctx_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_ctx_destroy");
++   ws->submit_job = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_submit_job");
++   ws->wait = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_wait");
+    ws->get_session = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_session");
+    ws->bo_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_create");
+@@ -447,5 +528,5 @@ VkResult pvr_winsys_create(const char *render_path,
+    ws->vm_map = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_map");
+    ws->vm_unmap = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_unmap");
+-   if (!ws->close || !ws->ctx_create || !ws->ctx_destroy ||
++   if (!ws->close || !ws->ctx_create || !ws->ctx_destroy || !ws->submit_job || !ws->wait ||
+        !ws->get_session || !ws->bo_create || !ws->bo_destroy || !ws->vm_map ||
+        !ws->vm_unmap || !(ws->session = ws->get_session())) {
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index b341d1d..cb87153 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -489,4 +489,10 @@ VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
+ VkResult pvr_tau_prepare_device(struct pvr_winsys *ws,
+                                 VkResult (*prepare)(void *), void *data);
++VkResult pvr_tau_compute_submit_sync(
++   struct pvr_winsys_compute_ctx *ctx,
++   const struct pvr_winsys_compute_submit_info *info,
++   const struct pvr_winsys_vma *control,
++   const struct pvr_winsys_vma *border,
++   const struct pvr_winsys_vma *state);
+ bool pvr_tau_device_alive(struct pvr_winsys *ws);
+ #endif
