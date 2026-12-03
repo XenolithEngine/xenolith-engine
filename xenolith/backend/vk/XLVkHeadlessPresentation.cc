@@ -302,6 +302,19 @@ bool HeadlessSwapchain::init(Device &dev, NotNull<core::Loop> loop, const core::
 	// always-capturable buffers.
 	swapchainImageInfo.usage |= core::ImageUsage::TransferSrc;
 
+	_directLinear = scanout && exportable && __sprt_getenv("XL_VK_DIRECT_LINEAR");
+	uint32_t storageWidth = 0;
+	if (_directLinear && linear) {
+		if (const auto value = __sprt_getenv("XL_VK_SCANOUT_WIDTH")) {
+			char *end = nullptr;
+			const auto width = __sprt_strtoul(value, &end, 10);
+			const auto logical = swapchainImageInfo.extent.width;
+			if (*value && !*end && width > logical && width - logical <= 128) {
+				storageWidth = uint32_t(width);
+			}
+		}
+	}
+
 	auto imageCount = sprt::max(cfg.imageCount, uint32_t(1));
 	auto viewInfo = getSwapchainImageViewInfo(swapchainImageInfo);
 
@@ -315,8 +328,16 @@ bool HeadlessSwapchain::init(Device &dev, NotNull<core::Loop> loop, const core::
 				ImageInfo linearInfo;
 				linearInfo = swapchainImageInfo;
 				linearInfo.tiling = core::ImageTiling::Linear;
-				image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
-						linearInfo);
+				if (storageWidth) {
+					core::ImageInfoData scanoutInfo = linearInfo;
+					scanoutInfo.usage &= ~core::ImageUsage::Sampled;
+					image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
+							scanoutInfo, storageWidth);
+				}
+				if (!image) {
+					image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
+							linearInfo);
+				}
 				if (!image && scanout) {
 					linearInfo.usage &= ~core::ImageUsage::Sampled;
 					image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
@@ -381,7 +402,6 @@ bool HeadlessSwapchain::init(Device &dev, NotNull<core::Loop> loop, const core::
 	_acquired.resize(imageCount, false);
 	_slots = Rc<core::PlaneSlotTable>::create(imageCount);
 	_loop = loop;
-	_directLinear = scanout && exportable && __sprt_getenv("XL_VK_DIRECT_LINEAR");
 
 	// The images are freshly allocated with undefined content, so the first frame into each slot
 	// must report full damage. The tracker is keyed by slot (SwapchainImage::getSwapchainSlot), not
