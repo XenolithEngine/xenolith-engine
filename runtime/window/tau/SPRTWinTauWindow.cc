@@ -622,11 +622,31 @@ void TauWindow::postEvent(const InputEventData &ev) {
 void TauWindow::flushInput() {
 	auto looper = _controller ? _controller->getLooper() : nullptr;
 	if (looper && !_inputBatch.empty()) {
-		looper->performOnThread([this, events = sprt::move(_inputBatch)]() mutable {
+		uint64_t origin = 0, native = 0;
+		for (const auto &event : _inputBatch) {
+			if (event.trace.origin) {
+				origin = event.trace.origin;
+				native = event.trace.native;
+				break;
+			}
+		}
+		const auto posted = origin ? __sprt_tau_clock_ns() : 0;
+		looper->performOnThread([this, origin, native, posted, events = sprt::move(_inputBatch)]() mutable {
 			if (_closed) {
 				return;
 			}
+			const auto entered = origin ? __sprt_tau_clock_ns() : 0;
+			const auto count = events.size();
 			handleInputEvents(sprt::move(events));
+			if (origin && _inputHandoffReports < 24) {
+				const auto returned = __sprt_tau_clock_ns();
+				if (returned - native >= 50'000'000) {
+					++_inputHandoffReports;
+					oslog::vpwarn(__SPRT_LOCATION, "TauWindow", "input handoff origin_ns=", origin,
+							" native_ns=", native, " posted_ns=", posted, " entered_ns=", entered,
+							" returned_ns=", returned, " events=", count);
+				}
+			}
 		}, this);
 		_inputBatch.clear();
 	}

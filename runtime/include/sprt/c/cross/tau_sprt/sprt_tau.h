@@ -528,8 +528,8 @@ int __sprt_tau_wm_data_alive(struct __sprt_tau_wm_block *block);
 void __sprt_tau_wm_ring(struct __sprt_tau_wm_block *block);
 void __sprt_tau_wm_release(struct __sprt_tau_wm_block *block);
 
-// The event loop sleeps until its local word or the I/O epoch changes. signal wakes every
-// event loop; shared-memory notifications change the epoch through the rings' driver.
+// The event loop sleeps until its local word or the I/O epoch changes. After changing a local
+// word, signal checks the waiters without advancing the I/O epoch.
 int __sprt_tau_event_wait(volatile unsigned *word, unsigned expected, unsigned epoch,
 		unsigned long long timeout_ns);
 void __sprt_tau_event_signal(void);
