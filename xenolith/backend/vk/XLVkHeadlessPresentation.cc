@@ -482,11 +482,17 @@ Status HeadlessSwapchain::present(core::DeviceQueue *, core::ImageStorage *image
 	++_presentedFrames;
 	_presentTime = sp::platform::clock(ClockType::Monotonic);
 
+	const bool full = !_planeDamageKnown || (!info.unchanged && info.damage.empty());
+	_planeDamageKnown = bool(published);
 	lock.unlock();
 
 	if (published) {
+		Vector<URect> damage;
+		if (!full && !info.unchanged) {
+			damage.assign(info.damage.begin(), info.damage.end());
+		}
 		publishPlaneFrame(publishedSlot, sp::move(published), info.contentClock, info.remote,
-				info.inputTrace, info.videoSerial);
+				info.inputTrace, info.videoSerial, sp::move(damage), full);
 	}
 
 	if (output) {
@@ -540,12 +546,13 @@ void HeadlessSwapchain::presentToOutput(uint32_t slot, Rc<Image> &&image, Vector
 }
 
 void HeadlessSwapchain::attachPlaneSource(NotNull<core::PlaneSource> source) {
+	if (_planeSource != source.get()) { _planeDamageKnown = false; }
 	_planeSource = source.get();
 	_planeSource->setSlotTable(Rc<core::PlaneSlotTable>(_slots));
 }
 
 void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint64_t contentClock,
-		bool remote, Rc<core::InputTraceBatch> trace, uint64_t videoSerial) {
+		bool remote, Rc<core::InputTraceBatch> trace, uint64_t videoSerial, Vector<URect> &&damage, bool full) {
 	auto loop = Rc<core::Loop>(_loop);
 	auto device = Rc<Device>(static_cast<Device *>(_object.device));
 	auto source = _planeSource;
@@ -553,7 +560,7 @@ void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint
 	auto serial = source->acquireSerial();
 	const bool presentLayout = _directLinear && image->getInfo().tiling == core::ImageTiling::Linear;
 	auto makeFrame = [serial, slot, image, slots, contentClock, remote, videoSerial,
-						 trace = sp::move(trace), presentLayout](Function<void()> &&release) mutable {
+						 trace = sp::move(trace), presentLayout, damage = sp::move(damage), full](Function<void()> &&release) mutable {
 		auto frame = Rc<core::PlaneFrame>::create(serial, slot, Rc<core::ImageObject>(image.get()),
 				sp::move(slots), sp::move(release));
 		frame->setContentClock(contentClock);
@@ -561,6 +568,7 @@ void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint
 		if (frame->getInputTrace()) {
 			frame->setTracePublished(sp::platform::nanoclock(ClockType::Monotonic));
 		}
+		frame->setDamage(damage, full);
 		frame->setRemote(remote);
 		frame->setVideoSerial(videoSerial);
 		if (presentLayout) { frame->setPresentLayout(); }

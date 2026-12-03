@@ -24,7 +24,7 @@
 #ifndef XENOLITH_RENDERER_COMPOSITOR_BACKEND_VK_XLCOMPOSITORVKPASS_H_
 #define XENOLITH_RENDERER_COMPOSITOR_BACKEND_VK_XLCOMPOSITORVKPASS_H_
 
-#include "XLCompositorQueue.h"
+#include "XLCompositorDamage.h"
 #include "XLCompositorPipe.h"
 
 #if MODULE_XENOLITH_RENDERER_COMPOSITOR_VK
@@ -87,6 +87,7 @@ protected:
 		// A scanout image or an image without Sampled usage is copied into a
 		// copy, made by the pass before it draws.
 		Rc<xvk::Image> shadow;
+		bool shadowCopied = false;
 		URect dst; // clipped to the output
 		UVec2 srcOrigin;
 		UVec4 scale;
@@ -98,6 +99,7 @@ protected:
 	virtual Vector<const core::CommandBuffer *> doPrepareCommands(core::FrameHandle &) override;
 	virtual void doComplete(core::FrameQueue &, Function<void(bool)> &&, bool) override;
 
+	void preparePartialRedraw(core::FrameQueue &) override;
 	bool prepareLocked(core::FrameQueue &);
 	void collectPlanes(const PlaneSetInput &, const Extent2 &output);
 
@@ -106,6 +108,8 @@ protected:
 	Function<void(bool)> _onLocked;
 	Color4F _background = Color4F::BLACK;
 	Extent2 _extent;
+	uint64_t _damageSwapchain = 0;
+	uint32_t _damageSlot = 0;
 	uint32_t _pendingLocks = 0;
 	bool _lockDeferred = false;
 	bool _finalized = false;
@@ -125,6 +129,7 @@ public:
 
 	const core::AttachmentData *getOutput() const { return _output; }
 	const core::AttachmentData *getPlaneSet() const { return _planeSet; }
+	CompositorDamage &getDamage() { return _damage; }
 
 	// Nearest, clamped: the planes are copied 1:1. Made on the first frame, on the loop thread.
 	const Rc<core::Sampler> &acquireSampler(xvk::Device &);
@@ -135,6 +140,7 @@ protected:
 	const core::AttachmentData *_output = nullptr;
 	const core::AttachmentData *_planeSet = nullptr;
 	Rc<core::Sampler> _sampler;
+	CompositorDamage _damage;
 };
 
 } // namespace stappler::xenolith::compositor::vk

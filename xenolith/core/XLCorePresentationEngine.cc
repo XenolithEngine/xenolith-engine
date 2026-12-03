@@ -440,15 +440,14 @@ void PresentationEngine::presentWithQueue(DeviceQueue *queue, NotNull<Presentati
 			request ? request->getDamageState().get() : nullptr,
 			Extent2(_constraints.extent.width, _constraints.extent.height), damage);
 
-	if (auto own = request ? request->getPresentDamage() : nullptr) {
+	const auto own = request ? request->getPresentDamage() : nullptr;
+	if (own) {
 		partial = !own->full && own->base != 0 && own->base == _ownDamageSerial
 				&& _ownDamageSwapchain == _swapchain->getSerial();
 		damage.clear();
 		if (partial) {
 			damage = own->rects;
 		}
-		_ownDamageSwapchain = _swapchain->getSerial();
-		_ownDamageSerial = own->serial;
 	}
 
 	bool unchanged = partial && damage.empty();
@@ -480,6 +479,12 @@ void PresentationEngine::presentWithQueue(DeviceQueue *queue, NotNull<Presentati
 
 	auto clock = sp::platform::clock(ClockType::Monotonic);
 	auto res = _swapchain->present(queue, image, presentInfo);
+	if (own && (res == Status::Ok || res == Status::Suboptimal)) {
+		_ownDamageSwapchain = _swapchain->getSerial();
+		_ownDamageSerial = own->serial;
+	} else {
+		_ownDamageSerial = 0;
+	}
 #if XL_FRAME_ACCOUNT
 	// Closes the timeline here, not in the backend swapchain, so the mark is the same point on
 	// every backend.

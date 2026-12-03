@@ -126,7 +126,7 @@ protected:
 	using core::Object::init;
 
 	void publishPlaneFrame(uint32_t slot, Rc<Image> &&, uint64_t contentClock, bool remote,
-			Rc<core::InputTraceBatch>, uint64_t videoSerial);
+			Rc<core::InputTraceBatch>, uint64_t videoSerial, Vector<URect> &&damage, bool full);
 
 	// Copy a presented image into the output: copy task, then the rows (loop thread).
 	void presentToOutput(uint32_t slot, Rc<Image> &&, Vector<URect> &&damage);
@@ -140,6 +140,7 @@ protected:
 	Rc<core::PlaneSlotTable> _slots;
 	Rc<core::PlaneSource> _planeSource;
 	bool _directLinear = false;
+	bool _planeDamageKnown = false;
 
 	Rc<sprt::window::SoftwareSwapchain> _output;
 	Vector<Rc<Buffer>> _outputBuffers; // one per slot: host-visible, rows of the image's width

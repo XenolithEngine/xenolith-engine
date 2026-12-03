@@ -154,6 +154,10 @@ public:
 	SpanView<URect> getDamage() const { return _damage; }
 	bool isDamageFull() const { return _damageFull; }
 
+	// Protected by the exclusive frame lock.
+	uint64_t getShadowContent() const { return _shadowContent; }
+	void setShadowContent(uint64_t image) { _shadowContent = image; }
+
 	// On the loop thread: `cb` gets the lock once it is granted - at once, or later on the loop
 	// thread, when the readers ahead of it let go. Waiters are served in order.
 	void lock(PlaneFrameAccess, NotNull<Loop>, LockCallback &&cb);
@@ -176,6 +180,7 @@ protected:
 	uint64_t _serial = 0;
 	uint64_t _contentClock = 0;
 	uint64_t _videoSerial = 0;
+	uint64_t _shadowContent = maxOf<uint64_t>();
 	Rc<InputTraceBatch> _inputTrace;
 	uint64_t _tracePublished = 0;
 	Vector<URect> _damage;
