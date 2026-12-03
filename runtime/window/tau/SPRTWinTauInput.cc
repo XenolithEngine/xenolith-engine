@@ -258,7 +258,8 @@ void TauWindow::usbEvent(const __sprt_tau_input_event &e, uint64_t now) {
 		}
 		auto ev = usbPoint(name, s_touchId + e.contact, InputMouseButton::Touch, x, y);
 		ev.input.modifiers |= InputModifier::Touch;
-		if (_inputTrace && e.time) {
+		static const bool contactsOnly = ::getenv("XL_INPUT_TRACE_CONTACTS_ONLY") != nullptr;
+		if (_inputTrace && e.time && (!contactsOnly || name != InputEventName::Move)) {
 			const auto stamp = __sprt_tau_clock_ns();
 			if (!_inputTraceUntil) {
 				_inputTraceUntil = stamp + _inputTraceDuration;
