@@ -1,0 +1,473 @@
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 1d95ba0..3a3b0c9 100755
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -702,4 +702,6 @@ static VkResult pvr_tau_probe_submit(struct vk_queue *queue, struct vk_queue_sub
+    if (result == VK_SUCCESS)
+       result = pvr_rogue_probe_transfer_job(probe->context);
++   if (result == VK_SUCCESS)
++      result = pvr_rogue_probe_render_job(probe->context);
+    if (result != VK_SUCCESS)
+       return result;
+diff --git a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
+index d8ddea1..d767ad0 100755
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -329,12 +329,9 @@ pvr_rt_get_mlist_size(const struct pvr_free_list *global_free_list,
+    uint32_t num_pde_pages;
+    uint32_t num_pce_pages;
+-   uint64_t total_pages;
+    uint32_t mlist_size;
+
+-   assert(global_free_list->size + local_free_list->size <=
+-          ROGUE_PM_MAX_PB_VIRT_ADDR_SPACE);
+-
+-   total_pages = (global_free_list->size + local_free_list->size) >>
+-                 ROGUE_BIF_PM_PHYSICAL_PAGE_SHIFT;
++   const uint64_t total_pages =
++      (uint64_t)global_free_list->max_pm_pages + local_free_list->max_pm_pages;
++   assert(total_pages <= ROGUE_PM_MAX_PB_VIRT_ADDR_SPACE / ROGUE_BIF_PM_PHYSICAL_PAGE_SIZE);
+
+    /* Calculate the total number of physical pages required to hold the page
+@@ -455,5 +452,7 @@ pvr_rt_mlist_data_init(struct pvr_device *device,
+                          ROGUE_CR_PM_MTILE_ARRAY_BASE_ADDR_ALIGNMENT,
+                          PVR_BO_ALLOC_FLAG_GPU_UNCACHED |
+-                            PVR_BO_ALLOC_FLAG_PM_FW_PROTECT,
++                            (device->ws->features.private_pm_resources
++                                ? 0
++                                : PVR_BO_ALLOC_FLAG_PM_FW_PROTECT),
+                          &rt_dataset->mlist_bo);
+    if (result != VK_SUCCESS)
+@@ -725,4 +724,74 @@ err_vk_free_rt_dataset:
+ }
+
++#if defined(__TAU__) && defined(PVR_BUILD_ARCH_ROGUE)
++static void pvr_rogue_render_probe_streams(struct pvr_winsys_render_submit_info *info,
++                                          pvr_dev_addr_t geometry, pvr_dev_addr_t fragment)
++{
++   /* GE8300 diagnostic stream layouts include the BRN49927 extension. */
++   uint32_t geom[12] __attribute__((aligned(8))) = { 0 };
++   uint32_t frag[96] __attribute__((aligned(8))) = { 0 };
++   pvr_csb_pack ((uint64_t *)geom, KMD_STREAM_HDR, header) {
++      header.length = 40;
++   }
++   pvr_csb_pack ((uint64_t *)(geom + 2), CR_VDM_CTRL_STREAM_BASE, value) {
++      value.addr = geometry;
++   }
++   pvr_csb_pack (geom + 10, KMD_STREAM_EXTHDR_GEOM0, ext) {
++      ext.has_brn49927 = true;
++   }
++   pvr_csb_pack ((uint64_t *)frag, KMD_STREAM_HDR, header) {
++      header.length = 376;
++   }
++   pvr_csb_pack ((uint64_t *)(frag + 2), CR_ISP_SCISSOR_BASE, value) {
++      value.addr = fragment;
++   }
++   pvr_csb_pack (frag + 94, KMD_STREAM_EXTHDR_FRAG0, ext) {
++      ext.has_brn49927 = true;
++   }
++   memcpy(info->geometry.fw_stream, geom, sizeof(geom));
++   memcpy(info->fragment.fw_stream, frag, sizeof(frag));
++   info->geometry.fw_stream_len = sizeof(geom);
++   info->fragment.fw_stream_len = sizeof(frag);
++}
++
++VkResult pvr_rogue_probe_render_job(struct pvr_compute_ctx *compute)
++{
++   struct pvr_device *device = compute->device;
++   const uint32_t pm_size = device->pdevice->dev_runtime_info.min_free_list_size;
++   VkResult result = pvr_free_list_create(device, pm_size, pm_size, 0, 0, NULL,
++                                          &device->global_free_list);
++   if (result != VK_SUCCESS)
++      return result;
++
++   struct pvr_rt_dataset *dataset;
++   result = pvr_arch_render_target_dataset_create(device, 16, 16, 1, 1, &dataset);
++   if (result != VK_SUCCESS)
++      goto free_global;
++
++   struct pvr_bo *sample;
++   result = pvr_bo_alloc(device, device->heaps.general_heap, 32, 16,
++                         PVR_BO_ALLOC_FLAG_CPU_MAPPED, &sample);
++   if (result == VK_SUCCESS) {
++      uint32_t *words = sample->bo->map;
++      words[0] = words[4] = 0x1234abcd;
++      struct pvr_winsys_render_submit_info info = {
++         .rt_dataset = dataset->ws_rt_dataset,
++         .has_fragment_job = true,
++         .geometry.flags = { .is_first_geometry = true, .is_last_geometry = true },
++      };
++      pvr_rogue_render_probe_streams(&info, sample->vma->dev_addr,
++                                      PVR_DEV_ADDR_OFFSET(sample->vma->dev_addr, 16));
++      result = pvr_tau_render_probe_submit(compute->ws_ctx, &info, sample->vma);
++      pvr_bo_free(device, sample);
++   }
++
++   pvr_render_target_dataset_destroy(dataset);
++free_global:
++   pvr_free_list_destroy(device->global_free_list);
++   device->global_free_list = NULL;
++   return result;
++}
++#endif
++
+ static void pvr_geom_state_stream_init(struct pvr_render_ctx *ctx,
+                                        struct pvr_render_job *job,
+diff --git a/src/imagination/vulkan/pvr_free_list.c b/src/imagination/vulkan/pvr_free_list.c
+index 5bc19c7..4825e62 100755
+--- a/src/imagination/vulkan/pvr_free_list.c
++++ b/src/imagination/vulkan/pvr_free_list.c
+@@ -33,5 +33,5 @@ VkResult pvr_free_list_create(struct pvr_device *device,
+       parent_free_list ? parent_free_list->ws_free_list : NULL;
+    const uint64_t bo_flags = PVR_BO_ALLOC_FLAG_GPU_UNCACHED |
+-                             PVR_BO_ALLOC_FLAG_PM_FW_PROTECT;
++      (device->ws->features.private_pm_resources ? 0 : PVR_BO_ALLOC_FLAG_PM_FW_PROTECT);
+    struct pvr_free_list *free_list;
+    uint32_t cache_line_size;
+@@ -139,5 +139,5 @@ VkResult pvr_free_list_create(struct pvr_device *device,
+
+    free_list->device = device;
+-   free_list->size = size;
++   free_list->max_pm_pages = max_num_pages;
+
+    *free_list_out = free_list;
+diff --git a/src/imagination/vulkan/pvr_free_list.h b/src/imagination/vulkan/pvr_free_list.h
+index a8cb4a5..df3e029 100755
+--- a/src/imagination/vulkan/pvr_free_list.h
++++ b/src/imagination/vulkan/pvr_free_list.h
+@@ -18,5 +18,5 @@ struct pvr_free_list {
+    struct pvr_device *device;
+
+-   uint64_t size;
++   uint32_t max_pm_pages;
+
+    struct pvr_bo *bo;
+diff --git a/src/imagination/vulkan/pvr_job_render.h b/src/imagination/vulkan/pvr_job_render.h
+index 8320328..18379d4 100755
+--- a/src/imagination/vulkan/pvr_job_render.h
++++ b/src/imagination/vulkan/pvr_job_render.h
+@@ -35,4 +35,9 @@
+ #include "pvr_types.h"
+
++#ifdef __TAU__
++struct pvr_compute_ctx;
++VkResult pvr_rogue_probe_render_job(struct pvr_compute_ctx *compute);
++#endif
++
+ struct pvr_device;
+ struct pvr_device_info;
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index f6b1f55..883b26f 100755
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -23,7 +23,12 @@ enum {
+    TAU_PVR_BUFFER_DEVICE_ADDRESS = 1,
+    TAU_PVR_UNCACHED_BO = 2,
++   TAU_PVR_CTX_RENDER = 0,
+    TAU_PVR_CTX_COMPUTE = 1,
+    TAU_PVR_CTX_TRANSFER = 2,
++   TAU_PVR_OBJECT_FREE_LIST = 0,
++   TAU_PVR_OBJECT_HWRT = 1,
++   TAU_PVR_FIXED_PM_PAGES = 64,
+    TAU_SUBMIT_PVR_COMPUTE = 7,
++   TAU_SUBMIT_PVR_RENDER = 8,
+    TAU_SUBMIT_PVR_TRANSFER = 9,
+    TAU_PVR_GENERAL = 0,
+@@ -63,4 +68,21 @@ struct tau_pvr_job {
+ _Static_assert(sizeof(struct tau_pvr_job) == 40, "dev.gpu PowerVR job layout");
+
++struct tau_pvr_free_list {
++   uint64_t va;
++   uint32_t initial_pages, max_pages, grow_pages, grow_threshold;
++};
++
++struct tau_pvr_hwrt {
++   uint64_t tpc_va, vheap_va, rtc_va;
++   uint64_t mlist_va[2], macrotile_va[2], region_header_va[2];
++   uint32_t tpc_size, tpc_stride, free_lists[2];
++   uint32_t width, height, samples, layers;
++   uint32_t merge_lower[2], merge_scale[2], merge_upper[2];
++   uint32_t region_header_size;
++};
++
++_Static_assert(sizeof(struct tau_pvr_free_list) == 24, "dev.gpu free list layout");
++_Static_assert(sizeof(struct tau_pvr_hwrt) == 136, "dev.gpu HWRT layout");
++
+ struct pvr_tau_winsys {
+    struct pvr_winsys base;
+@@ -75,4 +97,6 @@ struct pvr_tau_winsys {
+    __typeof__(&__sprt_tau_gpu_pvr_ctx_create) ctx_create;
+    __typeof__(&__sprt_tau_gpu_ctx_destroy) ctx_destroy;
++   __typeof__(&__sprt_tau_gpu_pvr_object_create) object_create;
++   __typeof__(&__sprt_tau_gpu_pvr_object_destroy) object_destroy;
+    __typeof__(&__sprt_tau_gpu_submit_job) submit_job;
+    __typeof__(&__sprt_tau_gpu_wait) wait;
+@@ -289,5 +313,10 @@ static VkResult tau_device_info_init(struct pvr_winsys *ws,
+
+    /* The GE8300 has one core and a single phantom. */
+-   *runtime = (struct pvr_device_runtime_info){ .core_count = 1, .num_phantoms = 1 };
++   *runtime = (struct pvr_device_runtime_info){
++      .core_count = 1,
++      .num_phantoms = 1,
++      .min_free_list_size = TAU_PVR_FIXED_PM_PAGES * ws->page_size,
++      .max_free_list_size = TAU_PVR_FIXED_PM_PAGES * ws->page_size,
++   };
+    return VK_SUCCESS;
+ }
+@@ -301,4 +330,131 @@ void pvr_winsys_destroy(struct pvr_winsys *ws)
+ }
+
++struct pvr_tau_free_list {
++   struct pvr_winsys_free_list base;
++   unsigned object;
++   unsigned parent;
++};
++
++struct pvr_tau_dataset {
++   struct pvr_winsys_rt_dataset base;
++   unsigned object;
++};
++
++static VkResult tau_create_object(struct pvr_winsys *ws, unsigned type,
++                                   const void *desc, unsigned size, unsigned *object)
++{
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   if (!tau->object_create || !tau->object_destroy)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   struct pvr_winsys_bo *buffer;
++   VkResult result = tau_buffer_create(ws, size, 8, PVR_WINSYS_BO_TYPE_GPU,
++                                       PVR_WINSYS_BO_FLAG_CPU_ACCESS, &buffer);
++   if (result == VK_SUCCESS) {
++      struct pvr_tau_bo *bo = container_of(buffer, struct pvr_tau_bo, base);
++      memcpy(bo->data, desc, size);
++      result = tau_result(tau->object_create(type, bo->handle, 0, size, object));
++      tau_buffer_destroy(buffer);
++   }
++   return tau_alive(tau) ? result : VK_ERROR_DEVICE_LOST;
++}
++
++static void tau_destroy_object(struct pvr_winsys *ws, unsigned type, unsigned object)
++{
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   if (tau_alive(tau) && tau->object_destroy(type, object)) {
++      p_atomic_set(&tau->failed, 1);
++      tau->close();
++   }
++}
++
++static VkResult tau_free_list_create(struct pvr_winsys *ws,
++                                     struct pvr_winsys_vma *vma,
++                                     uint32_t initial, uint32_t max,
++                                     uint32_t grow, uint32_t threshold,
++                                     struct pvr_winsys_free_list *parent,
++                                     struct pvr_winsys_free_list **out)
++{
++   struct pvr_tau_free_list *list = vk_zalloc(ws->alloc, sizeof(*list), 8,
++                                              VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!list)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   const struct tau_pvr_free_list desc = { vma->dev_addr.addr, initial, max, grow, threshold };
++   VkResult result = tau_create_object(ws, TAU_PVR_OBJECT_FREE_LIST, &desc, sizeof(desc), &list->object);
++   if (result != VK_SUCCESS) {
++      vk_free(ws->alloc, list);
++      return result;
++   }
++   list->base.ws = ws;
++   if (parent)
++      list->parent = container_of(parent, struct pvr_tau_free_list, base)->object;
++   *out = &list->base;
++   return VK_SUCCESS;
++}
++
++static void tau_free_list_destroy(struct pvr_winsys_free_list *base)
++{
++   struct pvr_tau_free_list *list = container_of(base, struct pvr_tau_free_list, base);
++   tau_destroy_object(base->ws, TAU_PVR_OBJECT_FREE_LIST, list->object);
++   vk_free(base->ws->alloc, list);
++}
++
++static VkResult tau_dataset_create(struct pvr_winsys *ws,
++                                   const struct pvr_winsys_rt_dataset_create_info *info,
++                                   const struct pvr_device_info *dev_info,
++                                   struct pvr_winsys_rt_dataset **out)
++{
++   if (dev_info->ident.arch != PVR_DEVICE_ARCH_ROGUE || !info->local_free_list ||
++       info->rgn_header_size > UINT32_MAX)
++      return VK_ERROR_INITIALIZATION_FAILED;
++
++   const struct pvr_tau_free_list *local =
++      container_of(info->local_free_list, struct pvr_tau_free_list, base);
++   if (!local->parent)
++      return VK_ERROR_INITIALIZATION_FAILED;
++
++   struct tau_pvr_hwrt desc = {
++      .tpc_va = info->tpc_dev_addr.addr,
++      .vheap_va = info->vheap_table_dev_addr.addr,
++      .rtc_va = info->rtc_dev_addr.addr,
++      .tpc_size = info->tpc_size,
++      .tpc_stride = info->tpc_stride,
++      .free_lists = { local->object, local->parent },
++      .width = info->width,
++      .height = info->height,
++      .samples = info->samples,
++      .layers = info->layers,
++      .merge_lower = { info->isp_merge_lower_x, info->isp_merge_lower_y },
++      .merge_scale = { info->isp_merge_scale_x, info->isp_merge_scale_y },
++      .merge_upper = { info->isp_merge_upper_x, info->isp_merge_upper_y },
++      .region_header_size = info->rgn_header_size,
++   };
++   STATIC_ASSERT(ARRAY_SIZE(desc.mlist_va) == ARRAY_SIZE(info->rt_datas));
++   for (unsigned i = 0; i < ARRAY_SIZE(info->rt_datas); ++i) {
++      desc.mlist_va[i] = info->rt_datas[i].pm_mlist_dev_addr.addr;
++      desc.macrotile_va[i] = info->rt_datas[i].macrotile_array_dev_addr.addr;
++      desc.region_header_va[i] = info->rt_datas[i].rgn_header_dev_addr.addr;
++   }
++
++   struct pvr_tau_dataset *dataset = vk_zalloc(ws->alloc, sizeof(*dataset), 8,
++                                                VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!dataset)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   VkResult result = tau_create_object(ws, TAU_PVR_OBJECT_HWRT, &desc, sizeof(desc), &dataset->object);
++   if (result != VK_SUCCESS) {
++      vk_free(ws->alloc, dataset);
++      return result;
++   }
++   dataset->base.ws = ws;
++   *out = &dataset->base;
++   return VK_SUCCESS;
++}
++
++static void tau_dataset_destroy(struct pvr_winsys_rt_dataset *base)
++{
++   struct pvr_tau_dataset *dataset = container_of(base, struct pvr_tau_dataset, base);
++   tau_destroy_object(base->ws, TAU_PVR_OBJECT_HWRT, dataset->object);
++   vk_free(base->ws->alloc, dataset);
++}
++
+ struct pvr_tau_context {
+    unsigned handle;
+@@ -421,5 +577,6 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+                                 unsigned kind, const void *data, unsigned size, unsigned flags,
+                                 const struct pvr_tau_submit_ref *buffers, unsigned count,
+-                                const struct __sprt_tau_gpu_point *dependency)
++                                const struct __sprt_tau_gpu_point *dependency,
++                                const struct pvr_winsys_render_submit_info *render)
+ {
+    struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
+@@ -440,6 +597,7 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+    }
+
++   const unsigned fragment_size = render ? render->fragment.fw_stream_len : 0;
+    struct pvr_winsys_bo *stream;
+-   VkResult result = tau_buffer_create(ws, size, 8, PVR_WINSYS_BO_TYPE_GPU,
++   VkResult result = tau_buffer_create(ws, size + fragment_size, 8, PVR_WINSYS_BO_TYPE_GPU,
+                                        PVR_WINSYS_BO_FLAG_CPU_ACCESS, &stream);
+    if (result != VK_SUCCESS)
+@@ -448,8 +606,16 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+    struct pvr_tau_bo *bo = container_of(stream, struct pvr_tau_bo, base);
+    memcpy(bo->data, data, size);
+-   const struct tau_pvr_job job = {
++   struct tau_pvr_job job = {
+       .stream = { bo->handle, 0, size },
+       .flags = flags,
+    };
++   if (render) {
++      const struct pvr_tau_dataset *dataset =
++         container_of(render->rt_dataset, struct pvr_tau_dataset, base);
++      memcpy((uint8_t *)bo->data + size, render->fragment.fw_stream, fragment_size);
++      job.fragment = (struct tau_pvr_bo_slice){ bo->handle, size, fragment_size };
++      job.hwrt = dataset->object;
++      job.hwrt_index = render->rt_data_idx;
++   }
+    struct __sprt_tau_gpu_point point = { .ctx = ctx->handle, .ring = 0 };
+    if (!dependency && ctx->last.value)
+@@ -484,5 +650,5 @@ VkResult pvr_tau_compute_submit_sync(struct pvr_winsys_compute_ctx *base,
+                           (info->flags.use_single_core ? 2 : 0);
+    return tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_COMPUTE,
+-                          info->fw_stream, info->fw_stream_len, flags, buffers, count, NULL);
++                          info->fw_stream, info->fw_stream_len, flags, buffers, count, NULL, NULL);
+ }
+
+@@ -506,5 +672,39 @@ VkResult pvr_tau_transfer_probe_submit(struct pvr_winsys_transfer_ctx *base,
+    return tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_TRANSFER,
+                           cmd->fw_stream, cmd->fw_stream_len, cmd->flags.use_single_core,
+-                          &ref, 1, dependency);
++                          &ref, 1, dependency, NULL);
++}
++
++VkResult pvr_tau_render_probe_submit(struct pvr_winsys_compute_ctx *compute,
++                                     struct pvr_winsys_render_submit_info *info,
++                                     const struct pvr_winsys_vma *sample)
++{
++   struct pvr_winsys *ws = compute->ws;
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   const struct pvr_tau_compute_ctx *source = container_of(compute, struct pvr_tau_compute_ctx, base);
++   if (!info->has_fragment_job || !source->context.last.value ||
++       !info->geometry.fw_stream_len || info->geometry.fw_stream_len > sizeof(info->geometry.fw_stream) ||
++       !info->fragment.fw_stream_len || info->fragment.fw_stream_len > sizeof(info->fragment.fw_stream))
++      return VK_ERROR_INITIALIZATION_FAILED;
++   if (!tau_alive(tau))
++      return VK_ERROR_DEVICE_LOST;
++
++   struct pvr_tau_context ctx = { 0 };
++   VkResult result = tau_result(tau->ctx_create(TAU_PVR_CTX_RENDER, 0, 0, 0, 0, &ctx.handle));
++   if (result != VK_SUCCESS)
++      return result;
++
++   const unsigned flags = (info->geometry.flags.is_first_geometry ? 1 : 0) |
++                          (info->geometry.flags.is_last_geometry ? 2 : 0);
++   const struct pvr_tau_submit_ref ref = { sample, false };
++   const struct __sprt_tau_gpu_point *dependency = &source->context.last;
++   for (unsigned i = 0; i < ROGUE_NUM_RTDATAS && result == VK_SUCCESS; ++i) {
++      info->rt_data_idx = i;
++      result = tau_submit_sync(ws, &ctx, TAU_SUBMIT_PVR_RENDER,
++                               info->geometry.fw_stream, info->geometry.fw_stream_len,
++                               flags, &ref, 1, dependency, info);
++      dependency = NULL;
++   }
++   tau_context_destroy(ws, &ctx);
++   return tau_alive(tau) ? result : VK_ERROR_DEVICE_LOST;
+ }
+
+@@ -526,4 +726,8 @@ static const struct pvr_winsys_ops tau_ops = {
+    .vma_map = tau_vma_map,
+    .vma_unmap = tau_vma_unmap,
++   .free_list_create = tau_free_list_create,
++   .free_list_destroy = tau_free_list_destroy,
++   .render_target_dataset_create = tau_dataset_create,
++   .render_target_dataset_destroy = tau_dataset_destroy,
+    .compute_ctx_create = tau_compute_ctx_create,
+    .compute_ctx_destroy = tau_compute_ctx_destroy,
+@@ -606,4 +810,6 @@ VkResult pvr_winsys_create(const char *render_path,
+    ws->ctx_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_ctx_create");
+    ws->ctx_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_ctx_destroy");
++   ws->object_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_object_create");
++   ws->object_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_object_destroy");
+    ws->submit_job = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_submit_job");
+    ws->wait = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_wait");
+@@ -622,4 +828,5 @@ VkResult pvr_winsys_create(const char *render_path,
+    ws->base = (struct pvr_winsys){
+       .native_buffer_device_address = params.flags & TAU_PVR_BUFFER_DEVICE_ADDRESS,
++      .features.private_pm_resources = true,
+       .device_heap_size = heap_size,
+       .page_size = params.page_size,
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 00d6fe8..df38c12 100755
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -471,4 +471,6 @@ struct pvr_winsys {
+    struct {
+       bool supports_threaded_submit : 1;
++      /* The winsys supplies private PM storage for free lists and MLists. */
++      bool private_pm_resources : 1;
+    } features;
+
+@@ -505,4 +507,8 @@ VkResult pvr_tau_transfer_probe_submit(struct pvr_winsys_transfer_ctx *ctx,
+                                        const struct pvr_winsys_vma *vma,
+                                        struct pvr_winsys_compute_ctx *compute);
++VkResult pvr_tau_render_probe_submit(
++   struct pvr_winsys_compute_ctx *compute,
++   struct pvr_winsys_render_submit_info *info,
++   const struct pvr_winsys_vma *sample);
+ bool pvr_tau_device_alive(struct pvr_winsys *ws);
+ #endif
