@@ -58,6 +58,10 @@ public:
 	Vector<PlaneInput> planes;
 	Color4F background;
 	uint64_t snapshot = 0;
+	uint64_t outputGeneration = 0;
+	uint32_t outputSlot = 0;
+	Vector<URect> outputDamage;
+	bool outputFull = true;
 };
 
 using PlaneSetAttachment = core::AttachmentTyped<core::AttachmentHandle, core::GenericAttachment>;
@@ -66,6 +70,7 @@ struct SP_PUBLIC CompositorQueueInfo {
 	core::Loop *target = nullptr;
 	Extent2 extent;
 	Color4F background = Color4F::BLACK;
+	bool offscreen = false;
 };
 
 } // namespace stappler::xenolith::compositor

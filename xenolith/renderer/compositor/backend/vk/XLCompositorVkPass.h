@@ -108,6 +108,7 @@ protected:
 	Function<void(bool)> _onLocked;
 	Color4F _background = Color4F::BLACK;
 	Extent2 _extent;
+	Vector<URect> _offscreenDamage;
 	uint64_t _damageSwapchain = 0;
 	uint32_t _damageSlot = 0;
 	uint32_t _pendingLocks = 0;
@@ -129,6 +130,7 @@ public:
 
 	const core::AttachmentData *getOutput() const { return _output; }
 	const core::AttachmentData *getPlaneSet() const { return _planeSet; }
+	bool isOffscreen() const { return _offscreen; }
 	CompositorDamage &getDamage() { return _damage; }
 
 	// Nearest, clamped: the planes are copied 1:1. Made on the first frame, on the loop thread.
@@ -141,6 +143,7 @@ protected:
 	const core::AttachmentData *_planeSet = nullptr;
 	Rc<core::Sampler> _sampler;
 	CompositorDamage _damage;
+	bool _offscreen = false;
 };
 
 } // namespace stappler::xenolith::compositor::vk

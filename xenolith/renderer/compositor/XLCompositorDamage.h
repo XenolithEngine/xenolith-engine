@@ -39,7 +39,7 @@ public:
 	// when it already holds this frame. False: the whole image. `present` is what changed since
 	// the previous frame.
 	bool update(const PlaneSetInput *, uint64_t swapchain, uint32_t slot, Extent2,
-			Vector<URect> &redraw, core::FrameRequest::PresentDamage &present, bool forceFull = false);
+			Vector<URect> &redraw, core::FrameRequest::PresentDamage &present, bool forceFull = false, bool exact = false);
 
 	// The image was not composed: it holds nothing known.
 	void invalidate(uint64_t swapchain, uint32_t slot);

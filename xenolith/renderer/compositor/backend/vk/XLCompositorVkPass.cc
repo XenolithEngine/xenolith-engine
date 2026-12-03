@@ -206,6 +206,21 @@ bool CompositorPassHandle::prepareLocked(core::FrameQueue &q) {
 
 void CompositorPassHandle::preparePartialRedraw(core::FrameQueue &q) {
 	auto pass = static_cast<CompositorPass *>(_queuePass.get());
+	if (pass->isOffscreen()) {
+		auto planes = getAttachmentHandle(pass->getPlaneSet());
+		auto input = planes ? static_cast<PlaneSetInput *>(planes->getInput()) : nullptr;
+		if (!input || !input->outputGeneration) { return; }
+		_damageSwapchain = input->outputGeneration;
+		_damageSlot = input->outputSlot;
+		core::FrameRequest::PresentDamage present;
+		input->outputFull = !pass->getDamage().update(input, _damageSwapchain, _damageSlot,
+				_extent, _offscreenDamage, present, false, true);
+		if (input->outputFull) { _offscreenDamage.clear(); }
+		input->outputDamage = _offscreenDamage;
+		_skipRedraw = !input->outputFull && _offscreenDamage.empty();
+		if (_skipRedraw) { q.getFrame()->getRequest()->setRedrawSkipped(true); }
+		return;
+	}
 	auto output = static_cast<xvk::ImageAttachmentHandle *>(getAttachmentHandle(pass->getOutput()));
 	if (!output || !output->getImage() || !output->getImage()->isSwapchainImage()) { return; }
 	auto image = static_cast<core::SwapchainImage *>(output->getImage());
@@ -368,49 +383,60 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 						BytesView(reinterpret_cast<const uint8_t *>(&data), sizeof(data)));
 			};
 
-			auto scissor = [&](const URect &rect) {
-				auto x = rect.x, y = rect.y;
-				auto right = x + rect.width, bottom = y + rect.height;
-				if (_partialRedraw) {
-					const auto &area = _partialRedrawArea;
-					x = sprt::max(x, uint32_t(area.offset.x));
-					y = sprt::max(y, uint32_t(area.offset.y));
-					right = sprt::min(right, uint32_t(area.offset.x) + area.extent.width);
-					bottom = sprt::min(bottom, uint32_t(area.offset.y) + area.extent.height);
+			auto draw = [&](const URect &clip) {
+				auto scissor = [&](const URect &rect) {
+					auto x = rect.x, y = rect.y;
+					auto right = x + rect.width, bottom = y + rect.height;
+					x = sprt::max(x, clip.x);
+					y = sprt::max(y, clip.y);
+					right = sprt::min(right, clip.x + clip.width);
+					bottom = sprt::min(bottom, clip.y + clip.height);
+					if (_partialRedraw) {
+						const auto &area = _partialRedrawArea;
+						x = sprt::max(x, uint32_t(area.offset.x));
+						y = sprt::max(y, uint32_t(area.offset.y));
+						right = sprt::min(right, uint32_t(area.offset.x) + area.extent.width);
+						bottom = sprt::min(bottom, uint32_t(area.offset.y) + area.extent.height);
+					}
+					if (right <= x || bottom <= y) { return false; }
+					VkRect2D r{{int32_t(x), int32_t(y)}, {right - x, bottom - y}};
+					buf.cmdSetScissor(0, makeSpanView(&r, 1));
+					return true;
+				};
+
+				if (!covered) {
+					auto &bg = _background;
+					data.dst = UVec4(0, 0, _extent.width, _extent.height);
+					data.color = Vec4(bg.r * bg.a, bg.g * bg.a, bg.b * bg.a, bg.a);
+					scissor(URect(0, 0, _extent.width, _extent.height));
+					buf.cmdBindPipelineWithDescriptors(solid);
+					push();
+					buf.cmdDraw(6, 1, 0, 0);
 				}
-				if (right <= x || bottom <= y) { return false; }
-				VkRect2D r{{int32_t(x), int32_t(y)}, {right - x, bottom - y}};
-				buf.cmdSetScissor(0, makeSpanView(&r, 1));
-				return true;
+
+				for (size_t i = first; i < _planes.size(); ++i) {
+					auto &it = _planes[i];
+					auto isOpaque = it.blend == PlaneBlend::Opaque;
+					data.dst = UVec4(it.dst.x, it.dst.y, it.dst.width, it.dst.height);
+					data.srcOrigin = it.srcOrigin;
+					data.scale = it.scale;
+					data.origin = UVec2(uint32_t(it.origin.x), uint32_t(it.origin.y));
+					data.alpha = it.alpha;
+					data.opaque = isOpaque ? 1 : 0;
+					data.index = uint32_t(i);
+					if (!scissor(it.dst)) { continue; }
+					buf.cmdBindPipelineWithDescriptors(
+							(isOpaque && it.alpha >= 1.0f) ? opaque : premultiplied);
+					push();
+					buf.cmdDraw(6, 1, 0, 0);
+				}
 			};
-
-			if (!covered) {
-				auto &bg = _background;
-				data.dst = UVec4(0, 0, _extent.width, _extent.height);
-				data.color = Vec4(bg.r * bg.a, bg.g * bg.a, bg.b * bg.a, bg.a);
-				scissor(URect(0, 0, _extent.width, _extent.height));
-				buf.cmdBindPipelineWithDescriptors(solid);
-				push();
-				buf.cmdDraw(6, 1, 0, 0);
+			if (_offscreenDamage.empty()) {
+				draw(URect(0, 0, _extent.width, _extent.height));
+			} else {
+				for (auto &rect : _offscreenDamage) { draw(rect); }
 			}
-
-			for (size_t i = first; i < _planes.size(); ++i) {
-				auto &it = _planes[i];
-				auto isOpaque = it.blend == PlaneBlend::Opaque;
-				data.dst = UVec4(it.dst.x, it.dst.y, it.dst.width, it.dst.height);
-				data.srcOrigin = it.srcOrigin;
-				data.scale = it.scale;
-				data.origin = UVec2(uint32_t(it.origin.x), uint32_t(it.origin.y));
-				data.alpha = it.alpha;
-				data.opaque = isOpaque ? 1 : 0;
-				data.index = uint32_t(i);
-				if (!scissor(it.dst)) { continue; }
-				buf.cmdBindPipelineWithDescriptors(
-						(isOpaque && it.alpha >= 1.0f) ? opaque : premultiplied);
-				push();
-				buf.cmdDraw(6, 1, 0, 0);
-			}
-		}, true);
+		}, true, !_offscreenDamage.empty());
 		return true;
 	});
 
@@ -471,17 +497,19 @@ bool CompositorPass::init(core::Queue::Builder &queueBuilder, core::QueuePassBui
 		const CompositorQueueInfo &info) {
 	using namespace core;
 
+	_offscreen = info.offscreen;
 	_output =
 			queueBuilder.addAttachemnt("Output", [&](AttachmentBuilder &builder) -> Rc<Attachment> {
 		builder.defineAsOutput();
 
 		// No clear: the pass writes every pixel, the background included.
 		return Rc<xvk::ImageAttachment>::create(builder,
-				ImageInfo(info.extent, core::ForceImageUsage(core::ImageUsage::ColorAttachment),
+				ImageInfo(info.extent, core::ForceImageUsage(core::ImageUsage::ColorAttachment
+						| (_offscreen ? core::ImageUsage::TransferSrc : core::ImageUsage::None)),
 						info.target->getCommonFormat()),
 				core::ImageAttachment::AttachmentInfo{
 					.initialLayout = AttachmentLayout::Undefined,
-					.finalLayout = AttachmentLayout::PresentSrc,
+					.finalLayout = _offscreen ? AttachmentLayout::TransferSrcOptimal : AttachmentLayout::PresentSrc,
 					.clearOnLoad = false,
 					.clearColor = info.background,
 				});

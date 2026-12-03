@@ -91,8 +91,38 @@ bool CompositorDamage::normalize(Vector<URect> &rects, Extent2 extent) {
 	return covered * 4 <= uint64_t(extent.width) * extent.height * 3;
 }
 
+static bool normalizeExact(Vector<URect> &rects) {
+	Vector<URect> result;
+	for (const auto &rect : rects) {
+		Vector<URect> pending{rect};
+		for (const auto &covered : result) {
+			Vector<URect> remaining;
+			for (const auto &r : pending) {
+				auto cut = raster::intersectRects(r, covered);
+				if (!cut.width || !cut.height) {
+					remaining.emplace_back(r);
+					continue;
+				}
+				const auto right = r.x + r.width;
+				const auto bottom = r.y + r.height;
+				const auto cutRight = cut.x + cut.width;
+				const auto cutBottom = cut.y + cut.height;
+				if (cut.y > r.y) { remaining.emplace_back(r.x, r.y, r.width, cut.y - r.y); }
+				if (cutBottom < bottom) { remaining.emplace_back(r.x, cutBottom, r.width, bottom - cutBottom); }
+				if (cut.x > r.x) { remaining.emplace_back(r.x, cut.y, cut.x - r.x, cut.height); }
+				if (cutRight < right) { remaining.emplace_back(cutRight, cut.y, right - cutRight, cut.height); }
+			}
+			pending = sp::move(remaining);
+			if (pending.empty()) { break; }
+		}
+		for (auto &r : pending) { result.emplace_back(r); }
+	}
+	rects = sp::move(result);
+	return true;
+}
+
 bool CompositorDamage::update(const PlaneSetInput *input, uint64_t swapchain, uint32_t slot,
-		Extent2 extent, Vector<URect> &redraw, core::FrameRequest::PresentDamage &present, bool forceFull) {
+		Extent2 extent, Vector<URect> &redraw, core::FrameRequest::PresentDamage &present, bool forceFull, bool exact) {
 	Vector<PlaneRecord> planes;
 	Color4F background = Color4F::BLACK;
 	if (input) {
@@ -116,14 +146,37 @@ bool CompositorDamage::update(const PlaneSetInput *input, uint64_t swapchain, ui
 		for (size_t i = 0; samePlanes && i < planes.size(); ++i) {
 			samePlanes = planes[i].plane == _planes[i].plane;
 		}
-		if (!samePlanes) {
+		if (!samePlanes && !exact) {
 			for (auto &it : _planes) { CompositorDamage_push(rects, it.dst, extent); }
 			for (auto &it : planes) { CompositorDamage_push(rects, it.dst, extent); }
 		} else {
+			if (!samePlanes) {
+				for (auto &old : _planes) {
+					if (sprt::find_if(planes.begin(), planes.end(), [&](const auto &n) { return n.plane == old.plane; }) == planes.end()) {
+						CompositorDamage_push(rects, old.dst, extent);
+					}
+				}
+			}
 			Vector<URect> changed;
 			for (size_t i = 0; i < planes.size(); ++i) {
-				auto &o = _planes[i];
 				auto &n = planes[i];
+				auto it = samePlanes ? _planes.begin() + i : sprt::find_if(_planes.begin(), _planes.end(),
+						[&](const auto &o) { return o.plane == n.plane; });
+				if (it == _planes.end()) {
+					CompositorDamage_push(rects, n.dst, extent);
+					continue;
+				}
+				auto &o = *it;
+				if (!samePlanes && exact) {
+					for (size_t j = i + 1; j < planes.size(); ++j) {
+						auto oldNext = sprt::find_if(_planes.begin(), it,
+								[&](const auto &old) { return old.plane == planes[j].plane; });
+						if (oldNext != it) {
+							CompositorDamage_push(rects, o.dst, extent);
+							CompositorDamage_push(rects, oldNext->dst, extent);
+						}
+					}
+				}
 				if (o.src != n.src || o.dst != n.dst || o.alpha != n.alpha || o.blend != n.blend
 						|| o.extent != n.extent || o.source != n.source) {
 					CompositorDamage_push(rects, o.dst, extent);
@@ -134,7 +187,8 @@ bool CompositorDamage::update(const PlaneSetInput *input, uint64_t swapchain, ui
 					continue;
 				}
 				changed.clear();
-				if (n.src.width != n.dst.width || n.src.height != n.dst.height
+				const bool scaled = n.src.width != n.dst.width || n.src.height != n.dst.height;
+				if ((scaled && !exact) || !n.src.width || !n.src.height
 						|| !n.source || !n.source->getDamage(o.serial, n.serial, changed)) {
 					CompositorDamage_push(rects, n.dst, extent);
 					continue;
@@ -146,15 +200,20 @@ bool CompositorDamage::update(const PlaneSetInput *input, uint64_t swapchain, ui
 					auto x1 = sprt::min(r.x + r.width, n.src.x + n.src.width);
 					auto y1 = sprt::min(r.y + r.height, n.src.y + n.src.height);
 					if (x1 > x0 && y1 > y0) {
+						const auto left = uint32_t(uint64_t(x0 - n.src.x) * n.dst.width / n.src.width);
+						const auto top = uint32_t(uint64_t(y0 - n.src.y) * n.dst.height / n.src.height);
+						const auto right = uint32_t((uint64_t(x1 - n.src.x) * n.dst.width + n.src.width - 1)
+								/ n.src.width);
+						const auto bottom = uint32_t((uint64_t(y1 - n.src.y) * n.dst.height + n.src.height - 1)
+								/ n.src.height);
 						CompositorDamage_push(rects,
-								IRect{n.dst.x + int32_t(x0 - n.src.x), n.dst.y + int32_t(y0 - n.src.y),
-									x1 - x0, y1 - y0},
+								IRect{n.dst.x + int32_t(left), n.dst.y + int32_t(top), right - left, bottom - top},
 								extent);
 					}
 				}
 			}
 		}
-		full = !normalize(rects, extent);
+		full = !(exact ? normalizeExact(rects) : normalize(rects, extent));
 	}
 
 	_planes = sp::move(planes);
@@ -195,7 +254,7 @@ bool CompositorDamage::update(const PlaneSetInput *input, uint64_t swapchain, ui
 		}
 		for (auto &r : it.rects) { redraw.emplace_back(r); }
 	}
-	return normalize(redraw, extent);
+	return exact ? normalizeExact(redraw) : normalize(redraw, extent);
 }
 
 void CompositorDamage::invalidate(uint64_t swapchain, uint32_t slot) {
