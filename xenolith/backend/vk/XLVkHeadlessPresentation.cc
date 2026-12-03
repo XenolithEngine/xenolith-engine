@@ -618,6 +618,7 @@ void HeadlessSwapchain::invalidateImage(const core::ImageStorage *image, bool) {
 	for (uint32_t i = 0; i < uint32_t(_images.size()); ++i) {
 		if (_images[i].image && _images[i].image->getIndex() == id) {
 			if (_acquired[i]) {
+				_damage.invalidateImage(i);
 				_acquired[i] = false;
 				if (_acquiredImages > 0) {
 					--_acquiredImages;
@@ -632,6 +633,7 @@ void HeadlessSwapchain::invalidateImage(uint32_t index, bool) {
 	sprt::unique_lock<sprt::mutex> lock(_resourceMutex);
 
 	if (index < _acquired.size() && _acquired[index]) {
+		_damage.invalidateImage(index);
 		_acquired[index] = false;
 		if (_acquiredImages > 0) {
 			--_acquiredImages;
