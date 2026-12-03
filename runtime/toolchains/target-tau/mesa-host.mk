@@ -26,7 +26,7 @@ MESA_SRC ?= $(LIB_SRC_DIR)/mesa
 MESA_HOST_VARIANT ?= panfrost
 ifeq ($(MESA_HOST_VARIANT),powervr)
 MESA_HOST_BUILD := $(MESA_HOST)/build-powervr
-MESA_HOST_TOOLS := src/compiler/clc/mesa_clc src/imagination/pco/uscgen/pco_clc
+MESA_HOST_TOOLS := src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/imagination/pco/uscgen/pco_clc
 MESA_HOST_DRIVERS := -Dgallium-drivers= -Dtools=imagination -Dvulkan-drivers=imagination
 else
 MESA_HOST_BUILD := $(MESA_HOST)/build
@@ -51,6 +51,10 @@ all:
 		|| meson setup $(MESA_HOST_BUILD) $(MESA_SRC) $(MESA_HOST_OPTIONS)
 	ninja -C $(MESA_HOST_BUILD) $(MESA_HOST_TOOLS)
 	mkdir -p $(MESA_HOST)/bin
-	cp -f $(addprefix $(MESA_HOST_BUILD)/,$(MESA_HOST_TOOLS)) $(MESA_HOST)/bin/
+	for tool in $(MESA_HOST_TOOLS); do \
+		bin=$(MESA_HOST)/bin/$${tool##*/}; \
+		tmp=$$bin.$$$$; \
+		cp $(MESA_HOST_BUILD)/$$tool $$tmp && mv -f $$tmp $$bin || { rm -f $$tmp; exit 1; }; \
+	done
 
 .PHONY: all
