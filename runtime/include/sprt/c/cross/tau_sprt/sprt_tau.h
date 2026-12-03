@@ -456,6 +456,15 @@ int __sprt_tau_gpu_ctx_destroy(unsigned ctx);
 int __sprt_tau_gpu_bo_create(unsigned heap, unsigned flags, unsigned long long size, unsigned ctx,
 		unsigned long long blob_id, unsigned *bo, void **data);
 int __sprt_tau_gpu_bo_destroy(unsigned bo);
+// PowerVR 1.3 calls. Descriptor arguments identify a slice in an existing BO.
+int __sprt_tau_gpu_pvr_vm_map(unsigned bo, unsigned flags, unsigned long long offset,
+		unsigned long long va, unsigned long long size);
+int __sprt_tau_gpu_pvr_vm_unmap(unsigned long long va, unsigned long long size);
+int __sprt_tau_gpu_pvr_ctx_create(unsigned type, unsigned bo, unsigned offset, unsigned size,
+		unsigned long long callstack_va, unsigned *ctx);
+int __sprt_tau_gpu_pvr_object_create(unsigned type, unsigned bo, unsigned offset, unsigned size,
+		unsigned *object);
+int __sprt_tau_gpu_pvr_object_destroy(unsigned type, unsigned object);
 // Sends `len` bytes of commands, whole words, to `ring` of `ctx` and returns once they are sent:
 // *value is the fence the ring reaches with them.
 int __sprt_tau_gpu_submit(unsigned ctx, unsigned ring, const void *cmds, unsigned len,
