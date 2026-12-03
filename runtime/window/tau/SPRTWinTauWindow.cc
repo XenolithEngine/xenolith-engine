@@ -44,6 +44,15 @@ constexpr uint64_t s_reconnectUs = 100'000;
 constexpr int s_inputPollMs = 20; // also the release tick
 constexpr uint64_t s_seqTimeoutUs = 50'000; // a partial escape sequence gives up
 
+struct InputHandoff {
+	uint64_t origin = 0, native = 0, posted = 0, entered = 0, returned = 0;
+	size_t events = 0;
+	sprt::atomic<bool> ready = false;
+};
+
+InputHandoff s_inputHandoffs[24];
+sprt::atomic<unsigned> s_inputHandoffCount = 0;
+
 // 350 ms covers a terminal's repeat delay; shorter drops held keys. XL_UART_HOLD_US overrides.
 uint64_t s_keyHoldUs = 350'000;
 
@@ -638,17 +647,34 @@ void TauWindow::flushInput() {
 			const auto entered = origin ? __sprt_tau_clock_ns() : 0;
 			const auto count = events.size();
 			handleInputEvents(sprt::move(events));
-			if (origin && _inputHandoffReports < 24) {
+			if (origin && s_inputHandoffCount.load(memory_order::relaxed) < 24) {
 				const auto returned = __sprt_tau_clock_ns();
 				if (returned - native >= 50'000'000) {
-					++_inputHandoffReports;
-					oslog::vpwarn(__SPRT_LOCATION, "TauWindow", "input handoff origin_ns=", origin,
-							" native_ns=", native, " posted_ns=", posted, " entered_ns=", entered,
-							" returned_ns=", returned, " events=", count);
+					const auto index = s_inputHandoffCount.fetch_add(1, memory_order::relaxed);
+					if (index < 24) {
+						auto &entry = s_inputHandoffs[index];
+						entry.origin = origin;
+						entry.native = native;
+						entry.posted = posted;
+						entry.entered = entered;
+						entry.returned = returned;
+						entry.events = count;
+						entry.ready.store(true, memory_order::release);
+					}
 				}
 			}
 		}, this);
 		_inputBatch.clear();
+	}
+}
+
+extern "C" SPRT_API void __sprt_tau_window_dump_input_handoffs() {
+	for (const auto &entry : s_inputHandoffs) {
+		if (entry.ready.load(memory_order::acquire)) {
+			oslog::vpwarn(__SPRT_LOCATION, "TauWindow", "input handoff origin_ns=", entry.origin,
+					" native_ns=", entry.native, " posted_ns=", entry.posted, " entered_ns=", entry.entered,
+					" returned_ns=", entry.returned, " events=", entry.events);
+		}
 	}
 }
 

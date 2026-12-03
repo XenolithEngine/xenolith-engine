@@ -176,7 +176,6 @@ protected:
 	size_t _heldCount = 0;
 	bool _console = false;
 	Vector<InputEventData> _inputBatch; // the input thread's, flushed once per loop pass
-	unsigned _inputHandoffReports = 0;
 
 	struct UsbDevice {
 		uint32_t id, kind, xMax, yMax;
