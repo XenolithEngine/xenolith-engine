@@ -1,0 +1,426 @@
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 64b0e32..e730573 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -24,6 +24,7 @@
+ #include "pvr_framebuffer.h"
+ #include "pvr_free_list.h"
+ #include "pvr_instance.h"
++#include "pvr_job_context.h"
+ #include "pvr_job_render.h"
+ #include "pvr_macros.h"
+ #include "pvr_physical_device.h"
+@@ -683,6 +684,52 @@ static void pvr_device_init_default_sampler_state(struct pvr_device *device)
+    }
+ }
+
++#ifdef __TAU__
++static VkResult pvr_tau_prepare_compute(void *data)
++{
++   struct pvr_device *device = data;
++   struct pvr_compute_ctx *context;
++   VkResult result = pvr_arch_compute_ctx_create(device, PVR_WINSYS_CTX_PRIORITY_MEDIUM,
++                                                  &context);
++   if (result == VK_SUCCESS)
++      pvr_arch_compute_ctx_destroy(context);
++   return result;
++}
++
++VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
++                                   const VkAllocationCallbacks *allocator)
++{
++   struct pvr_winsys *ws = pdevice->ws;
++   const VkAllocationCallbacks *alloc = allocator ? allocator : ws->alloc;
++   struct pvr_device *device = vk_zalloc(alloc, sizeof(*device), 8,
++                                          VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!device)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   vk_object_base_init(&device->vk, &device->vk.base, VK_OBJECT_TYPE_DEVICE);
++   device->vk.physical = &pdevice->vk;
++   device->vk.alloc = *alloc;
++   device->instance = pdevice->instance;
++   device->pdevice = pdevice;
++   device->ws = ws;
++   ws->ops->get_heaps_info(ws, &device->heaps);
++
++   pvr_bo_suballocator_init(&device->suballoc_pds, device->heaps.pds_heap,
++                            device, PVR_SUBALLOCATOR_PDS_SIZE);
++   pvr_bo_suballocator_init(&device->suballoc_usc, device->heaps.usc_heap,
++                            device, PVR_SUBALLOCATOR_USC_SIZE);
++   VkResult result = pvr_tau_prepare_device(ws, pvr_tau_prepare_compute, device);
++   pvr_bo_suballocator_fini(&device->suballoc_usc);
++   pvr_bo_suballocator_fini(&device->suballoc_pds);
++   if (!pvr_tau_device_alive(ws))
++      result = VK_ERROR_DEVICE_LOST;
++
++   vk_object_base_finish(&device->vk.base);
++   vk_free(alloc, device);
++   return result;
++}
++#endif
++
+ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+                                      const VkDeviceCreateInfo *pCreateInfo,
+                                      const VkAllocationCallbacks *pAllocator,
+diff --git a/src/imagination/vulkan/pvr_arch_job_context.c b/src/imagination/vulkan/pvr_arch_job_context.c
+index 5ad4d2b..84cea25 100644
+--- a/src/imagination/vulkan/pvr_arch_job_context.c
++++ b/src/imagination/vulkan/pvr_arch_job_context.c
+@@ -1133,7 +1133,7 @@ VkResult pvr_arch_compute_ctx_create(struct pvr_device *const device,
+       device->heaps.general_heap,
+       rogue_get_cdm_context_resume_buffer_size(&device->pdevice->dev_info),
+       rogue_get_cdm_context_resume_buffer_alignment(&device->pdevice->dev_info),
+-      PVR_WINSYS_BO_FLAG_CPU_ACCESS | PVR_WINSYS_BO_FLAG_GPU_UNCACHED,
++      PVR_BO_ALLOC_FLAG_CPU_MAPPED | PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
+       &ctx->ctx_switch.compute_state_bo);
+    if (result != VK_SUCCESS)
+       goto err_free_ctx;
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 5e5ce3a..57b912f 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -17,6 +17,9 @@
+ #endif
+
+ #include "git_sha1.h"
++#ifdef __TAU__
++#include "util/simple_mtx.h"
++#endif
+
+ #include "util/disk_cache.h"
+ #include "util/ralloc.h"
+@@ -1374,7 +1377,13 @@ VkResult pvr_CreateDevice(VkPhysicalDevice physicalDevice,
+    VK_FROM_HANDLE(pvr_physical_device, pdevice, physicalDevice);
+
+ #ifdef __TAU__
+-   return pvr_tau_create_device(pdevice->ws);
++   static simple_mtx_t device_init_lock = SIMPLE_MTX_INITIALIZER;
++
++   /* Keep the fixed GPU VA ranges exclusive through the last teardown. */
++   simple_mtx_lock(&device_init_lock);
++   VkResult result = pvr_rogue_prepare_context(pdevice, pAllocator);
++   simple_mtx_unlock(&device_init_lock);
++   return result;
+ #else
+    enum pvr_device_arch arch = pdevice->dev_info.ident.arch;
+    VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+@@ -1385,7 +1394,6 @@ VkResult pvr_CreateDevice(VkPhysicalDevice physicalDevice,
+                          pCreateInfo,
+                          pAllocator,
+                          pDevice);
+-
+    return result;
+ #endif
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+index b25c66f..470ba4e 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+@@ -50,42 +50,14 @@ struct pvr_drm_winsys_compute_ctx {
+ #define to_pvr_drm_winsys_compute_ctx(ctx) \
+    container_of(ctx, struct pvr_drm_winsys_compute_ctx, base)
+
+-static void pvr_drm_compute_ctx_static_state_init(
+-   enum pvr_device_arch arch,
+-   const struct pvr_winsys_compute_ctx_create_info *create_info,
+-   uint8_t *stream_ptr_start,
+-   uint32_t *stream_len_ptr)
+-{
+-   /* TODO: handle non-rogue GPUs */
+-   assert(arch == PVR_DEVICE_ARCH_ROGUE);
+-   const struct pvr_rogue_winsys_compute_ctx_static_state *ws_static_state =
+-      &create_info->static_state.rogue;
+-
+-   uint64_t *stream_ptr = (uint64_t *)stream_ptr_start;
+-
+-   /* Leave space for stream header. */
+-   stream_ptr++;
+-
+-   *stream_ptr++ = ws_static_state->cdm_ctx_store_pds0;
+-   *stream_ptr++ = ws_static_state->cdm_ctx_store_pds1;
+-   *stream_ptr++ = ws_static_state->cdm_ctx_terminate_pds;
+-   *stream_ptr++ = ws_static_state->cdm_ctx_terminate_pds1;
+-   *stream_ptr++ = ws_static_state->cdm_ctx_resume_pds0;
+-   *stream_ptr++ = ws_static_state->cdm_ctx_store_pds0_b;
+-   *stream_ptr++ = ws_static_state->cdm_ctx_resume_pds0_b;
+-
+-   *stream_len_ptr = ((uint8_t *)stream_ptr - stream_ptr_start);
+-
+-   *((uint64_t *)stream_ptr_start) = *stream_len_ptr;
+-}
+-
+ VkResult pvr_drm_winsys_compute_ctx_create(
+    struct pvr_winsys *ws,
+    const struct pvr_winsys_compute_ctx_create_info *create_info,
+    const struct pvr_device_info *dev_info,
+    struct pvr_winsys_compute_ctx **const ctx_out)
+ {
+-   uint8_t static_ctx_state_fw_stream[64];
++   assert(dev_info->ident.arch == PVR_DEVICE_ARCH_ROGUE);
++   uint64_t static_ctx_state_fw_stream[PVR_ROGUE_COMPUTE_CONTEXT_WORDS];
+    struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ws);
+    struct drm_pvr_ioctl_create_context_args ctx_args = {
+       .type = DRM_PVR_CTX_TYPE_COMPUTE,
+@@ -107,10 +79,7 @@ VkResult pvr_drm_winsys_compute_ctx_create(
+       goto err_out;
+    }
+
+-   pvr_drm_compute_ctx_static_state_init(dev_info->ident.arch,
+-                                         create_info,
+-                                         static_ctx_state_fw_stream,
+-                                         &ctx_args.static_context_state_len);
++   pvr_winsys_helper_compute_context_stream(create_info, static_ctx_state_fw_stream);
+
+    result = pvr_ioctlf(ws->render_fd,
+                        DRM_IOCTL_PVR_CREATE_CONTEXT,
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index f3c17eb..0d74405 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -3,12 +3,13 @@
+  */
+
+ #include <dlfcn.h>
++#include <string.h>
++#include <time.h>
+ #include <sprt/c/cross/tau_sprt/sprt_tau.h>
+
+ #include "pvr_device_info.h"
+ #include "pvr_winsys.h"
+ #include "pvr_winsys_helper.h"
+-#include "util/simple_mtx.h"
+ #include "util/u_atomic.h"
+ #include "vk_alloc.h"
+
+@@ -20,6 +21,7 @@ enum {
+    TAU_GPU_VM_WRITE = 1,
+    TAU_PVR_BUFFER_DEVICE_ADDRESS = 1,
+    TAU_PVR_UNCACHED_BO = 2,
++   TAU_PVR_CTX_COMPUTE = 1,
+    TAU_PVR_GENERAL = 0,
+    TAU_PVR_PDS,
+    TAU_PVR_USC,
+@@ -47,6 +49,9 @@ struct pvr_tau_winsys {
+    unsigned long long session;
+    int failed;
+    __typeof__(&__sprt_tau_gpu_session) get_session;
++   __typeof__(&__sprt_tau_gpu_close) close;
++   __typeof__(&__sprt_tau_gpu_pvr_ctx_create) ctx_create;
++   __typeof__(&__sprt_tau_gpu_ctx_destroy) ctx_destroy;
+    __typeof__(&__sprt_tau_gpu_bo_create) bo_create;
+    __typeof__(&__sprt_tau_gpu_bo_destroy) bo_destroy;
+    __typeof__(&__sprt_tau_gpu_pvr_vm_map) vm_map;
+@@ -71,6 +76,7 @@ static VkResult tau_result(int status)
+    switch (status) {
+    case 0: return VK_SUCCESS;
+    case -__SPRT_TAU_ENOMEM: return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   case -__SPRT_TAU_ENOTSUP: return VK_ERROR_FEATURE_NOT_PRESENT;
+    case -__SPRT_TAU_EINVAL: return VK_ERROR_UNKNOWN;
+    default: return VK_ERROR_DEVICE_LOST;
+    }
+@@ -270,6 +276,81 @@ void pvr_winsys_destroy(struct pvr_winsys *ws)
+    vk_free(ws->alloc, tau);
+ }
+
++struct pvr_tau_compute_ctx {
++   struct pvr_winsys_compute_ctx base;
++   unsigned handle;
++};
++
++static VkResult tau_compute_ctx_create(struct pvr_winsys *ws,
++                                         const struct pvr_winsys_compute_ctx_create_info *info,
++                                         const struct pvr_device_info *dev_info,
++                                         struct pvr_winsys_compute_ctx **out)
++{
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   if (dev_info->ident.arch != PVR_DEVICE_ARCH_ROGUE ||
++       info->priority != PVR_WINSYS_CTX_PRIORITY_MEDIUM)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++
++   struct pvr_tau_compute_ctx *ctx =
++      vk_zalloc(ws->alloc, sizeof(*ctx), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!ctx)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   struct pvr_winsys_bo *base;
++   uint64_t stream[PVR_ROGUE_COMPUTE_CONTEXT_WORDS];
++   pvr_winsys_helper_compute_context_stream(info, stream);
++   VkResult result = tau_buffer_create(ws, sizeof(stream), 8, PVR_WINSYS_BO_TYPE_GPU,
++                                       PVR_WINSYS_BO_FLAG_CPU_ACCESS, &base);
++   if (result != VK_SUCCESS)
++      goto fail;
++
++   struct pvr_tau_bo *bo = container_of(base, struct pvr_tau_bo, base);
++   memcpy(bo->data, stream, sizeof(stream));
++   result = tau_result(tau->ctx_create(TAU_PVR_CTX_COMPUTE, bo->handle, 0,
++                                       sizeof(stream), 0, &ctx->handle));
++   tau_buffer_destroy(base);
++   if (!tau_alive(tau)) {
++      if (tau->get_session() == tau->session)
++         tau->close();
++      result = VK_ERROR_DEVICE_LOST;
++   }
++   if (result != VK_SUCCESS)
++      goto fail;
++
++   ctx->base.ws = ws;
++   *out = &ctx->base;
++   return VK_SUCCESS;
++
++fail:
++   vk_free(ws->alloc, ctx);
++   return result;
++}
++
++static void tau_compute_ctx_destroy(struct pvr_winsys_compute_ctx *base)
++{
++   struct pvr_tau_compute_ctx *ctx = container_of(base, struct pvr_tau_compute_ctx, base);
++   struct pvr_tau_winsys *tau = container_of(base->ws, struct pvr_tau_winsys, base);
++
++   int status = 0;
++   for (unsigned attempt = 0; attempt < 4 && tau_alive(tau); ++attempt) {
++      status = tau->ctx_destroy(ctx->handle);
++      if (status != -__SPRT_TAU_EBUSY)
++         break;
++      if (attempt < 3)
++         nanosleep(&(const struct timespec){ .tv_nsec = 1000000 }, NULL);
++   }
++   if ((status || !tau_alive(tau)) && tau->get_session() == tau->session) {
++      p_atomic_set(&tau->failed, 1);
++      tau->close();
++   }
++   vk_free(base->ws->alloc, ctx);
++}
++
++bool pvr_tau_device_alive(struct pvr_winsys *ws)
++{
++   return tau_alive(container_of(ws, struct pvr_tau_winsys, base));
++}
++
+ static const struct pvr_winsys_ops tau_ops = {
+    .destroy = pvr_winsys_destroy,
+    .device_info_init = tau_device_info_init,
+@@ -282,6 +363,8 @@ static const struct pvr_winsys_ops tau_ops = {
+    .heap_free = tau_heap_free,
+    .vma_map = tau_vma_map,
+    .vma_unmap = tau_vma_unmap,
++   .compute_ctx_create = tau_compute_ctx_create,
++   .compute_ctx_destroy = tau_compute_ctx_destroy,
+ };
+
+ static bool tau_init_heaps(struct pvr_tau_winsys *tau)
+@@ -355,12 +438,16 @@ VkResult pvr_winsys_create(const char *render_path,
+    if (!ws)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+
++   ws->close = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_close");
++   ws->ctx_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_ctx_create");
++   ws->ctx_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_ctx_destroy");
+    ws->get_session = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_session");
+    ws->bo_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_create");
+    ws->bo_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_destroy");
+    ws->vm_map = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_map");
+    ws->vm_unmap = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_unmap");
+-   if (!ws->get_session || !ws->bo_create || !ws->bo_destroy || !ws->vm_map ||
++   if (!ws->close || !ws->ctx_create || !ws->ctx_destroy ||
++       !ws->get_session || !ws->bo_create || !ws->bo_destroy || !ws->vm_map ||
+        !ws->vm_unmap || !(ws->session = ws->get_session())) {
+       vk_free(alloc, ws);
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+@@ -385,14 +472,12 @@ VkResult pvr_winsys_create(const char *render_path,
+    return VK_SUCCESS;
+ }
+
+-VkResult pvr_tau_create_device(struct pvr_winsys *ws)
++VkResult pvr_tau_prepare_device(struct pvr_winsys *ws,
++                                VkResult (*prepare)(void *), void *data)
+ {
+-   static simple_mtx_t init_lock = SIMPLE_MTX_INITIALIZER;
+    struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
+    struct pvr_winsys_vma *general, *pds, *usc;
+
+-   /* The provider has one VM and fixed addresses for the firmware data. */
+-   simple_mtx_lock(&init_lock);
+    VkResult result =
+       pvr_winsys_helper_allocate_static_memory(ws, tau_alloc_vma,
+                                                &tau->heaps[TAU_PVR_GENERAL],
+@@ -401,12 +486,13 @@ VkResult pvr_tau_create_device(struct pvr_winsys *ws)
+                                                &general, &pds, &usc);
+    if (result == VK_SUCCESS) {
+       result = pvr_winsys_helper_fill_static_memory(ws, general, pds, usc);
++      if (result == VK_SUCCESS)
++         result = prepare(data);
+       pvr_winsys_helper_free_static_memory(general, pds, usc);
+    }
+    if (!tau_alive(tau))
+       result = VK_ERROR_DEVICE_LOST;
+-   simple_mtx_unlock(&init_lock);
+
+-   /* Logical devices need job and firmware object support. */
++   /* Logical devices require working queue submission. */
+    return result == VK_SUCCESS ? VK_ERROR_FEATURE_NOT_PRESENT : result;
+ }
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index be241ef..b341d1d 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -483,7 +483,12 @@ VkResult pvr_winsys_create(const char *render_path,
+                            struct pvr_winsys **ws_out);
+
+ #ifdef __TAU__
+-VkResult pvr_tau_create_device(struct pvr_winsys *ws);
++struct pvr_physical_device;
++VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
++                                   const VkAllocationCallbacks *allocator);
++VkResult pvr_tau_prepare_device(struct pvr_winsys *ws,
++                                VkResult (*prepare)(void *), void *data);
++bool pvr_tau_device_alive(struct pvr_winsys *ws);
+ #endif
+
+ #endif /* PVR_WINSYS_H */
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys_helper.c b/src/imagination/vulkan/winsys/pvr_winsys_helper.c
+index 132e7ba..1da273c 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys_helper.c
++++ b/src/imagination/vulkan/winsys/pvr_winsys_helper.c
+@@ -79,6 +79,22 @@ VkResult pvr_winsys_helper_display_buffer_destroy(struct pvr_winsys *ws,
+
+ #endif
+
++void pvr_winsys_helper_compute_context_stream(
++   const struct pvr_winsys_compute_ctx_create_info *info,
++   uint64_t stream[PVR_ROGUE_COMPUTE_CONTEXT_WORDS])
++{
++   const struct pvr_rogue_winsys_compute_ctx_static_state *state = &info->static_state.rogue;
++
++   stream[0] = PVR_ROGUE_COMPUTE_CONTEXT_WORDS * sizeof(*stream);
++   stream[1] = state->cdm_ctx_store_pds0;
++   stream[2] = state->cdm_ctx_store_pds1;
++   stream[3] = state->cdm_ctx_terminate_pds;
++   stream[4] = state->cdm_ctx_terminate_pds1;
++   stream[5] = state->cdm_ctx_resume_pds0;
++   stream[6] = state->cdm_ctx_store_pds0_b;
++   stream[7] = state->cdm_ctx_resume_pds0_b;
++}
++
+ bool pvr_winsys_helper_winsys_heap_finish(struct pvr_winsys_heap *const heap)
+ {
+    if (p_atomic_read(&heap->ref_count) != 0)
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys_helper.h b/src/imagination/vulkan/winsys/pvr_winsys_helper.h
+index d975be1..2995014 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys_helper.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys_helper.h
+@@ -40,6 +40,13 @@ struct pvr_winsys;
+ struct pvr_winsys_heap;
+ struct pvr_winsys_static_data_offsets;
+ struct pvr_winsys_vma;
++struct pvr_winsys_compute_ctx_create_info;
++
++#define PVR_ROGUE_COMPUTE_CONTEXT_WORDS 8u
++
++void pvr_winsys_helper_compute_context_stream(
++   const struct pvr_winsys_compute_ctx_create_info *info,
++   uint64_t stream[PVR_ROGUE_COMPUTE_CONTEXT_WORDS]);
+
+ typedef VkResult (*const heap_alloc_carveout_func)(
+    struct pvr_winsys_heap *const heap,
