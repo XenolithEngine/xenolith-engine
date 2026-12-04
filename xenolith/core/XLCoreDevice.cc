@@ -314,6 +314,9 @@ Rc<CommandPool> Device::acquireCommandPool(uint32_t familyIndex) {
 }
 
 void Device::releaseCommandPool(core::Loop &loop, Rc<CommandPool> &&pool) {
+	if (!loop.isRunning()) {
+		return;
+	}
 	loop.performInQueue(Rc<sprt::dispatch::Task>::create(
 			[this, pool = Rc<CommandPool>(pool)](const sprt::dispatch::Task &) -> bool {
 		pool->reset(*this);
@@ -386,13 +389,15 @@ Rc<QueryPool> Device::acquireQueryPool(uint32_t familyIndex, const QueryPoolInfo
 }
 
 void Device::releaseQueryPool(core::Loop &loop, Rc<QueryPool> &&pool) {
-	auto refId = sprt::retain(this);
+	if (!loop.isRunning()) {
+		return;
+	}
 	loop.performInQueue(Rc<sprt::dispatch::Task>::create(
 			[this, pool = Rc<QueryPool>(pool)](const sprt::dispatch::Task &) -> bool {
 		pool->reset(*this);
 		return true;
 	},
-			[this, pool = Rc<QueryPool>(pool), refId](const sprt::dispatch::Task &,
+			[this, pool = Rc<QueryPool>(pool)](const sprt::dispatch::Task &,
 					bool success) mutable {
 		if (success) {
 			auto idx = pool->getFamilyIdx();
@@ -408,7 +413,6 @@ void Device::releaseQueryPool(core::Loop &loop, Rc<QueryPool> &&pool) {
 				}
 			}
 		}
-		sprt::release(this, refId);
 	},
 			this));
 }
@@ -436,7 +440,6 @@ void Device::runTask(Loop &loop, Rc<DeviceQueueTask> &&t) {
 
 		Rc<CommandPool> pool;
 		Rc<DeviceQueue> queue;
-		Rc<Fence> fence;
 
 		Rc<core::DeviceQueueTask> task;
 		sprt::atomic<bool> completed = false;
@@ -463,8 +466,7 @@ void Device::runTask(Loop &loop, Rc<DeviceQueueTask> &&t) {
 		auto scheduled = taskData->device->acquireQueue(taskData->task->getQueueFlags(),
 				*taskData->loop,
 				[this, taskData](core::Loop &loop, const Rc<core::DeviceQueue> &queue) {
-			taskData->fence =
-					ref_cast<Fence>(taskData->loop->acquireFence(core::FenceType::Default));
+			auto fence = ref_cast<Fence>(taskData->loop->acquireFence(core::FenceType::Default));
 			taskData->pool = ref_cast<CommandPool>(
 					taskData->device->acquireCommandPool(taskData->task->getQueueFlags()));
 			taskData->queue = ref_cast<DeviceQueue>(queue);
@@ -472,37 +474,35 @@ void Device::runTask(Loop &loop, Rc<DeviceQueueTask> &&t) {
 			if (!taskData->task->handleQueueAcquired(*taskData->device, *queue)) {
 				taskData->device->releaseQueue(move(taskData->queue));
 				taskData->device->releaseCommandPool(*taskData->loop, move(taskData->pool));
-				taskData->fence->schedule(*taskData->loop);
-				taskData->fence = nullptr;
+				fence->schedule(*taskData->loop);
 				taskData->complete(false);
 				return;
 			}
 
-			taskData->fence->addRelease([taskData](bool success) {
+			fence->addRelease([taskData](bool success) {
 				taskData->device->releaseCommandPool(*taskData->loop, move(taskData->pool));
 				taskData->complete(success);
 			}, this, "TextureSetLayout::readImage transferBuffer->dropPendingBarrier");
 
 			loop.performInQueue(Rc<sprt::dispatch::Task>::create(
-					[taskData](const sprt::dispatch::Task &) -> bool {
+					[taskData, fence](const sprt::dispatch::Task &) -> bool {
 				auto buf = taskData->pool->recordBuffer(*taskData->device, [&](CommandBuffer &buf) {
 					taskData->task->fillCommandBuffer(*taskData->device, buf);
 					return true;
 				});
 
-				if (taskData->queue->submit(*taskData->fence, buf) == Status::Ok) {
+				if (taskData->queue->submit(*fence, buf) == Status::Ok) {
 					return true;
 				}
 				return false;
-			}, [taskData](const sprt::dispatch::Task &, bool success) {
+			}, [taskData, fence](const sprt::dispatch::Task &, bool success) {
 				if (taskData->queue) {
 					taskData->device->releaseQueue(move(taskData->queue));
 				}
 				if (!success) {
 					taskData->complete(false);
 				}
-				taskData->fence->schedule(*taskData->loop);
-				taskData->fence = nullptr;
+				fence->schedule(*taskData->loop);
 			}));
 		}, [taskData](core::Loop &) { taskData->complete(false); });
 
