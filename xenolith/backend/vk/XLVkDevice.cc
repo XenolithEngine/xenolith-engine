@@ -279,7 +279,7 @@ bool Device::init(const vk::Instance *inst, DeviceInfo &&info, const Features &f
 		return false;
 	}
 
-	_vkInstance = inst;
+	_vkInstance = const_cast<Instance *>(inst);
 	_info = move(info);
 
 	if constexpr (s_printVkInfo) {

@@ -78,7 +78,7 @@ public:
 	bool init(const vk::Instance *instance, DeviceInfo &&, const Features &,
 			const Vector<StringView> &);
 
-	const Instance *getInstance() const { return _vkInstance; }
+	const Instance *getInstance() const { return _vkInstance.get(); }
 	VkDevice getDevice() const { return _device; }
 	VkPhysicalDevice getPhysicalDevice() const;
 
@@ -172,7 +172,7 @@ private:
 			const Vector<core::DeviceQueueFamily> &queueFamilies, const Features &features,
 			const Vector<StringView> &requiredExtension);
 
-	const vk::Instance *_vkInstance = nullptr;
+	Rc<vk::Instance> _vkInstance;
 	DeviceTable *_table = nullptr;
 #if VK_HOOK_DEBUG
 	const DeviceTable *_original = nullptr;
