@@ -531,6 +531,7 @@ unsigned *__sprt_tau_wm_pending(void);
 int __sprt_tau_wm_accept(struct __sprt_tau_wm_block **block);
 int __sprt_tau_wm_create(unsigned long size, struct __sprt_tau_wm_block **block);
 int __sprt_tau_wm_post(struct __sprt_tau_wm_block *block);
+int __sprt_tau_wm_post_direct(struct __sprt_tau_wm_block *block);
 int __sprt_tau_wm_view(struct __sprt_tau_wm_block *block, struct __sprt_tau_wm_view *view);
 unsigned long long __sprt_tau_wm_connection_id(struct __sprt_tau_wm_block *block);
 int __sprt_tau_wm_alive(struct __sprt_tau_wm_block *block);

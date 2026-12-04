@@ -132,7 +132,8 @@ public:
 
 	virtual Rc<ShmBlockMemory> connect(const Address &addr, const ShmBlockConfig &config,
 			PeerIdentity &peer) override {
-		if (addr.path != "tau.wm") {
+		const bool direct = addr.path == "tau.wm.direct";
+		if (!direct && addr.path != "tau.wm") {
 			return nullptr;
 		}
 		auto size = ShmBlock::computeSize(config);
@@ -152,7 +153,7 @@ public:
 			log::source().error("remote::shm", "Tau block format failed");
 			return nullptr;
 		}
-		auto posted = __sprt_tau_wm_post(block);
+		auto posted = direct ? __sprt_tau_wm_post_direct(block) : __sprt_tau_wm_post(block);
 		if (posted != 0) {
 			if (posted != -__SPRT_TAU_ENOENT && posted != -__SPRT_TAU_ECONNRESET
 					&& posted != -__SPRT_TAU_EBUSY) {
@@ -161,7 +162,7 @@ public:
 			return nullptr;
 		}
 		peer.authenticated = true;
-		peer.description = "shm:tau.wm (root registry)";
+		peer.description = direct ? "shm:tau.wm.direct (root registry)" : "shm:tau.wm (root registry)";
 		return memory;
 	}
 };
