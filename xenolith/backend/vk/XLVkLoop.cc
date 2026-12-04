@@ -324,6 +324,10 @@ struct Loop::Internal final : memory::AllocPool {
 	}
 
 	void waitForDependencies(Vector<Rc<DependencyEvent>> &&events, Function<void(bool)> &&cb) {
+		if (!_running) {
+			cb(false);
+			return;
+		}
 		mem_pool::perform([&] {
 #if XL_VK_DEPS_DEBUG
 			StringStream str;
@@ -519,6 +523,15 @@ void Loop::stop() {
 			_internal->waitIdle();
 
 			_internal->update(false);
+
+			// A dependency can outlive its producer on a stopped loop.
+			auto dependencies = sp::move(_internal->dependencyRequests);
+			_internal->dependencyRequests.clear();
+			for (auto &entry : dependencies) {
+				for (auto &request : entry.second) {
+					if (auto callback = sp::move(request->callback)) { callback(false); }
+				}
+			}
 
 			// A queue goes back to the device through a task on this loop, which no longer runs: a
 			// pass still waiting for one would keep its frame, the frame's output engine and window,
