@@ -886,8 +886,12 @@ void Loop::waitForDependencies(const Vector<Rc<DependencyEvent>> &events,
 	if (events.empty()) {
 		cb(true);
 	} else {
-		performOnThread([this, events = events, cb = sp::move(cb)]() mutable {
-			_internal->waitForDependencies(sp::move(events), sp::move(cb));
+		_looper->performOnThread([this, events = events, cb = sp::move(cb)]() mutable {
+			if (_internal) {
+				_internal->waitForDependencies(sp::move(events), sp::move(cb));
+			} else {
+				cb(false);
+			}
 		}, this, true);
 	}
 }

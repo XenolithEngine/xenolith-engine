@@ -491,7 +491,7 @@ void FrameQueue::updateRenderPassState(FramePassData *data, FrameRenderPassState
 		return;
 	}
 
-	if (!_loop->isRunning()) {
+	if (state != FrameRenderPassState::Finalized && !_loop->isRunning()) {
 		invalidate();
 		return;
 	}
@@ -610,15 +610,12 @@ void FrameQueue::onRenderPassReady(FramePassData *data) {
 				attachmentsAcquired = false;
 				XL_FRAME_QUEUE_LOG("[RenderPass:", data->handle->getName(),
 						"] waitForResource: ", it.second->handle->getName());
-				auto refId = sprt::retain(this);
-				waitForResource(it.second, [this, data, refId](bool success) {
+				waitForResource(it.second, [this, guard = Rc<FrameQueue>(this), data](bool success) {
 					if (!success) {
 						invalidate();
-						sprt::release(this, refId);
 						return;
 					}
 					onRenderPassReady(data);
-					sprt::release(this, refId);
 				});
 			} else {
 				if (it.second->image && !it.first->subpasses.empty()) {

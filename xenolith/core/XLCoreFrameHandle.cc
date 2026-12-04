@@ -437,15 +437,12 @@ struct DependencyWaitAccount {
 
 void FrameHandle::waitForDependencies(const Vector<Rc<DependencyEvent>> &events,
 		Function<void(FrameHandle &, bool)> &&cb) {
-	auto linkId = sprt::retain(this);
-
 	// Every frame and pass waits through here, so the account lives here.
 	DependencyWaitAccount account(this, events);
 
-	_loop->waitForDependencies(events, [this, cb = sp::move(cb), linkId, account](bool success) {
+	_loop->waitForDependencies(events, [frame = Rc<FrameHandle>(this), cb = sp::move(cb), account](bool success) {
 		account.close();
-		cb(*this, success);
-		sprt::release(this, linkId);
+		cb(*frame, success);
 	});
 }
 
