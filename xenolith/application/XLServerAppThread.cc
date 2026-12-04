@@ -734,6 +734,12 @@ bool ServerAppThread::hasCredentials() const {
 }
 
 bool ServerAppThread::startListening() {
+	{
+		sprt::unique_lock lock(_postingMutex);
+		if (_stopRequested || _postsStopped) {
+			return false;
+		}
+	}
 	if (_listener && _listener->isOpen()) {
 		log::error("AppThread", "startListening: already listening");
 		return false;
