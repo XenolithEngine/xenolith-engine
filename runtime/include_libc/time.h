@@ -319,6 +319,13 @@ clock_gettime_nsec_np(clockid_t clock) SPRT_UMBRELLA_END
 }
 #endif
 
+
+#if SPRT_LINUX
+__SPRT_BEGIN_DECL
+extern char *tzname[2];
+time_t timegm(struct tm *);
+__SPRT_END_DECL
+#endif
 __SPRT_END_DECL
 
 #endif

@@ -157,6 +157,15 @@ THE SOFTWARE.
 #include <sprt/wrappers/unistd/io.h>
 #include <sprt/wrappers/unistd/unistd.h>
 
+#if SPRT_LINUX
+__SPRT_BEGIN_DECL
+int setpgid(pid_t, pid_t);
+SPRT_FORCEINLINE int lchown(const char *path, uid_t owner, gid_t group) {
+	return fchownat(AT_FDCWD, path, owner, group, AT_SYMLINK_NOFOLLOW);
+}
+__SPRT_END_DECL
+#endif
+
 #endif
 
 #endif // CORE_RUNTIME_INCLUDE_LIBC_UNISTD_H_

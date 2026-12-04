@@ -192,6 +192,12 @@ int sched_setaffinity(pid_t pid, __SPRT_ID(size_t) n, const cpu_set_t *set) SPRT
 
 #endif
 
+#if SPRT_LINUX
+#define CLONE_VM 0x00000100
+#define CLONE_VFORK 0x00004000
+int clone(int (*entry)(void *), void *stack, int flags, void *argument, ...);
+#endif
+
 __SPRT_END_DECL
 
 #endif

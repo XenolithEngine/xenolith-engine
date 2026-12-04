@@ -52,6 +52,11 @@ THE SOFTWARE.
 #include <limits.h>
 
 #if SPRT_LINUX
+#include <pwd.h>
+#include <sprt/c/__sprt_pwd.h>
+#endif
+
+#if SPRT_LINUX
 #define _LARGEFILE64_SOURCE 1
 #endif
 
@@ -820,6 +825,21 @@ static_assert(_PC_2_SYMLINKS == __SPRT_PC_2_SYMLINKS);
 #endif
 
 namespace sprt {
+
+#if SPRT_LINUX
+__SPRT_C_FUNC struct __sprt_passwd *__sprt_getpwuid(__sprt_uid_t uid) {
+	auto record = ::getpwuid(uid);
+	if (!record) {
+		return nullptr;
+	}
+	static thread_local __sprt_passwd result;
+	result = {record->pw_name, record->pw_passwd, record->pw_uid, record->pw_gid,
+		record->pw_gecos, record->pw_dir, record->pw_shell};
+	return &result;
+}
+
+__SPRT_C_FUNC void __sprt_endpwent(void) { ::endpwent(); }
+#endif
 
 // lcc/e2k: umbrella-обёртки инлайнятся полностью (сборка с -O1), слабых копий
 // в образе нет — прямые вызовы libc резолвятся в glibc без версионных алиасов
