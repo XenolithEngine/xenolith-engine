@@ -1093,7 +1093,8 @@ void XcbWindow::handleKeyPress(xcb_key_press_event_t *ev) {
 		}},
 	});
 
-	_connection->fillTextInputData(event, ev->detail, ev->state, isTextInputEnabled(), true);
+	_connection->fillTextInputData(event, ev->detail, ev->state,
+			isTextInputEnabled() || hasFlag(_info->flags, WindowCreationFlags::ReportKeyText), true);
 
 	// A modifier key reports its own side on its own press, the way the Win32 backend does (it
 	// queries the key state at event time, by which point the key is already down)
@@ -1125,7 +1126,8 @@ void XcbWindow::handleKeyRelease(xcb_key_release_event_t *ev) {
 		}},
 	});
 
-	_connection->fillTextInputData(event, ev->detail, ev->state, isTextInputEnabled(), false);
+	_connection->fillTextInputData(event, ev->detail, ev->state,
+			isTextInputEnabled() || hasFlag(_info->flags, WindowCreationFlags::ReportKeyText), false);
 
 	// The key is up as of this event, so its side goes away with it - again matching Win32, which
 	// would no longer see it in the key state
