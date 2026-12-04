@@ -39,6 +39,9 @@
 #define XL_VKDEVICE_LOG(...)
 #endif
 
+#include <stdio.h>
+#include <stdlib.h>
+
 namespace STAPPLER_VERSIONIZED stappler::xenolith::vk {
 
 class ReadImageTask : public core::DeviceQueueTask {
@@ -214,6 +217,10 @@ Device::~Device() {
 		invalidateObjects();
 
 		_table->vkDestroyDevice(_device, nullptr);
+		if (::getenv("XL_WM_MEMORY_DIAG")) {
+			::printf("TAU-VK device=%p destroy\n", static_cast<void *>(this));
+			::fflush(stdout);
+		}
 		sprt::__delete(_table);
 
 		_device = nullptr;

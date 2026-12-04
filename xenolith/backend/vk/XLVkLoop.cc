@@ -38,6 +38,9 @@
 #include <sprt/runtime/dispatch/looper.h>
 #include <sprt/runtime/dispatch/handle.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+
 #define XL_VK_DEPS_DEBUG 0
 #define XL_VK_PAUSE_TIMER 1
 
@@ -433,6 +436,10 @@ struct Loop::Internal final : memory::AllocPool {
 };
 
 Loop::~Loop() {
+	if (::getenv("XL_WM_MEMORY_DIAG")) {
+		::printf("TAU-VK loop=%p destroy\n", static_cast<void *>(this));
+		::fflush(stdout);
+	}
 	_looper->performOnThread([internal = _internal, frameCache = _frameCache] {
 		internal->_running = false;
 
@@ -563,6 +570,14 @@ void Loop::stop() {
 			// Drop them while stopping so they cannot keep the loop's destructor from running.
 			if (_frameCache) {
 				_frameCache->invalidate();
+			}
+			if (::getenv("XL_WM_MEMORY_DIAG")) {
+				::printf("TAU-VK loop=%p stopped refs=%u device=%p device_refs=%u instance=%p\n",
+						static_cast<void *>(this), getReferenceCount(),
+						static_cast<void *>(_internal->device.get()),
+						_internal->device ? _internal->device->getReferenceCount() : 0,
+						static_cast<void *>(_internal->instance.get()));
+				::fflush(stdout);
 			}
 
 #if SPRT_REF_DEBUG
