@@ -389,9 +389,7 @@ bool ClientAppThread::remoteSendCborWithReply(remote::Domain d, uint8_t code, co
 void ClientAppThread::handleThreadInitialized() { _clientContext->handleAppThreadCreated(this); }
 
 void ClientAppThread::handleThreadDisposed() {
-	// Backstop for a path that did not go through the disconnect above: a handle destroyed without
-	// its callback firing warns in debug builds, and that is the diagnostic worth keeping honest.
-	failPendingWindows(Status::ErrorCancelled);
+	closeConnection();
 	_clientContext->handleAppThreadDestroyed(this);
 }
 
@@ -501,45 +499,42 @@ void ClientAppThread::pumpConnection() {
 		disconnect = true;
 	}
 
-	if (disconnect && _connection) {
-		/* Tell focused widgets their text input is gone: no echo can arrive after disconnect, and
-		an enabled field would wait forever. cancel() delivers enabled=false, then
-		releaseTextInput() no-ops on the dead connection. */
-		for (auto &it : _windows) {
-			if (auto dir = dynamic_cast<Director *>(it.second->getRenderClient())) {
-				if (auto tm = dir->getTextInputManager()) {
-					tm->cancel();
-				}
-			}
-		}
-
-		/* Tear the windows down as the announce would if they had simply gone away: end the
-		Directors, answer the handles, and drop the maps -- a RemoteWindow references this thread,
-		so leaving them here leaks both. */
-		auto windows = sp::move(_windows);
-		_windows.clear();
-		_queues.clear();
-		for (auto &it : windows) {
-			if (auto dir = dynamic_cast<Director *>(it.second->getRenderClient())) {
-				dir->end();
-			}
-			if (auto sceneInfo = it.second->getSceneInfo()) {
-				sceneInfo->fireClose();
-			}
-			handleWindowDisconnected(it.second);
-		}
-		failPendingWindows(Status::ErrorCancelled);
-
-		if (_blockTransfer) {
-			_blockTransfer->reset();
-		}
-		if (_listenPoll) {
-			_listenPoll->cancel();
-			_listenPoll = nullptr;
-		}
-		_connection->close();
-		_connection = nullptr;
+	if (disconnect) {
+		closeConnection();
 		stop();
+	}
+}
+
+void ClientAppThread::closeConnection() {
+	if (_listenPoll) {
+		_listenPoll->cancel();
+		_listenPoll = nullptr;
+	}
+	if (auto conn = sp::move(_connection)) {
+		conn->close();
+	}
+
+	// A remote window retains this thread until its Director and close callback are released.
+	auto windows = sp::move(_windows);
+	_windows.clear();
+	_queues.clear();
+	for (auto &it : windows) {
+		if (auto dir = dynamic_cast<Director *>(it.second->getRenderClient())) {
+			if (auto tm = dir->getTextInputManager()) {
+				tm->cancel();
+			}
+			dir->end();
+		}
+		if (auto sceneInfo = it.second->getSceneInfo()) {
+			sceneInfo->fireClose();
+		}
+		handleWindowDisconnected(it.second);
+	}
+	failPendingWindows(Status::ErrorCancelled);
+	_replies.clear();
+
+	if (_blockTransfer) {
+		_blockTransfer->reset();
 	}
 }
 
