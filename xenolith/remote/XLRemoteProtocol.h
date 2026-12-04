@@ -323,7 +323,11 @@ enum class WindowError : uint8_t {
 //   Unavailable(notification) -- receiver: it can no longer hold the blob (eviction, even after a
 //             Release race); the sender must stop referencing that id.
 //   Cancel    (notification) -- sender: it is abandoning a transfer still in flight; the receiver
-//             drops the partial buffer. The mirror image of Unavailable, for the other end.
+//             drops the undelivered buffer. The mirror image of Unavailable, for the other end.
+//
+// Screenshot Announce can request deliverOnRelease. When the receiver echoes it in the reply,
+// Complete acknowledges the bytes, Release publishes the capture, and Cancel discards it even
+// after all packets arrived. Without the echo the last packet completes delivery.
 enum class DataCode : uint8_t {
 	Announce = 0,
 	Packet = 1,

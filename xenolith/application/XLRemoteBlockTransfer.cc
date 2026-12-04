@@ -82,9 +82,12 @@ uint64_t BlockTransferManager::startTransfer(DataType type, BytesView data, Valu
 	announce.setBytes(BytesView(hashes.data(), hashes.size()), "hashes");
 	announce.setValue(sp::move(reason), "reason");
 	announce.setValue(sp::move(meta), "meta");
+	if (type == DataType::Screenshot) {
+		announce.setBool(true, "deliverOnRelease");
+	}
 
 	if (!_owner->remoteSendCborWithReply(remote::Domain::Data, toInt(remote::DataCode::Announce),
-				announce, [this, id](const remote::MessageHeader &h, BytesView) {
+				announce, [this, id](const remote::MessageHeader &h, BytesView payload) {
 		auto it = _outgoing.find(id);
 		if (it == _outgoing.end()) {
 			return; // released / cancelled / reset while the announce was in flight
@@ -96,6 +99,8 @@ uint64_t BlockTransferManager::startTransfer(DataType type, BytesView data, Valu
 			return;
 		}
 		// Accepted (mirror reply, no error): join the paced packet stream.
+		it->second.deliverOnRelease = it->second.type == DataType::Screenshot
+				&& remote::readMessagePayload<Interface>(payload).getBool("deliverOnRelease");
 		it->second.nextPacket = 0;
 		it->second.accepted = true;
 		schedulePump();
@@ -215,19 +220,25 @@ void BlockTransferManager::pumpOutgoing() {
 	schedulePump();
 }
 
-void BlockTransferManager::deliverIncoming(IncomingTransfer &t) {
-	log::source().info("BlockTransfer", "transfer ", t.id, " fully received (", t.packetCount,
-			" packets, ", t.size, " bytes); delivering");
-	if (onReceived) {
-		onReceived(t.id, t.type, t.meta, t.reason, BytesView(t.buffer.data(), t.buffer.size()));
+void BlockTransferManager::completeIncoming(IncomingTransfer &t) {
+	auto id = t.id;
+	if (!t.deliverOnRelease) {
+		deliverIncoming(t);
 	}
-	// Tell the sender we hold the complete data. We retain t.buffer (referenceable by id) until the
-	// sender sends Release or we evict it (markUnavailable).
+	// Complete acknowledges the bytes. For a negotiated screenshot only Release publishes them.
 	Value done;
-	done.setInteger(int64_t(t.id), "id");
+	done.setInteger(int64_t(id), "id");
 	if (_owner) {
 		_owner->remoteSendCbor(remote::Domain::Data, toInt(remote::DataCode::Complete), done,
 				nullptr);
+	}
+}
+
+void BlockTransferManager::deliverIncoming(IncomingTransfer &t) {
+	t.delivered = true;
+	log::source().info("BlockTransfer", "delivering transfer ", t.id, " (", t.size, " bytes)");
+	if (onReceived) {
+		onReceived(t.id, t.type, t.meta, t.reason, BytesView(t.buffer.data(), t.buffer.size()));
 	}
 }
 
@@ -275,6 +286,7 @@ bool BlockTransferManager::handleAnnounce(const remote::MessageHeader &h, BytesV
 	t.size = size;
 	t.packetSize = psize;
 	t.packetCount = packets;
+	t.deliverOnRelease = type == DataType::Screenshot && val.getBool("deliverOnRelease");
 	t.hashes.resize(packets);
 	for (uint32_t i = 0; i < packets; ++i) {
 		uint32_t hN = 0;
@@ -288,17 +300,21 @@ bool BlockTransferManager::handleAnnounce(const remote::MessageHeader &h, BytesV
 
 	auto res = _incoming.insert_or_assign(id, sp::move(t));
 
-	// Accept == mirror reply without error (empty payload).
+	// Echo the option so a new sender can distinguish a legacy receiver.
 	if (_owner) {
+		Value reply;
+		if (res.first->second.deliverOnRelease) {
+			reply.setBool(true, "deliverOnRelease");
+		}
 		_owner->remoteSendCborReply(h.serial, remote::Domain::Data,
-				toInt(remote::DataCode::Announce), Value());
+				toInt(remote::DataCode::Announce), reply);
 	}
 	log::source().info("BlockTransfer", "accepted incoming transfer ", id, " (type ",
 			uint32_t(toInt(type)), ", ", packets, " packets, ", size, " bytes)");
 
 	// Degenerate empty transfer: there are no packets to wait for.
 	if (packets == 0) {
-		deliverIncoming(res.first->second);
+		completeIncoming(res.first->second);
 	}
 	return true;
 }
@@ -338,13 +354,13 @@ bool BlockTransferManager::handlePacket(const remote::MessageHeader &, BytesView
 		markUnavailable(id);
 		return true;
 	}
-	if (!t.received[index]) {
-		__sprt_memcpy(t.buffer.data() + off, chunk.data(), chunk.size());
-		t.received[index] = true;
-		++t.receivedCount;
+	if (t.received[index]) {
+		return true;
 	}
-	if (t.receivedCount == t.packetCount) {
-		deliverIncoming(t);
+	__sprt_memcpy(t.buffer.data() + off, chunk.data(), chunk.size());
+	t.received[index] = true;
+	if (++t.receivedCount == t.packetCount) {
+		completeIncoming(t);
 	}
 	return true;
 }
@@ -374,14 +390,15 @@ bool BlockTransferManager::handleRelease(const remote::MessageHeader &, BytesVie
 	if (it == _incoming.end()) {
 		return true;
 	}
-	// Releasing an incompletely assembled transfer must notify the waiter, as Cancel does; a
-	// Release after delivery owes nothing.
-	bool pending = it->second.receivedCount < it->second.packetCount;
 	log::source().info("BlockTransfer", "released incoming transfer ", id);
-	if (pending) {
+	if (it->second.receivedCount < it->second.packetCount) {
 		abandonIncoming(id);
 	} else {
+		auto finished = sp::move(it->second);
 		_incoming.erase(it);
+		if (finished.deliverOnRelease && !finished.delivered) {
+			deliverIncoming(finished);
+		}
 	}
 	return true;
 }
@@ -417,6 +434,10 @@ void BlockTransferManager::releaseObject(uint64_t id) {
 	}
 	// Releasing a transfer that never completed still owes its caller an answer.
 	bool pending = !it->second.completed;
+	if (pending && it->second.deliverOnRelease) {
+		cancelTransfer(id);
+		return;
+	}
 	if (_owner) {
 		Value v;
 		v.setInteger(int64_t(id), "id");
@@ -431,9 +452,7 @@ void BlockTransferManager::cancelTransfer(uint64_t id) {
 	if (it == _outgoing.end()) {
 		return;
 	}
-	if (it->second.completed) {
-		// Already delivered: nothing to call off (discarding a finished blob is a Release, not a
-		// Cancel).
+	if (!it->second.canCancel()) {
 		return;
 	}
 	if (_owner) {
@@ -451,7 +470,7 @@ size_t BlockTransferManager::cancelAllTransfers() {
 	Vector<uint64_t> ids;
 	ids.reserve(_outgoing.size());
 	for (auto &it : _outgoing) {
-		if (!it.second.completed) {
+		if (it.second.canCancel()) {
 			ids.emplace_back(it.first);
 		}
 	}
@@ -465,17 +484,15 @@ void BlockTransferManager::abandonIncoming(uint64_t id) {
 		return;
 	}
 	// Copy what the notification needs before erasing: the callback may touch this manager.
-	auto type = it->second.type;
-	auto meta = it->second.meta;
-	auto reason = it->second.reason;
+	auto dropped = sp::move(it->second);
 	_incoming.erase(it);
-	if (onCancelled) {
-		onCancelled(id, type, meta, reason);
+	if (!dropped.delivered && onCancelled) {
+		onCancelled(id, dropped.type, dropped.meta, dropped.reason);
 	}
 }
 
 void BlockTransferManager::markUnavailable(uint64_t id) {
-	_incoming.erase(id);
+	abandonIncoming(id);
 	if (_owner) {
 		Value v;
 		v.setInteger(int64_t(id), "id");
