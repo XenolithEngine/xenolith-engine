@@ -176,9 +176,9 @@ void FrameQueue::update() {
 		for (auto &it : _attachmentsInitial) {
 			if (it->handle->setup(*this,
 						[this, guard = Rc<FrameQueue>(this), attachment = it](bool success) {
-				_loop->performOnThread([this, attachment, success] {
+				_loop->getLooper()->performOnThread([this, attachment, success] {
 					attachment->waitForResult = false;
-					if (success && !_finalized) {
+					if (success && !_finalized && _loop->isRunning()) {
 						onAttachmentSetupComplete(attachment);
 						_loop->performOnThread([this] {
 							if (_frame) {
@@ -317,9 +317,9 @@ void FrameQueue::onAttachmentSetupComplete(FrameAttachmentData *attachment) {
 			attachment->waitForResult = true;
 			attachment->handle->submitInput(*this, move(data),
 					[this, guard = Rc<FrameQueue>(this), attachment](bool success) {
-				_loop->performOnThread([this, attachment, success] {
+				_loop->getLooper()->performOnThread([this, attachment, success] {
 					attachment->waitForResult = false;
-					if (success && !_finalized) {
+					if (success && !_finalized && _loop->isRunning()) {
 						onAttachmentInput(attachment);
 						_loop->performOnThread([frame = _frame.get()] {
 							if (frame) {
@@ -339,9 +339,9 @@ void FrameQueue::onAttachmentSetupComplete(FrameAttachmentData *attachment) {
 					log::source().warn("FrameQueue", "Fail to acquire input for attachment: ",
 							attachment->handle->getName());
 				}
-				_loop->performOnThread([this, attachment, success] {
+				_loop->getLooper()->performOnThread([this, attachment, success] {
 					attachment->waitForResult = false;
-					if (success && !_finalized) {
+					if (success && !_finalized && _loop->isRunning()) {
 						onAttachmentInput(attachment);
 						_loop->performOnThread([frame = _frame] {
 							if (frame) {
@@ -715,9 +715,9 @@ void FrameQueue::onRenderPassResourcesAcquired(FramePassData *data) {
 
 	if (data->handle->prepare(*this,
 				[this, guard = Rc<FrameQueue>(this), data](bool success) mutable {
-		_loop->performOnThread([this, data, success] {
+		_loop->getLooper()->performOnThread([this, data, success] {
 			data->waitForResult = false;
-			if (success && !_finalized) {
+			if (success && !_finalized && _loop->isRunning()) {
 				updateRenderPassState(data, FrameRenderPassState::Prepared);
 			} else {
 				log::source().warn("FrameQueue",
@@ -752,10 +752,10 @@ void FrameQueue::onRenderPassSubmission(FramePassData *data) {
 	data->waitForResult = true;
 	data->handle->submit(*this, move(sync),
 			[this, guard = Rc<FrameQueue>(this), data](bool success) {
-		_loop->performOnThread([this, data, success] {
-			if (success && !_finalized) {
+		_loop->getLooper()->performOnThread([this, data, success] {
+			if (success && !_finalized && _loop->isRunning()) {
 				updateRenderPassState(data, FrameRenderPassState::Submitted);
-			} else {
+			} else if (!success) {
 				data->waitForResult = false;
 				log::source().warn("FrameQueue",
 						"Fail to submit render pass: ", data->handle->getName());
@@ -763,9 +763,9 @@ void FrameQueue::onRenderPassSubmission(FramePassData *data) {
 			}
 		}, guard, true);
 	}, [this, guard = Rc<FrameQueue>(this), data](bool success) {
-		_loop->performOnThread([this, data, success] {
+		_loop->getLooper()->performOnThread([this, data, success] {
 			data->waitForResult = false;
-			if (success && !_finalized) {
+			if (success && !_finalized && _loop->isRunning()) {
 				updateRenderPassState(data, FrameRenderPassState::Complete);
 			} else {
 				log::source().warn("FrameQueue", "Render pass operation completed unsuccessfully: ",

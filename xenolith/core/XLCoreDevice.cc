@@ -314,13 +314,12 @@ Rc<CommandPool> Device::acquireCommandPool(uint32_t familyIndex) {
 }
 
 void Device::releaseCommandPool(core::Loop &loop, Rc<CommandPool> &&pool) {
-	auto refId = sprt::retain(this);
 	loop.performInQueue(Rc<sprt::dispatch::Task>::create(
 			[this, pool = Rc<CommandPool>(pool)](const sprt::dispatch::Task &) -> bool {
 		pool->reset(*this);
 		return true;
 	},
-			[this, pool = Rc<CommandPool>(pool), refId](const sprt::dispatch::Task &,
+			[this, pool = Rc<CommandPool>(pool)](const sprt::dispatch::Task &,
 					bool success) mutable {
 		if (success) {
 			auto idx = pool->getFamilyIdx();
@@ -332,7 +331,6 @@ void Device::releaseCommandPool(core::Loop &loop, Rc<CommandPool> &&pool) {
 				}
 			}
 		}
-		sprt::release(this, refId);
 	},
 			this));
 }

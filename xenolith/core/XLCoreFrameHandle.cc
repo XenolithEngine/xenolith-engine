@@ -204,27 +204,27 @@ Rc<FrameExternalTask> FrameHandle::acquireTask(Ref *ref, StringView tag) {
 }
 
 void FrameHandle::performInQueue(Function<void(FrameHandle &)> &&cb, Ref *ref, StringView tag) {
-	auto linkId = sprt::retain(this);
 	_loop->performInQueue(Rc<sprt::dispatch::Task>::create(
-			[this, cb = sp::move(cb)](const sprt::dispatch::Task &) -> bool {
-		cb(*this);
+			[frame = Rc<FrameHandle>(this), cb = sp::move(cb)](const sprt::dispatch::Task &) -> bool {
+		cb(*frame);
 		return true;
-	}, [=, this](const sprt::dispatch::Task &, bool) {
+	}, [this, tag](const sprt::dispatch::Task &, bool) {
+		(void)this;
+		(void)tag;
 		XL_FRAME_LOG(XL_FRAME_LOG_INFO, "thread performed: '", tag, "'");
-		sprt::release(this, linkId);
 	}, ref));
 }
 
 void FrameHandle::performInQueue(Function<bool(FrameHandle &)> &&perform,
 		Function<void(FrameHandle &, bool)> &&complete, Ref *ref, StringView tag) {
-	auto linkId = sprt::retain(this);
 	_loop->performInQueue(Rc<sprt::dispatch::Task>::create(
 			[this, perform = sp::move(perform)](const sprt::dispatch::Task &) -> bool {
 		return perform(*this);
-	}, [=, this, complete = sp::move(complete)](const sprt::dispatch::Task &, bool success) {
+	}, [this, guard = Rc<FrameHandle>(this), tag,
+			complete = sp::move(complete)](const sprt::dispatch::Task &, bool success) {
+		(void)tag;
 		XL_FRAME_PROFILE(complete(*this, success), tag, 1'000);
 		XL_FRAME_LOG(XL_FRAME_LOG_INFO, "thread performed: '", tag, "'");
-		sprt::release(this, linkId);
 	}, ref));
 }
 
@@ -233,11 +233,10 @@ void FrameHandle::performOnGlThread(Function<void(FrameHandle &)> &&cb, Ref *ref
 	if (immediate && _loop->isOnThisThread()) {
 		XL_FRAME_PROFILE(cb(*this), tag, 1'000);
 	} else {
-		auto linkId = sprt::retain(this);
-		_loop->performOnThread([=, this, cb = sp::move(cb)]() {
+		_loop->performOnThread([this, guard = Rc<FrameHandle>(this), tag, cb = sp::move(cb)]() {
+			(void)tag;
 			XL_FRAME_PROFILE(cb(*this);, tag, 1'000);
 			XL_FRAME_LOG(XL_FRAME_LOG_INFO, "thread performed: '", tag, "'");
-			sprt::release(this, linkId);
 		}, ref);
 	}
 }

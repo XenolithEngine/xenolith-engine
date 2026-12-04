@@ -108,7 +108,7 @@ protected:
 	VkRect2D _partialRedrawArea = {};
 
 	virtual Vector<const core::CommandBuffer *> doPrepareCommands(FrameHandle &);
-	virtual bool doSubmit(FrameHandle &frame, Function<void(bool)> &&onSubmited);
+	virtual bool doSubmit();
 
 	virtual void doSubmitted(FrameHandle &, Function<void(bool)> &&, bool, Rc<core::Fence> &&);
 

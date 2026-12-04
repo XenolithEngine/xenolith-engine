@@ -244,7 +244,10 @@ void Task::handleCompleted() const {
 }
 
 void Task::cancel() const {
-	if (_state == TaskState::Prepared) {
+	if (_state == TaskState::Prepared || _state == TaskState::Initial) {
+		if (_state == TaskState::Initial && _group) {
+			_group->handleAdded(this);
+		}
 		_state = TaskState::ExecutedFailed;
 		handleCompleted();
 	} else {

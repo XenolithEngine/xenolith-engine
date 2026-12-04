@@ -710,12 +710,15 @@ void Loop::runRenderQueue(Rc<FrameRequest> &&req, uint64_t gen, Function<void(bo
 }
 
 void Loop::performInQueue(Rc<sprt::dispatch::Task> &&task) const {
-	if (!_internal || !_internal->_running.load()) {
-		task->cancel();
-		return;
+	if (_internal && _internal->_running.load()) {
+		const auto status = _looper->performAsync(move(task));
+		if (isSuccessful(status) || status == Status::Declined || !task) {
+			return;
+		}
 	}
 
-	_looper->performAsync(move(task));
+	// A rejected submission still owns resources until its dispatcher completion runs.
+	_looper->performOnThread([task = move(task)] { task->cancel(); }, nullptr, false);
 }
 
 void Loop::performInQueue(Function<void()> &&func, Ref *target) const {
