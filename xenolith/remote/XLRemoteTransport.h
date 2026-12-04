@@ -66,6 +66,9 @@ struct SP_PUBLIC PeerIdentity {
 	int64_t gid = -1;
 	int64_t pid = -1;
 	String description; // for logs; never parsed
+#if SPRT_TAU
+	uint64_t tauWmConnection = 0; // Server-local rendezvous identity
+#endif
 
 	String getDescription() const;
 };

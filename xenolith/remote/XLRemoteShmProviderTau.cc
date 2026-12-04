@@ -100,6 +100,7 @@ public:
 				PeerIdentity peer;
 				peer.authenticated = true;
 				peer.pid = int64_t(memory->getPeer());
+				peer.tauWmConnection = __sprt_tau_wm_connection_id(block);
 				peer.description = toString("shm:tau-module=", peer.pid);
 				cb(Rc<ShmBlockMemory>(memory.get()), sp::move(peer));
 			}
