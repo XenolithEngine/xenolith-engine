@@ -214,15 +214,14 @@ bool RenderQueueCompiler::completeQueue(core::Loop &loop, Device &dev, core::Que
 	}
 
 	queue.setCompiled(dev,
-			[loop = Rc<core::Loop>(&loop), passIds = sp::move(passIds),
-					attachmentIds = sp::move(attachmentIds)]() mutable {
-		loop->performOnThread([loop, passIds = sp::move(passIds),
-									  attachmentIds = sp::move(attachmentIds)]() mutable {
-			auto cache = loop->getFrameCache();
+			[cache = Rc<core::FrameCache>(cache), dispatcher = Rc<sprt::dispatch::Looper>(loop.getLooper()),
+					passIds = sp::move(passIds), attachmentIds = sp::move(attachmentIds)]() mutable {
+		dispatcher->performOnThread([cache, passIds = sp::move(passIds),
+										   attachmentIds = sp::move(attachmentIds)] {
 			for (auto &id : passIds) { cache->removeRenderPass(id); }
 			for (auto &id : attachmentIds) { cache->removeAttachment(id); }
 			cache->removeUnreachableFramebuffers();
-		});
+		}, nullptr);
 	});
 	return true;
 }

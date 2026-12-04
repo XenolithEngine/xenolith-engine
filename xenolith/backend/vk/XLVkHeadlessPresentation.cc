@@ -745,14 +745,15 @@ bool HeadlessPresentationEngine::createSwapchain(const core::SurfaceInfo &info,
 	_constraints = sp::move(newConstraints);
 
 	Vector<uint64_t> ids;
-	auto cache = _loop->getFrameCache();
+	auto cache = Rc<core::FrameCache>(_loop->getFrameCache());
+	auto dispatcher = Rc<sprt::dispatch::Looper>(_loop->getLooper());
 	for (auto &it : _swapchain.get_cast<HeadlessSwapchain>()->getImages()) {
 		for (auto &iit : it.views) {
 			auto id = iit.second->getIndex();
 			ids.emplace_back(id);
-			// the loop keeps the frame cache alive for as long as a view can outlive us
-			iit.second->setReleaseCallback(
-					[loop = _loop, cache, id] { cache->removeImageView(id); });
+			iit.second->setReleaseCallback([cache, dispatcher, id] {
+				dispatcher->performOnThread([cache, id] { cache->removeImageView(id); }, nullptr);
+			});
 		}
 	}
 

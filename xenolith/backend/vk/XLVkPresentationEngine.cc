@@ -303,14 +303,15 @@ bool PresentationEngine::createSwapchain(const core::SurfaceInfo &info, core::Sw
 			// while a sibling window may be rendering. Post the bookkeeping to the loop instead
 			// of mutating the cache here, exactly like the mtl/webgpu backends do.
 			Vector<uint64_t> ids;
+			auto cache = Rc<core::FrameCache>(_loop->getFrameCache());
+			auto dispatcher = Rc<sprt::dispatch::Looper>(_loop->getLooper());
 			for (auto &it : static_cast<SwapchainHandle *>(_swapchain.get())->getImages()) {
 				for (auto &iit : it.views) {
 					auto id = iit.second->getIndex();
 					ids.emplace_back(id);
-					iit.second->setReleaseCallback([loop = Rc<core::Loop>(_loop), id] {
-						loop->performOnThread(
-								[loop, id] { loop->getFrameCache()->removeImageView(id); }, nullptr,
-								true);
+					iit.second->setReleaseCallback([cache, dispatcher, id] {
+						dispatcher->performOnThread(
+								[cache, id] { cache->removeImageView(id); }, nullptr);
 					});
 				}
 			}
