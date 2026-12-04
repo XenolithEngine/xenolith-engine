@@ -791,37 +791,34 @@ void Loop::publishFormatFeatures(SpanView<VkFormatFeatureFlags> features) {
 
 Rc<core::Fence> Loop::acquireFence(core::FenceType type) {
 	auto initFence = [&](const Rc<Fence> &fence) {
-		fence->setFrame([guard = Rc<Loop>(this), fence]() mutable {
+		// The fence owns these callbacks. Retain it only while running or posting their work.
+		auto fencePtr = fence.get();
+		fence->setFrame([guard = Rc<Loop>(this), fencePtr] {
+			auto pending = Rc<Fence>(fencePtr);
 			if (guard->_looper->isOnThisThread()) {
-				// schedule fence
-				guard->_internal->scheduleFence(Rc<Fence>(fence));
-				return true;
+				guard->_internal->scheduleFence(move(pending));
 			} else {
-				// Through the looper, not Loop::performOnThread: a stopped loop drops its tasks, and a
-				// fence nobody checks keeps its callbacks, their frame and this loop for good.
-				// scheduleFence waits for it then.
-				guard->_looper->performOnThread([guard, fence = move(fence)]() mutable {
-					// check() is true once the fence is done with: only a pending one is scheduled.
-					if (fence->check(*guard, true)) {
-						return;
+				// Use the dispatcher so a stopped loop still resolves the fence callbacks.
+				guard->_looper->performOnThread([guard, pending = move(pending)]() mutable {
+					if (!pending->check(*guard, true)) {
+						guard->_internal->scheduleFence(move(pending));
 					}
-
-					guard->_internal->scheduleFence(move(fence));
 				}, guard, true);
-				return true;
 			}
-		}, [guard = Rc<Loop>(this), fence]() mutable {
-			if (!guard->_internal) {
+			return true;
+		}, [guard = Rc<Loop>(this), fencePtr] {
+			auto reusable = Rc<Fence>(fencePtr);
+			reusable->clear();
+			if (!guard->isRunning()) {
 				return;
 			}
-			fence->clear();
-			sprt::unique_lock<sprt::mutex > lock(guard->_internal->resourceMutex);
-			switch (fence->getType()) {
+			sprt::unique_lock<sprt::mutex> lock(guard->_internal->resourceMutex);
+			switch (reusable->getType()) {
 			case core::FenceType::Default:
-				guard->_internal->defaultFences.emplace_back(move(fence));
+				guard->_internal->defaultFences.emplace_back(move(reusable));
 				break;
 			case core::FenceType::Swapchain:
-				guard->_internal->swapchainFences.emplace_back(move(fence));
+				guard->_internal->swapchainFences.emplace_back(move(reusable));
 				break;
 			}
 		}, 0);
