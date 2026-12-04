@@ -556,6 +556,14 @@ void Loop::stop() {
 
 			_internal->defaultFences.clear();
 			_internal->swapchainFences.clear();
+			_internal->_tmpResources.clear();
+			_internal->_tmpMaterials.clear();
+
+			// Cached swapchain views retain the loop through their release callbacks.
+			// Drop them while stopping so they cannot keep the loop's destructor from running.
+			if (_frameCache) {
+				_frameCache->invalidate();
+			}
 
 #if SPRT_REF_DEBUG
 			if (_internal->loop->getReferenceCount() > 1) {
