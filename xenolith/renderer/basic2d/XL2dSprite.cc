@@ -27,6 +27,7 @@
 #include "XLTemporaryResource.h"
 #include "XLTexture.h"
 #include "XLDirector.h"
+#include "XLScene.h"
 #include "XLFrameContext.h"
 #include "XL2dFrameContext.h"
 #include "XL2dCommandList.h"
@@ -297,6 +298,17 @@ void Sprite::draw(FrameInfo &frame, NodeVisitFlags flags) {
 void Sprite::handleEnter(Scene *scene) {
 	Node::handleEnter(scene);
 
+	// Built-in images belong to the scene's queue, even when windows share a resource cache.
+	if (scene->getQueue()
+			&& (_textureName == core::SolidTextureName || _textureName == core::EmptyTextureName)) {
+		if (auto resource = scene->getQueue()->getInternalResource()) {
+			if (auto image = resource->getImage(_textureName)) {
+				_texture = Rc<Texture>::create(image, resource);
+				updateBlendAndDepth();
+				markMaterialDirty();
+			}
+		}
+	}
 	if (!_textureName.empty()) {
 		if (!_texture || _texture->getName() != _textureName) {
 			if (auto cache = _director->getResourceCache()) {
