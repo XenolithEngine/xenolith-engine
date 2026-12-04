@@ -38,9 +38,10 @@ bool QueueCache::init(AppThread *app) {
 void QueueCache::initialize(AppThread *) { }
 
 void QueueCache::invalidate(AppThread *app) {
-	// Runs at app-thread teardown, before the render loop stops, so queues release GPU objects
-	// while the device still exists.
-	for (auto &it : _entries) {
+	_application = nullptr;
+	auto entries = sp::move(_entries);
+	_entries.clear();
+	for (auto &it : entries) {
 		if (it.second.queue && it.second.state == State::Ready) {
 			if (auto res = it.second.queue->getInternalResource()) {
 				if (auto cache = app ? app->getExtension<ResourceCache>() : nullptr) {
@@ -52,8 +53,6 @@ void QueueCache::invalidate(AppThread *app) {
 		for (auto &cb : it.second.pending) { cb(nullptr); }
 		it.second.pending.clear();
 	}
-	_entries.clear();
-	_application = nullptr;
 }
 
 void QueueCache::update(AppThread *, const UpdateTime &, bool) { }
@@ -61,6 +60,10 @@ void QueueCache::update(AppThread *, const UpdateTime &, bool) { }
 void QueueCache::acquire(StringView name, NotNull<core::RenderServerChannel> channel,
 		const Callback<bool(core::Queue::Builder &)> &build,
 		Function<void(Rc<core::Queue> &&)> &&complete) {
+	if (!_application) {
+		if (complete) { complete(nullptr); }
+		return;
+	}
 	if (name.empty()) {
 		log::source().error("QueueCache", "acquire: a queue name is required");
 		if (complete) {
@@ -123,13 +126,12 @@ void QueueCache::acquire(StringView name, NotNull<core::RenderServerChannel> cha
 
 	log::source().debug("QueueCache", "compiling '", name, "'");
 
-	// The compile completion fires on the render loop thread, so hop back before touching
-	// `_entries` or the ResourceCache (app-thread only). Capturing `this` is safe: the cache is an
-	// AppThread extension, and the target below keeps the app thread alive.
-	channel->compileRenderQueue(queue, [this, nameStr](bool success) mutable {
-		_application->performOnAppThread([this, nameStr = sp::move(nameStr), success]() mutable {
-			finishEntry(nameStr, success);
-		}, _application);
+	// The render loop can complete the compile after the app thread invalidates its cache.
+	channel->compileRenderQueue(queue,
+			[cache = Rc<QueueCache>(this), app = Rc<AppThread>(_application), nameStr](bool success) mutable {
+		app->performOnAppThread([cache = sp::move(cache), nameStr = sp::move(nameStr), success] {
+			cache->finishEntry(nameStr, success);
+		}, app.get());
 	});
 }
 
@@ -157,11 +159,11 @@ void QueueCache::finishEntry(StringView name, bool success) {
 		}
 	}
 
-	// Move the list out first: a callback acquiring another queue could rehash the map.
+	// A callback can release the entry or acquire another queue.
+	auto queue = entry.queue;
 	auto pending = sp::move(entry.pending);
 	entry.pending.clear();
-
-	for (auto &cb : pending) { cb(Rc<core::Queue>(entry.queue)); }
+	for (auto &cb : pending) { cb(Rc<core::Queue>(queue)); }
 }
 
 Rc<core::Queue> QueueCache::get(StringView name) const {
