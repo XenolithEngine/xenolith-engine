@@ -140,13 +140,41 @@ Extent2 PlaneFrame::getExtent() const {
 }
 
 void PlaneFrame::lock(PlaneFrameAccess access, NotNull<Loop> loop, LockCallback &&cb) {
+	{
+		sprt::unique_lock lock(_lockMutex);
+		if (_exclusiveLock || !_lockQueue.empty()
+				|| (access == PlaneFrameAccess::Exclusive && _sharedLocks > 0)) {
+			if (loop->addPlaneFrameWaiter(*this)) {
+				_lockQueue.emplace_back(LockRequest{access, loop.get(), sp::move(cb)});
+			}
+			return;
+		}
+		if (access == PlaneFrameAccess::Exclusive) {
+			_exclusiveLock = true;
+		} else {
+			++_sharedLocks;
+		}
+	}
+	cb(Rc<PlaneFrameLock>::create(this, access, loop));
+}
+
+size_t PlaneFrame::cancelLocks(Loop &loop) {
+	Vector<LockRequest> cancelled;
 	Vector<LockRequest> granted;
 	{
 		sprt::unique_lock lock(_lockMutex);
-		_lockQueue.emplace_back(LockRequest{access, loop.get(), sp::move(cb)});
+		for (auto it = _lockQueue.begin(); it != _lockQueue.end();) {
+			if (it->loop.get() == &loop) {
+				cancelled.emplace_back(sp::move(*it));
+				it = _lockQueue.erase(it);
+			} else {
+				++it;
+			}
+		}
 		granted = acquireGranted();
 	}
 	for (auto &it : granted) { it.callback(Rc<PlaneFrameLock>::create(this, it.access, it.loop)); }
+	return cancelled.size();
 }
 
 Rc<PlaneFrameLock> PlaneFrame::tryLockExclusive(NotNull<Loop> loop) {
@@ -184,6 +212,7 @@ Vector<PlaneFrame::LockRequest> PlaneFrame::acquireGranted() {
 		} else {
 			++_sharedLocks;
 		}
+		it->loop->removePlaneFrameWaiter(*this);
 		ret.emplace_back(sp::move(*it));
 		++it;
 	}

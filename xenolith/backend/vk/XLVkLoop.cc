@@ -527,6 +527,7 @@ void Loop::stop() {
 	_looper->performOnThread([&] {
 		mem_pool::perform([&] {
 			_internal->_running = false;
+			const auto cancelledLocks = cancelPlaneFrameLocks();
 			_internal->waitIdle();
 
 			_internal->update(false);
@@ -572,11 +573,11 @@ void Loop::stop() {
 				_frameCache->invalidate();
 			}
 			if (::getenv("XL_WM_MEMORY_DIAG")) {
-				::printf("TAU-VK loop=%p stopped refs=%u device=%p device_refs=%u instance=%p\n",
+				::printf("TAU-VK loop=%p stopped refs=%u device=%p device_refs=%u instance=%p cancelled_locks=%zu\n",
 						static_cast<void *>(this), getReferenceCount(),
 						static_cast<void *>(_internal->device.get()),
 						_internal->device ? _internal->device->getReferenceCount() : 0,
-						static_cast<void *>(_internal->instance.get()));
+						static_cast<void *>(_internal->instance.get()), cancelledLocks);
 				::fflush(stdout);
 			}
 

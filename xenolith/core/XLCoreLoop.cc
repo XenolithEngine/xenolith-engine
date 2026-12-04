@@ -21,6 +21,7 @@
  **/
 
 #include "XLCoreLoop.h"
+#include "XLCorePlaneSource.h"
 #include "XLCoreInstance.h"
 #include "XLCoreDynamicImage.h"
 #include "SPBitmap.h"
@@ -40,6 +41,42 @@ bool Loop::init(NotNull<sprt::dispatch::Looper> looper, NotNull<Instance> inst,
 }
 
 bool Loop::isOnThisThread() const { return _looper->isOnThisThread(); }
+
+bool Loop::addPlaneFrameWaiter(PlaneFrame &frame) {
+	sprt::unique_lock lock(_planeWaiterMutex);
+	if (_planeWaitersClosed) {
+		return false;
+	}
+	auto it = _planeWaiters.find(&frame);
+	if (it == _planeWaiters.end()) {
+		_planeWaiters.emplace(&frame, PlaneFrameWaiters{Rc<PlaneFrame>(&frame), 1});
+	} else {
+		++it->second.count;
+	}
+	return true;
+}
+
+void Loop::removePlaneFrameWaiter(PlaneFrame &frame) {
+	sprt::unique_lock lock(_planeWaiterMutex);
+	auto it = _planeWaiters.find(&frame);
+	if (it != _planeWaiters.end() && --it->second.count == 0) {
+		_planeWaiters.erase(it);
+	}
+}
+
+size_t Loop::cancelPlaneFrameLocks() {
+	Map<PlaneFrame *, PlaneFrameWaiters> pending;
+	{
+		sprt::unique_lock lock(_planeWaiterMutex);
+		_planeWaitersClosed = true;
+		pending = sp::move(_planeWaiters);
+	}
+	size_t cancelled = 0;
+	for (auto &it : pending) {
+		cancelled += it.second.frame->cancelLocks(*this);
+	}
+	return cancelled;
+}
 
 void Loop::updateImage(const Rc<DynamicImage> &, BytesView,
 		Function<void(bool)> &&cb) const {

@@ -104,6 +104,7 @@ void Loop::updateFences() {
 void Loop::stop() {
 	_looper->performOnThread([&] {
 		_running = false;
+		cancelPlaneFrameLocks();
 
 		if (_device) {
 			_device->waitIdle();

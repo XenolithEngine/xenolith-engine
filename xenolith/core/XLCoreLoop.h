@@ -37,6 +37,7 @@ class Loop;
 class Device;
 class PresentationEngine;
 class PresentationWindow;
+class PlaneFrame;
 
 class SP_PUBLIC Loop : public sprt::window::gapi::Loop {
 public:
@@ -142,6 +143,21 @@ protected:
 	Rc<Instance> _instance;
 	Rc<FrameCache> _frameCache;
 	sprt::dispatch::Looper *_looper = nullptr;
+
+	size_t cancelPlaneFrameLocks();
+
+private:
+	friend class PlaneFrame;
+	bool addPlaneFrameWaiter(PlaneFrame &);
+	void removePlaneFrameWaiter(PlaneFrame &);
+
+	struct PlaneFrameWaiters {
+		Rc<PlaneFrame> frame;
+		size_t count = 0;
+	};
+	sprt::mutex _planeWaiterMutex;
+	Map<PlaneFrame *, PlaneFrameWaiters> _planeWaiters;
+	bool _planeWaitersClosed = false;
 };
 
 } // namespace stappler::xenolith::core

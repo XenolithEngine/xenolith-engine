@@ -165,6 +165,9 @@ public:
 
 protected:
 	friend class PlaneFrameLock;
+	friend class Loop;
+
+	size_t cancelLocks(Loop &);
 
 	struct LockRequest {
 		PlaneFrameAccess access;
