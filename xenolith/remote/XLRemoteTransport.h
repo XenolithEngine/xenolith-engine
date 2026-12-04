@@ -23,6 +23,7 @@
 #ifndef XENOLITH_REMOTE_XLREMOTETRANSPORT_H_
 #define XENOLITH_REMOTE_XLREMOTETRANSPORT_H_
 
+#include "XLCoreExternalFrame.h"
 #include "XLRemoteAddress.h"
 
 #include <sprt/runtime/dispatch/event.h> // sprt::dispatch::NativeHandle
@@ -130,6 +131,11 @@ public:
 	// Service the transport: read datagrams, run timers, complete writes. Called from the looper on
 	// readiness and on every update tick.
 	virtual Status handleEvents() = 0;
+
+	virtual core::ExternalFrameResult drawExternalFrame(
+			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &) {
+		return core::ExternalFrameResult::Unsupported;
+	}
 
 	virtual bool isClosed() = 0;
 	virtual void close(bool graceful = true) = 0;

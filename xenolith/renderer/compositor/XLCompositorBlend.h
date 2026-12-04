@@ -56,6 +56,9 @@ struct SP_PUBLIC BlendSource {
 SP_PUBLIC void blendPlanes(const raster::Target &, SpanView<BlendSource> bottomToTop,
 		const Color4F &background, const URect &clip);
 
+// Blend only the intersection of the layer and clip, preserving the pixels beneath it.
+SP_PUBLIC void blendOver(const raster::Target &, const BlendSource &, const URect &clip);
+
 } // namespace stappler::xenolith::compositor
 
 #endif /* XENOLITH_RENDERER_COMPOSITOR_XLCOMPOSITORBLEND_H_ */

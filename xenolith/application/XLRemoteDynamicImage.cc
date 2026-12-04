@@ -26,6 +26,7 @@
 #include "XLClientAppThread.h"
 #include "XLServerAppThread.h"
 #include "XLRemoteSerialize.h"
+#include "XLRemoteConnector.h"
 #include "XLCoreDynamicImage.h"
 #include "XLCoreLoop.h"
 #include "XLCoreMaterial.h"
@@ -36,6 +37,23 @@
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
 static constexpr uint64_t s_imageSessionBytes = 32 * 1'024 * 1'024;
+
+core::ExternalFrameResult RemoteWindow::drawExternalFrame(
+		const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &draw,
+		remote::TransportWaitAddress *wait) {
+	if (wait) {
+		*wait = {};
+	}
+	auto connection = _thread->getConnection();
+	Rc<remote::TransportConnection> transport = connection ? connection->getTransport() : nullptr;
+	if (!_id || !transport || !draw) {
+		return core::ExternalFrameResult::Lost;
+	}
+	if (wait) {
+		*wait = transport->getWaitAddress();
+	}
+	return transport->drawExternalFrame(draw);
+}
 
 void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<void(bool)> &&cb) {
 	if (!cb) {

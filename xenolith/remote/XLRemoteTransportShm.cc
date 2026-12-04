@@ -88,6 +88,11 @@ public:
 
 	virtual Status handleEvents() override;
 
+	virtual core::ExternalFrameResult drawExternalFrame(
+			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &draw) override {
+		return isClosed() ? core::ExternalFrameResult::Lost : _memory->drawExternalFrame(draw);
+	}
+
 	virtual bool isClosed() override;
 	virtual void close(bool graceful = true) override;
 

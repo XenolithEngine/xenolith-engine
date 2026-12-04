@@ -64,11 +64,37 @@ public:
 		return {_wake, sprt::_atomic::loadSeq(_wake)};
 	}
 
+	void enableDirectFrames() { _direct = true; }
+
+	virtual core::ExternalFrameResult drawExternalFrame(
+			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &draw) override {
+		using Result = core::ExternalFrameResult;
+		if (!_direct) {
+			return Result::Unsupported;
+		}
+		__sprt_tau_wm_frame frame{};
+		switch (__sprt_tau_wm_frame_request(_block, &frame)) {
+		case 0: break;
+		case -__SPRT_TAU_EAGAIN: return Result::Pending;
+		case -__SPRT_TAU_ENOTSUP: return Result::Unsupported;
+		default: return Result::Lost;
+		}
+		auto action = draw({static_cast<uint8_t *>(frame.pixels), {frame.width, frame.height},
+			{frame.x, frame.y, frame.content_width, frame.content_height}, frame.stride,
+			core::ImageFormat::B8G8R8A8_UNORM, frame.serial, frame.generation, frame.slot});
+		return __sprt_tau_wm_frame_finish(_block, &frame,
+					   action == core::ExternalFrameAction::Submit)
+						== 0
+				? Result::Finished
+				: Result::Lost;
+	}
+
 	uint64_t getPeer() const { return _peer; }
 
 protected:
 	__sprt_tau_wm_block *_block = nullptr;
 	uint64_t _peer = 0;
+	bool _direct = false;
 	uint32_t *_wake = nullptr;
 };
 
@@ -162,6 +188,9 @@ public:
 			return nullptr;
 		}
 		peer.authenticated = true;
+		if (direct) {
+			memory->enableDirectFrames();
+		}
 		peer.description = direct ? "shm:tau.wm.direct (root registry)" : "shm:tau.wm (root registry)";
 		return memory;
 	}
