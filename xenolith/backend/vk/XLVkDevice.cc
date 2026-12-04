@@ -787,8 +787,17 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 							viewInfo.setup(core::ColorMode::SolidColor, true);
 							auto view = Rc<ImageView>::create(*task->device, task->resultImage,
 									viewInfo);
+							Vector<Rc<core::DependencyEvent>> ready;
+							if (task->callback) {
+								ready.emplace_back(Rc<core::DependencyEvent>::alloc(
+										core::DependencyEvent::QueueSet{}, "dynamic image material"));
+							}
 							task->image->updateInstance(*task->loop, task->resultImage, nullptr,
-									nullptr, Vector<Rc<core::DependencyEvent>>(), sp::move(view));
+									nullptr, ready, sp::move(view));
+							if (task->callback) {
+								// A frame requested by the caller must see the replacement descriptors.
+								task->loop->waitForDependencies(ready, sp::move(task->callback));
+							}
 						} else if (!task->inPlace) {
 							task->image->setImage(task->resultImage.get());
 						}

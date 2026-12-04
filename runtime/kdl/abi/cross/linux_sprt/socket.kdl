@@ -64,7 +64,7 @@ struct (n)mmsghdr {
     field msg_hdr "struct msghdr"
     field msg_len "unsigned int"
 }
-struct (id)ucred {
+struct (n)ucred {
     field pid pid_t
     field uid uid_t
     field gid gid_t

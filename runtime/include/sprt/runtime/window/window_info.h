@@ -432,6 +432,9 @@ enum class WindowCreationFlags : uint32_t {
 	// a copy of them.
 	Scanout = 1 << 11,
 
+	// Include translated characters in key events even without an active text editor.
+	ReportKeyText = 1 << 12,
+
 	// Use direct output to display, bypassing whole WM stack
 	// Check if it actually supported with WindowCapabilities::DirectOutput
 	DirectOutput = 1 << 27,

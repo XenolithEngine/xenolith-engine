@@ -152,6 +152,12 @@ endif
 MODULE_RUNTIME_GENERAL_LDFLAGS :=
 
 ifeq ($(TARGET_SYSTEM),Linux)
+ifeq ($(STAPPLER_TARGET),x86_64-unknown-linux-gnu)
+MODULE_RUNTIME_GENERAL_CFLAGS += -D__SPRT_LINUX_X86_64_GNU=1
+MODULE_RUNTIME_GENERAL_CXXFLAGS += -D__SPRT_LINUX_X86_64_GNU=1
+endif
+MODULE_RUNTIME_GENERAL_CFLAGS += -isystem $(RUNTIME_MODULE_DIR)/linux/include
+MODULE_RUNTIME_GENERAL_CXXFLAGS += -isystem $(RUNTIME_MODULE_DIR)/linux/include
 MODULE_RUNTIME_GENERAL_CFLAGS += \
 	-isystem $(RUNTIME_MODULE_DIR)/include_libc
 # lcc (e2k): слой libc++ (cxx + libcxx/include) не подключается вовсе (порт не
