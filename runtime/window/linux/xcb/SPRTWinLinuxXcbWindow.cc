@@ -1054,10 +1054,18 @@ void XcbWindow::resyncSideModifiers() {
 
 void XcbWindow::handleFocusIn(xcb_focus_in_event_t *ev) {
 	resyncSideModifiers();
+	if (ev->mode == XCB_NOTIFY_MODE_NORMAL && ev->detail != XCB_NOTIFY_DETAIL_INFERIOR) {
+		updateState(0, _info->state | WindowState::Focused);
+	}
 	_forcedFrames += 2;
 }
 
-void XcbWindow::handleFocusOut(xcb_focus_out_event_t *ev) { _forcedFrames += 2; }
+void XcbWindow::handleFocusOut(xcb_focus_out_event_t *ev) {
+	if (ev->mode == XCB_NOTIFY_MODE_NORMAL && ev->detail != XCB_NOTIFY_DETAIL_INFERIOR) {
+		updateState(0, _info->state & ~WindowState::Focused);
+	}
+	_forcedFrames += 2;
+}
 
 void XcbWindow::handleKeyPress(xcb_key_press_event_t *ev) {
 	if (_lastInputTime != ev->time) {
