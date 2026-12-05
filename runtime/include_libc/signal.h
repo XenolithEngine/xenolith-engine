@@ -242,8 +242,40 @@ THE SOFTWARE.
 typedef __SPRT_ID(sig_atomic_t) sig_atomic_t;
 
 typedef __SPRT_ID(sighandler) sighandler;
+#if SPRT_LINUX
+#define NSIG _NSIG
+typedef sighandler sighandler_t;
+#endif
 
 typedef __SPRT_ID(sigset_t) sigset_t;
+#if defined(__SPRT_LINUX_X86_64_GNU)
+typedef struct {
+	int si_signo;
+	int si_errno;
+	int si_code;
+	unsigned long __data[14];
+} siginfo_t;
+typedef struct {
+	void *ss_sp;
+	int ss_flags;
+	__SPRT_ID(size_t) ss_size;
+} stack_t;
+#define SA_SIGINFO 4
+#define SA_ONSTACK 0x08000000
+struct sigaction {
+	union {
+		sighandler_t sa_handler;
+		void (*sa_sigaction)(int, siginfo_t *, void *);
+	};
+	sigset_t sa_mask;
+	int sa_flags;
+	void (*sa_restorer)(void);
+};
+__SPRT_BEGIN_DECL
+int sigaction(int, const struct sigaction *, struct sigaction *);
+int sigaltstack(const stack_t *, stack_t *);
+__SPRT_END_DECL
+#endif
 
 __SPRT_BEGIN_DECL
 

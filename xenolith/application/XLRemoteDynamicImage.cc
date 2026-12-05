@@ -26,6 +26,7 @@
 #include "XLClientAppThread.h"
 #include "XLServerAppThread.h"
 #include "XLRemoteSerialize.h"
+#include "XLRemoteConnector.h"
 #include "XLCoreDynamicImage.h"
 #include "XLCoreLoop.h"
 #include "XLCoreMaterial.h"
@@ -36,6 +37,40 @@
 namespace STAPPLER_VERSIONIZED stappler::xenolith {
 
 static constexpr uint64_t s_imageSessionBytes = 32 * 1'024 * 1'024;
+
+core::ExternalFrameResult RemoteWindow::acquireExternalFrame(
+		Rc<core::ExternalFrameLease> &lease, remote::TransportWaitAddress *wait) {
+	lease = nullptr;
+	if (wait) {
+		*wait = {};
+	}
+	auto connection = _thread->getConnection();
+	Rc<remote::TransportConnection> transport = connection ? connection->getTransport() : nullptr;
+	if (!_id || !transport) {
+		return core::ExternalFrameResult::Lost;
+	}
+	if (wait) {
+		*wait = transport->getWaitAddress();
+	}
+	return transport->acquireExternalFrame(lease);
+}
+
+core::ExternalFrameResult RemoteWindow::drawExternalFrame(
+		const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &draw,
+		remote::TransportWaitAddress *wait) {
+	if (!draw) {
+		if (wait) {
+			*wait = {};
+		}
+		return core::ExternalFrameResult::Lost;
+	}
+	Rc<core::ExternalFrameLease> lease;
+	auto result = acquireExternalFrame(lease, wait);
+	if (!lease) {
+		return result;
+	}
+	return lease->finish(draw(lease->getFrame()));
+}
 
 void RemoteWindow::compileImage(const Rc<core::DynamicImage> &image, Function<void(bool)> &&cb) {
 	if (!cb) {

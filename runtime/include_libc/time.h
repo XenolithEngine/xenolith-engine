@@ -144,6 +144,11 @@ time_t mktime(struct tm *_tm) SPRT_UMBRELLA_END
 }
 #endif
 
+#ifdef __TAU__
+SPRT_API time_t timegm(struct tm *value) __SPRT_NOEXCEPT;
+SPRT_API extern char *tzname[2];
+#endif
+
 SPRT_UMBRELLA_FUNC
 size_t strftime(char *__SPRT_RESTRICT buf, size_t size, const char *__SPRT_RESTRICT fmt,
 		const struct tm *__SPRT_RESTRICT _tm) SPRT_UMBRELLA_END
@@ -319,6 +324,13 @@ clock_gettime_nsec_np(clockid_t clock) SPRT_UMBRELLA_END
 }
 #endif
 
+
+#if SPRT_LINUX
+__SPRT_BEGIN_DECL
+extern char *tzname[2];
+time_t timegm(struct tm *);
+__SPRT_END_DECL
+#endif
 __SPRT_END_DECL
 
 #endif

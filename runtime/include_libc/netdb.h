@@ -50,7 +50,7 @@ THE SOFTWARE.
 // type/prototype surface must be visible there too. The Linux/musl ABI values
 // match their own <netdb.h>, so the same definitions work for every
 // freestanding target.
-#if defined(SPRT_WASM) || defined(SPRT_HOSTED_RTOS) || defined(SPRT_EMBOX_USER) || defined(SPRT_TAU)
+#if defined(SPRT_LINUX) || defined(SPRT_WASM) || defined(SPRT_HOSTED_RTOS) || defined(SPRT_EMBOX_USER) || defined(SPRT_TAU)
 
 struct hostent {
 	char *h_name; // official name of host
@@ -109,7 +109,11 @@ struct addrinfo {
 #define NI_NAMEREQD     0x08
 #define NI_DGRAM        0x10
 #define NI_NUMERICSCOPE 0x100
+#if SPRT_LINUX
+#define NI_MAXHOST      1025
+#else
 #define NI_MAXHOST      255
+#endif
 #define NI_MAXSERV      32
 
 // getaddrinfo()/getnameinfo() error codes

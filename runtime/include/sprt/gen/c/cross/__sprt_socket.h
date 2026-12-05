@@ -48,6 +48,7 @@
 #define __SPRT_MSGHDR_NAME __SPRT_ID(msghdr)
 #define __SPRT_CMSGHDR_NAME __SPRT_ID(cmsghdr)
 #define __SPRT_MMSGHDR_NAME __SPRT_ID(mmsghdr)
+#define __SPRT_UCRED_NAME __SPRT_ID(ucred)
 #define __SPRT_LINGER_NAME __SPRT_ID(linger)
 #endif
 
@@ -61,6 +62,7 @@
 #define __SPRT_MSGHDR_NAME msghdr
 #define __SPRT_CMSGHDR_NAME cmsghdr
 #define __SPRT_MMSGHDR_NAME mmsghdr
+#define __SPRT_UCRED_NAME ucred
 #define __SPRT_LINGER_NAME linger
 #endif
 

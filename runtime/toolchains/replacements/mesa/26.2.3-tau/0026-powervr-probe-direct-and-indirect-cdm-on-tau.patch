@@ -1,0 +1,232 @@
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 7a8ee7b..635adb5 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -50,4 +50,5 @@
+ #include "pvr_image.h"
+ #include "pvr_job_common.h"
++#include "pvr_job_compute.h"
+ #include "pvr_job_render.h"
+ #include "pvr_iface.h"
+@@ -2199,4 +2200,30 @@ pvr_compute_generate_control_stream(struct pvr_csb *csb,
+ }
+
++#if defined(__TAU__) && defined(PVR_BUILD_ARCH_ROGUE)
++VkResult pvr_rogue_compute_probe_stream(struct pvr_device *device,
++                                       pvr_dev_addr_t indirect_addr,
++                                       struct pvr_sub_cmd_compute *sub_cmd)
++{
++   const struct pvr_pds_upload *program = &device->pds_compute_empty_program;
++   const struct pvr_compute_kernel_info info = {
++      .indirect_buffer_addr = indirect_addr,
++      .usc_target = ROGUE_CDMCTRL_USC_TARGET_ANY,
++      .sd_type = ROGUE_CDMCTRL_SD_TYPE_NONE,
++      .pds_data_offset = program->data_offset,
++      .pds_data_size = DIV_ROUND_UP(PVR_DW_TO_BYTES(program->data_size),
++                                    ROGUE_CDMCTRL_KERNEL0_PDS_DATA_SIZE_UNIT_SIZE),
++      .pds_code_offset = program->code_offset,
++      .global_size = { 5, 2, 3 },
++      .local_size = { 1, 1, 1 },
++      .max_instances = pvr_compute_flat_slot_size(device->pdevice, 0, false, 1),
++   };
++
++   struct pvr_csb *csb = &sub_cmd->control_stream;
++   pvr_csb_init(device, PVR_CMD_STREAM_TYPE_COMPUTE, csb);
++   pvr_compute_generate_control_stream(csb, sub_cmd, &info);
++   return pvr_arch_csb_emit_terminate(csb);
++}
++#endif
++
+ /* TODO: This can be pre-packed and uploaded directly. Would that provide any
+  * speed up?
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index f4fb7c4..b423d4c 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -698,5 +698,9 @@ static VkResult pvr_tau_prepare_compute(void *data)
+    result = pvr_arch_border_color_table_init(device);
+    if (result == VK_SUCCESS) {
+-      result = pvr_rogue_probe_compute_job(context);
++      result = pvr_device_init_compute_empty_program(device);
++      if (result == VK_SUCCESS) {
++         result = pvr_rogue_probe_compute_job(context);
++         pvr_bo_suballoc_free(device->pds_compute_empty_program.pvr_bo);
++      }
+       pvr_arch_border_color_table_finish(device);
+    }
+diff --git a/src/imagination/vulkan/pvr_arch_job_compute.c b/src/imagination/vulkan/pvr_arch_job_compute.c
+index e5ce736..12107ac 100644
+--- a/src/imagination/vulkan/pvr_arch_job_compute.c
++++ b/src/imagination/vulkan/pvr_arch_job_compute.c
+@@ -43,5 +43,4 @@
+ static void
+ pvr_submit_info_stream_init(struct pvr_compute_ctx *ctx,
+-                            pvr_dev_addr_t control_addr,
+                             struct pvr_sub_cmd_compute *sub_cmd,
+                             struct pvr_winsys_compute_submit_info *submit_info)
+@@ -69,5 +68,5 @@ pvr_submit_info_stream_init(struct pvr_compute_ctx *ctx,
+
+    pvr_csb_pack ((uint64_t *)stream_ptr, CR_CDM_CTRL_STREAM_BASE, value) {
+-      value.addr = control_addr;
++      value.addr = pvr_csb_get_start_address(&sub_cmd->control_stream);
+    }
+    stream_ptr += pvr_cmd_length(CR_CDM_CTRL_STREAM_BASE);
+@@ -209,8 +208,5 @@ static void pvr_compute_job_ws_submit_info_init(
+    submit_info->wait = wait;
+
+-   pvr_submit_info_stream_init(ctx,
+-                               pvr_csb_get_start_address(&sub_cmd->control_stream),
+-                               sub_cmd,
+-                               submit_info);
++   pvr_submit_info_stream_init(ctx, sub_cmd, submit_info);
+    pvr_submit_info_ext_stream_init(ctx, submit_info);
+    pvr_submit_info_flags_init(dev_info, sub_cmd, &submit_info->flags);
+@@ -242,29 +238,49 @@ VkResult pvr_arch_compute_job_submit(struct pvr_compute_ctx *ctx,
+
+ #if defined(__TAU__) && defined(PVR_BUILD_ARCH_ROGUE)
++static VkResult
++pvr_rogue_submit_probe(struct pvr_compute_ctx *ctx,
++                       struct pvr_sub_cmd_compute *sub_cmd,
++                       const struct pvr_bo *indirect)
++{
++   struct pvr_device *device = ctx->device;
++   struct pvr_csb *csb = &sub_cmd->control_stream;
++   const struct pvr_bo *control = list_first_entry(&csb->pvr_bo_list, struct pvr_bo, link);
++   const struct pvr_tau_compute_ref refs[] = {
++      { control->vma, false },
++      { device->border_color_table->table->vma, false },
++      { ctx->ctx_switch.compute_state_bo->vma, true },
++      { device->pds_compute_empty_program.pvr_bo->bo->vma, false },
++      { indirect ? indirect->vma : NULL, false },
++   };
++
++   struct pvr_winsys_compute_submit_info info;
++   pvr_compute_job_ws_submit_info_init(ctx, sub_cmd, NULL, &info);
++   return pvr_tau_compute_submit_sync(ctx->ws_ctx, &info, refs,
++                                      ARRAY_SIZE(refs) - (indirect == NULL));
++}
++
+ VkResult pvr_rogue_probe_compute_job(struct pvr_compute_ctx *ctx)
+ {
+    struct pvr_device *device = ctx->device;
+-   struct pvr_bo *control;
+-   /* The firmware fetch can read 64 bytes beyond STREAM_TERMINATE. */
+-   VkResult result = pvr_bo_alloc(device, device->heaps.general_heap, 4 + 64, 4,
+-                                 PVR_BO_ALLOC_FLAG_CPU_MAPPED,
+-                                 &control);
++   struct pvr_bo *indirect;
++   const uint32_t groups[] = { 7, 3, 2 };
++   VkResult result = pvr_bo_alloc(device, device->heaps.general_heap, sizeof(groups), 4,
++                                 PVR_BO_ALLOC_FLAG_CPU_MAPPED, &indirect);
+    if (result != VK_SUCCESS)
+       return result;
+-
+-   uint32_t *stream = control->bo->map;
+-   memset(stream, 0, 4 + 64);
+-   pvr_csb_pack (stream, CDMCTRL_STREAM_TERMINATE, value) {}
+-   struct pvr_sub_cmd_compute sub_cmd = { 0 };
+-   struct pvr_winsys_compute_submit_info info = { 0 };
+-   pvr_submit_info_stream_init(ctx, control->vma->dev_addr, &sub_cmd, &info);
+-   pvr_submit_info_ext_stream_init(ctx, &info);
+-
+-   const struct pvr_winsys_vma *border = device->border_color_table->table->vma;
+-   const struct pvr_winsys_vma *state = ctx->ctx_switch.compute_state_bo->vma;
+-   for (unsigned i = 0; i < 2 && result == VK_SUCCESS; ++i)
+-      result = pvr_tau_compute_submit_sync(ctx->ws_ctx, &info, control->vma, border, state);
+-
+-   pvr_bo_free(device, control);
++   memcpy(indirect->bo->map, groups, sizeof(groups));
++
++   struct pvr_sub_cmd_compute direct = { 0 }, dispatched = { 0 };
++   result = pvr_rogue_compute_probe_stream(device, PVR_DEV_ADDR_INVALID, &direct);
++   if (result == VK_SUCCESS) {
++      result = pvr_rogue_compute_probe_stream(device, indirect->vma->dev_addr, &dispatched);
++      if (result == VK_SUCCESS)
++         result = pvr_rogue_submit_probe(ctx, &direct, NULL);
++      if (result == VK_SUCCESS)
++         result = pvr_rogue_submit_probe(ctx, &dispatched, indirect);
++      pvr_csb_finish(&dispatched.control_stream);
++   }
++   pvr_csb_finish(&direct.control_stream);
++   pvr_bo_free(device, indirect);
+    return result;
+ }
+diff --git a/src/imagination/vulkan/pvr_job_compute.h b/src/imagination/vulkan/pvr_job_compute.h
+index 6efaeef..edbe69c 100644
+--- a/src/imagination/vulkan/pvr_job_compute.h
++++ b/src/imagination/vulkan/pvr_job_compute.h
+@@ -40,4 +40,8 @@ VkResult PVR_PER_ARCH(compute_job_submit)(struct pvr_compute_ctx *ctx,
+
+ #if defined(__TAU__) && defined(PVR_BUILD_ARCH_ROGUE)
++struct pvr_device;
++VkResult pvr_rogue_compute_probe_stream(struct pvr_device *device,
++                                       pvr_dev_addr_t indirect_addr,
++                                       struct pvr_sub_cmd_compute *sub_cmd);
+ VkResult pvr_rogue_probe_compute_job(struct pvr_compute_ctx *ctx);
+ #endif
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 31f5286..19fe046 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -371,7 +371,6 @@ VkResult pvr_tau_compute_submit_sync(
+    struct pvr_winsys_compute_ctx *base,
+    const struct pvr_winsys_compute_submit_info *info,
+-   const struct pvr_winsys_vma *control,
+-   const struct pvr_winsys_vma *border,
+-   const struct pvr_winsys_vma *state)
++   const struct pvr_tau_compute_ref *buffers,
++   unsigned count)
+ {
+    struct pvr_tau_compute_ctx *ctx = container_of(base, struct pvr_tau_compute_ctx, base);
+@@ -383,12 +382,15 @@ VkResult pvr_tau_compute_submit_sync(
+       return VK_ERROR_INITIALIZATION_FAILED;
+
+-   const struct pvr_winsys_vma *vmas[] = { control, border, state };
+-   const unsigned flags[] = { 0, 0, TAU_GPU_VM_WRITE };
+-   struct __sprt_tau_gpu_ref refs[ARRAY_SIZE(vmas)];
+-   for (unsigned i = 0; i < ARRAY_SIZE(vmas); ++i) {
+-      if (!vmas[i]->bo || vmas[i]->heap->ws != ws)
++   struct __sprt_tau_gpu_ref refs[64];
++   if (!count || count > ARRAY_SIZE(refs))
++      return VK_ERROR_INITIALIZATION_FAILED;
++   for (unsigned i = 0; i < count; ++i) {
++      const struct pvr_winsys_vma *vma = buffers[i].vma;
++      if (!vma || !vma->bo || vma->heap->ws != ws)
+          return VK_ERROR_INITIALIZATION_FAILED;
+-      const struct pvr_tau_bo *bo = container_of(vmas[i]->bo, struct pvr_tau_bo, base);
+-      refs[i] = (struct __sprt_tau_gpu_ref){ bo->handle, flags[i] };
++      const struct pvr_tau_bo *bo = container_of(vma->bo, struct pvr_tau_bo, base);
++      refs[i] = (struct __sprt_tau_gpu_ref){
++         bo->handle, buffers[i].write ? TAU_GPU_VM_WRITE : 0,
++      };
+    }
+
+@@ -409,5 +411,5 @@ VkResult pvr_tau_compute_submit_sync(
+    const bool have_last = ctx->last.value != 0;
+    int status = tau->submit_job(ctx->handle, 0, TAU_SUBMIT_PVR_COMPUTE, &job, sizeof(job),
+-                                refs, ARRAY_SIZE(refs), have_last ? &ctx->last : NULL,
++                                refs, count, have_last ? &ctx->last : NULL,
+                                 have_last ? 1 : 0, &point.value);
+    if (!status) {
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index cb87153..d7a3334 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -489,10 +489,14 @@ VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
+ VkResult pvr_tau_prepare_device(struct pvr_winsys *ws,
+                                 VkResult (*prepare)(void *), void *data);
++struct pvr_tau_compute_ref {
++   const struct pvr_winsys_vma *vma;
++   bool write;
++};
++
+ VkResult pvr_tau_compute_submit_sync(
+    struct pvr_winsys_compute_ctx *ctx,
+    const struct pvr_winsys_compute_submit_info *info,
+-   const struct pvr_winsys_vma *control,
+-   const struct pvr_winsys_vma *border,
+-   const struct pvr_winsys_vma *state);
++   const struct pvr_tau_compute_ref *buffers,
++   unsigned count);
+ bool pvr_tau_device_alive(struct pvr_winsys *ws);
+ #endif

@@ -23,6 +23,7 @@
 #ifndef XENOLITH_REMOTE_XLREMOTESHMPROVIDER_H_
 #define XENOLITH_REMOTE_XLREMOTESHMPROVIDER_H_
 
+#include "XLRemoteTransport.h"
 #include "XLRemoteShmBlock.h"
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::remote {
@@ -51,6 +52,11 @@ public:
 	virtual TransportWaitAddress getWaitAddress() { return {}; }
 
 	// This side closed: withdraw whatever the platform still holds for the peer to find.
+	virtual core::ExternalFrameResult acquireExternalFrame(Rc<core::ExternalFrameLease> &) {
+		return core::ExternalFrameResult::Unsupported;
+	}
+
+
 	virtual void handleLocalClose() { }
 
 protected:

@@ -50,7 +50,8 @@ public:
 	// Sender entry. Packetizes and hashes a copy of `data`, sends the Announce with `meta` (opaque,
 	// type-specific) and `reason` (the triggering message). On accept it streams all packets, then
 	// calls onComplete(id, true) when the peer sends Complete, or onComplete(id, false) on decline,
-	// reply timeout or a later Unavailable; the callback may release(id). Returns the transfer id,
+	// reply timeout or a later Unavailable. For a screenshot, the success callback must release
+	// the transfer so a receiver that negotiated deferred delivery can publish it. Returns the id,
 	// or 0 on immediate failure.
 	//
 	// `priority` orders this transfer against others from this manager (higher first, equal ones
@@ -62,8 +63,8 @@ public:
 	// stops streaming; use cancelTransfer to abandon a transfer explicitly.
 	void releaseObject(uint64_t id);
 
-	// Sender: abandon a transfer still streaming (Cancel). The receiver drops what it assembled;
-	// onComplete fires with false.
+	// Sender: abandon a transfer still eligible for cancellation. The receiver drops the blob
+	// and onComplete fires with false. A legacy receiver may deliver as soon as all packets are sent.
 	void cancelTransfer(uint64_t id);
 
 	// Cancel every transfer still streaming; returns how many. Unlike reset() (disconnect), this
@@ -75,7 +76,7 @@ public:
 
 	// Receiver policy and delivery, set by the owning subclass. acceptPolicy decides whether to
 	// accept an offer (unset: everything under the size ceiling); onReceived delivers the
-	// assembled, hash-validated blob just before Complete is sent.
+	// assembled, hash-validated blob. Negotiated screenshot transfers deliver after Release.
 	Function<bool(DataType, uint64_t size, const Value &meta, const Value &reason)> acceptPolicy;
 	Function<void(uint64_t id, DataType, const Value &meta, const Value &reason, BytesView data)>
 			onReceived;
@@ -103,6 +104,13 @@ protected:
 		uint32_t packetCount = 0;
 		uint32_t nextPacket = 0; // paced sender cursor (see pumpOutgoing)
 		bool completed = false;
+		bool deliverOnRelease = false;
+
+		bool canCancel() const {
+			return !completed && (type != DataType::Screenshot || deliverOnRelease
+					|| !accepted || nextPacket < packetCount);
+		}
+
 		// Streaming starts only after the receiver accepts the Announce.
 		bool accepted = false;
 		int32_t priority = 0;
@@ -116,6 +124,8 @@ protected:
 		uint32_t packetSize = 0;
 		uint32_t packetCount = 0;
 		uint32_t receivedCount = 0;
+		bool deliverOnRelease = false;
+		bool delivered = false;
 		Vector<uint32_t> hashes; // per-packet xxh32 from the announce
 		Vector<bool> received;
 		Bytes buffer; // pre-sized to `size`; chunks land at index*packetSize
@@ -135,6 +145,7 @@ protected:
 	// the erase, since it often owns things that reference the manager.
 	void finishOutgoing(uint64_t id, bool ok);
 
+	void completeIncoming(IncomingTransfer &);
 	void deliverIncoming(IncomingTransfer &);
 
 	// Drop an incoming transfer that will never complete and tell whoever was waiting.

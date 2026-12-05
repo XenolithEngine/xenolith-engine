@@ -7,7 +7,51 @@
 #include "../../include/__impl_libc.h"
 #include <sprt/c/cross/tau_sprt/sprt_tau.h>
 
+namespace {
+
+char standardZone[] = "UTC";
+char daylightZone[] = "UTC";
+
+} // namespace
+
+extern "C" {
+int daylight = 0;
+long timezone = 0;
+SPRT_API char *tzname[2] = {standardZone, daylightZone};
+}
+
 namespace sprt {
+
+__SPRT_C_FUNC void tzset(void) __SPRT_NOEXCEPT {
+	daylight = 0;
+	timezone = 0;
+	tzname[0] = standardZone;
+	tzname[1] = daylightZone;
+}
+
+__SPRT_C_FUNC time_t timegm(struct tm *value) __SPRT_NOEXCEPT {
+	if (!value) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	// Normalize the month before counting Gregorian days in March-based 400-year cycles.
+	int64_t year = int64_t(value->tm_year) + 1900 + value->tm_mon / 12;
+	int month = value->tm_mon % 12;
+	if (month < 0) {
+		month += 12;
+		--year;
+	}
+	year -= month < 2;
+	int64_t era = (year >= 0 ? year : year - 399) / 400;
+	int64_t yearOfEra = year - era * 400;
+	int marchMonth = month < 2 ? month + 10 : month - 2;
+	int64_t days = era * 146097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100
+			+ (153 * marchMonth + 2) / 5 + int64_t(value->tm_mday) - 1 - 719468;
+	time_t seconds = ((days * 24 + value->tm_hour) * 60 + value->tm_min) * 60 + value->tm_sec;
+	return gmtime_r(&seconds, value) ? seconds : -1;
+}
+
 
 static constexpr long long TAU_NS_PER_SEC = 1'000'000'000LL;
 

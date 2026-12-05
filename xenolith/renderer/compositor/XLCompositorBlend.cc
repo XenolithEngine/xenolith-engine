@@ -108,6 +108,18 @@ static void Blend_source(const raster::Target &target, const BlendSource &source
 	}
 }
 
+void blendOver(const raster::Target &target, const BlendSource &source, const URect &clip) {
+	if (target.empty() || !Blend_isSupported(target.format) || !source.pixels
+			|| !Blend_isSupported(source.format) || source.alpha == 0) {
+		return;
+	}
+	auto area = Blend_coverage(source,
+			raster::intersectRects(clip, URect(0, 0, target.width, target.height)));
+	if (area.width && area.height) {
+		Blend_source(target, source, area);
+	}
+}
+
 void blendPlanes(const raster::Target &target, SpanView<BlendSource> sources,
 		const Color4F &background, const URect &clip) {
 	if (target.empty() || !Blend_isSupported(target.format)) {

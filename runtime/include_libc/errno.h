@@ -47,6 +47,11 @@ THE SOFTWARE.
 #else
 
 #include <sprt/wrappers/libc/errno.h>
+#if SPRT_LINUX
+__SPRT_BEGIN_DECL
+extern char *program_invocation_name;
+__SPRT_END_DECL
+#endif
 
 #endif
 

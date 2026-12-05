@@ -51,6 +51,7 @@ extern "C" {
 #define __SPRT_TAU_ECONNREFUSED 111
 #define __SPRT_TAU_EHOSTUNREACH 113
 #define __SPRT_TAU_EINPROGRESS 115
+#define __SPRT_TAU_ESTALE 116
 
 #define __SPRT_TAU_TIMEOUT_INFINITE (~0ull)
 
@@ -120,6 +121,8 @@ void __sprt_tau_debug_write(const char *str, unsigned long len);
 #define __SPRT_TAU_MEM_JIT 2u
 int __sprt_tau_mem_map(unsigned long len, unsigned long align, unsigned flags, void **out);
 int __sprt_tau_mem_unmap(void *addr, unsigned long len);
+// A null address reserves inaccessible space. A fixed address commits or decommits inside it.
+int __sprt_tau_sparse_map(void *addr, unsigned long len, int prot, void **out);
 // Rights of the pages: a mask of READ, WRITE and EXEC. On JIT memory read, read-write, read and
 // execute or none; write and execute together is EACCES. Elsewhere only the rights a mapping has
 // already, without EXEC (EACCES).
@@ -456,6 +459,15 @@ int __sprt_tau_gpu_ctx_destroy(unsigned ctx);
 int __sprt_tau_gpu_bo_create(unsigned heap, unsigned flags, unsigned long long size, unsigned ctx,
 		unsigned long long blob_id, unsigned *bo, void **data);
 int __sprt_tau_gpu_bo_destroy(unsigned bo);
+// PowerVR 1.3 calls. Descriptor arguments identify a slice in an existing BO.
+int __sprt_tau_gpu_pvr_vm_map(unsigned bo, unsigned flags, unsigned long long offset,
+		unsigned long long va, unsigned long long size);
+int __sprt_tau_gpu_pvr_vm_unmap(unsigned long long va, unsigned long long size);
+int __sprt_tau_gpu_pvr_ctx_create(unsigned type, unsigned bo, unsigned offset, unsigned size,
+		unsigned long long callstack_va, unsigned *ctx);
+int __sprt_tau_gpu_pvr_object_create(unsigned type, unsigned bo, unsigned offset, unsigned size,
+		unsigned *object);
+int __sprt_tau_gpu_pvr_object_destroy(unsigned type, unsigned object);
 // Sends `len` bytes of commands, whole words, to `ring` of `ctx` and returns once they are sent:
 // *value is the fence the ring reaches with them.
 int __sprt_tau_gpu_submit(unsigned ctx, unsigned ring, const void *cmds, unsigned len,
@@ -522,7 +534,18 @@ unsigned *__sprt_tau_wm_pending(void);
 int __sprt_tau_wm_accept(struct __sprt_tau_wm_block **block);
 int __sprt_tau_wm_create(unsigned long size, struct __sprt_tau_wm_block **block);
 int __sprt_tau_wm_post(struct __sprt_tau_wm_block *block);
+int __sprt_tau_wm_post_direct(struct __sprt_tau_wm_block *block);
+struct __sprt_tau_wm_frame {
+	void *pixels;
+	unsigned long long serial;
+	unsigned generation, stride, region, units;
+	unsigned short slot, width, height, x, y, content_width, content_height;
+};
+int __sprt_tau_wm_frame_request(struct __sprt_tau_wm_block *, struct __sprt_tau_wm_frame *);
+int __sprt_tau_wm_frame_finish(struct __sprt_tau_wm_block *, struct __sprt_tau_wm_frame *,
+		int submit);
 int __sprt_tau_wm_view(struct __sprt_tau_wm_block *block, struct __sprt_tau_wm_view *view);
+unsigned long long __sprt_tau_wm_connection_id(struct __sprt_tau_wm_block *block);
 int __sprt_tau_wm_alive(struct __sprt_tau_wm_block *block);
 int __sprt_tau_wm_data_alive(struct __sprt_tau_wm_block *block);
 void __sprt_tau_wm_ring(struct __sprt_tau_wm_block *block);
