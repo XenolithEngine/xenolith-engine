@@ -435,6 +435,9 @@ enum class WindowCreationFlags : uint32_t {
 	// Include translated characters in key events even without an active text editor.
 	ReportKeyText = 1 << 12,
 
+	// Wait for the client to request a direct-frame slot with its content bounds.
+	DemandDirectFrame = 1 << 13,
+
 	// Use direct output to display, bypassing whole WM stack
 	// Check if it actually supported with WindowCapabilities::DirectOutput
 	DirectOutput = 1 << 27,
