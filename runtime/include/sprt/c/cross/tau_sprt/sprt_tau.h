@@ -121,6 +121,8 @@ void __sprt_tau_debug_write(const char *str, unsigned long len);
 #define __SPRT_TAU_MEM_JIT 2u
 int __sprt_tau_mem_map(unsigned long len, unsigned long align, unsigned flags, void **out);
 int __sprt_tau_mem_unmap(void *addr, unsigned long len);
+// A null address reserves inaccessible space. A fixed address commits or decommits inside it.
+int __sprt_tau_sparse_map(void *addr, unsigned long len, int prot, void **out);
 // Rights of the pages: a mask of READ, WRITE and EXEC. On JIT memory read, read-write, read and
 // execute or none; write and execute together is EACCES. Elsewhere only the rights a mapping has
 // already, without EXEC (EACCES).
