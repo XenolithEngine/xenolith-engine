@@ -83,6 +83,16 @@ __SPRT_C_FUNC int __SPRT_ID(getentropy)(void *__buffer, __SPRT_ID(size_t) __leng
 #endif
 }
 
+#if SPRT_TAU
+// Third-party libraries use the standard ELF name for optional entropy discovery.
+__SPRT_C_FUNC SPRT_API int tau_posix_getentropy(void *buffer, __SPRT_ID(size_t) size)
+		__asm__("getentropy");
+
+__SPRT_C_FUNC SPRT_API int tau_posix_getentropy(void *buffer, __SPRT_ID(size_t) size) {
+	return getentropy(buffer, size);
+}
+#endif
+
 // Thin pass-through to the platform CSPRNG; the raw return value is forwarded as-is.
 //
 // CALLER CONTRACT: this wrapper does NOT loop. On Linux/Android the underlying
