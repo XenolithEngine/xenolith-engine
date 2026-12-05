@@ -52,10 +52,10 @@ public:
 	virtual TransportWaitAddress getWaitAddress() { return {}; }
 
 	// This side closed: withdraw whatever the platform still holds for the peer to find.
-	virtual core::ExternalFrameResult drawExternalFrame(
-			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &) {
+	virtual core::ExternalFrameResult acquireExternalFrame(Rc<core::ExternalFrameLease> &) {
 		return core::ExternalFrameResult::Unsupported;
 	}
+
 
 	virtual void handleLocalClose() { }
 

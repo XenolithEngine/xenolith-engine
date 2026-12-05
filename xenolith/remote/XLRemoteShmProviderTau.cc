@@ -35,6 +35,41 @@ namespace {
 
 static constexpr size_t kShmTauMaxBlock = 2u << 20;
 
+class TauExternalFrameLease final : public core::ExternalFrameLease {
+public:
+	bool init(Rc<ShmBlockMemory> owner, __sprt_tau_wm_block *block, __sprt_tau_wm_frame frame) {
+		_owner = sp::move(owner);
+		_block = block;
+		_frame = frame;
+		_view = {static_cast<uint8_t *>(frame.pixels), {frame.width, frame.height},
+			{frame.x, frame.y, frame.content_width, frame.content_height}, frame.stride,
+			core::ImageFormat::B8G8R8A8_UNORM, frame.serial, frame.generation, frame.slot};
+		return true;
+	}
+
+	~TauExternalFrameLease() override { (void)finish(core::ExternalFrameAction::Cancel); }
+
+	const core::ExternalFrame &getFrame() const override { return _view; }
+	uint32_t getWriteCapability() const override { return _frame.region; }
+
+	core::ExternalFrameResult finish(core::ExternalFrameAction action) override {
+		using Result = core::ExternalFrameResult;
+		if (!_frame.pixels) {
+			return Result::Lost;
+		}
+		auto status = __sprt_tau_wm_frame_finish(
+				_block, &_frame, action == core::ExternalFrameAction::Submit);
+		_view = {};
+		return status == 0 ? Result::Finished : Result::Lost;
+	}
+
+private:
+	Rc<ShmBlockMemory> _owner;
+	__sprt_tau_wm_block *_block = nullptr;
+	__sprt_tau_wm_frame _frame{};
+	core::ExternalFrame _view{};
+};
+
 class TauShmBlock : public ShmBlockMemory {
 public:
 	virtual ~TauShmBlock() {
@@ -66,8 +101,8 @@ public:
 
 	void enableDirectFrames() { _direct = true; }
 
-	virtual core::ExternalFrameResult drawExternalFrame(
-			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &draw) override {
+	core::ExternalFrameResult acquireExternalFrame(
+			Rc<core::ExternalFrameLease> &lease) override {
 		using Result = core::ExternalFrameResult;
 		if (!_direct) {
 			return Result::Unsupported;
@@ -79,14 +114,8 @@ public:
 		case -__SPRT_TAU_ENOTSUP: return Result::Unsupported;
 		default: return Result::Lost;
 		}
-		auto action = draw({static_cast<uint8_t *>(frame.pixels), {frame.width, frame.height},
-			{frame.x, frame.y, frame.content_width, frame.content_height}, frame.stride,
-			core::ImageFormat::B8G8R8A8_UNORM, frame.serial, frame.generation, frame.slot});
-		return __sprt_tau_wm_frame_finish(_block, &frame,
-					   action == core::ExternalFrameAction::Submit)
-						== 0
-				? Result::Finished
-				: Result::Lost;
+		lease = Rc<TauExternalFrameLease>::create(Rc<ShmBlockMemory>(this), _block, frame);
+		return Result::Finished;
 	}
 
 	uint64_t getPeer() const { return _peer; }

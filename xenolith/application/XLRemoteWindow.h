@@ -135,6 +135,8 @@ public:
 	uint64_t getServerId() const { return _id; }
 	bool allowsQueuedImageUpdates(core::DynamicImage *image) const;
 	bool handlesVideoRedraw(core::DynamicImage *image) const;
+	core::ExternalFrameResult acquireExternalFrame(Rc<core::ExternalFrameLease> &,
+			remote::TransportWaitAddress * = nullptr);
 	// Sample the notification before taking an offer so a pending request can arm a wait.
 	core::ExternalFrameResult drawExternalFrame(
 			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &,

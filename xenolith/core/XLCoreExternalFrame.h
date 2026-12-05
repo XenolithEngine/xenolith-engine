@@ -28,6 +28,14 @@ enum class ExternalFrameResult {
 	Lost
 };
 
+// The writable view and its borrowed capability are valid until finish. Destruction cancels the lease.
+class SP_PUBLIC ExternalFrameLease : public Ref {
+public:
+	virtual const ExternalFrame &getFrame() const = 0;
+	virtual uint32_t getWriteCapability() const = 0;
+	virtual ExternalFrameResult finish(ExternalFrameAction) = 0;
+};
+
 } // namespace stappler::xenolith::core
 
 #endif

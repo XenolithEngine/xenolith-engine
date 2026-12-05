@@ -132,10 +132,10 @@ public:
 	// readiness and on every update tick.
 	virtual Status handleEvents() = 0;
 
-	virtual core::ExternalFrameResult drawExternalFrame(
-			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &) {
+	virtual core::ExternalFrameResult acquireExternalFrame(Rc<core::ExternalFrameLease> &) {
 		return core::ExternalFrameResult::Unsupported;
 	}
+
 
 	virtual bool isClosed() = 0;
 	virtual void close(bool graceful = true) = 0;
