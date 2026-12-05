@@ -220,6 +220,11 @@ Rc<core::Queue> Director::shareQueue(core::Queue::Builder &&builder) {
 				}
 
 				info->application->performOnAppThread([info] {
+					// The window can close while its queue compiles on the render thread.
+					if (info->director->getRenderServer() != info->window.get()) {
+						return;
+					}
+
 					// Allow a connecting client to take this window over. The listener's address
 					// and key were set by whoever opened the session; with no server dictionary,
 					// the client's suggestion is used.

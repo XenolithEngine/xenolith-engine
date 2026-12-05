@@ -792,20 +792,24 @@ void PresentationEngine::scheduleFrameDeadline(NotNull<PresentationFrame> frame)
 		return; // no deadline by default
 	}
 	auto now = sp::platform::clock(ClockType::Monotonic);
-	auto timeout = (deadline > now) ? (deadline - now) : 0;
+	// The looper requires a positive delay. Defer an expired request to avoid
+	// invalidating the frame inside its submission.
+	auto timeout = (deadline > now) ? (deadline - now) : 1;
 
 	auto handle = _loop->getLooper()->schedule(TimeInterval::microseconds(timeout),
 			[this, frame = Rc<PresentationFrame>(frame)](sprt::dispatch::Handle *, bool success) {
-		// erase before invalidate so the resulting handleFrameInvalidated finds nothing to cancel
-		_frameDeadlines.erase(frame.get());
 		if (success) {
+			// Invalidation re-enters cancelFrameDeadline.
+			_frameDeadlines.erase(frame.get());
 			log::source().warn("core::PresentationEngine", "Frame ", frame->getFrameOrder(),
 					" deadline reached; cancelling (stuck waiting for input/dependencies)");
 			frame->invalidate();
 		}
 	}, this);
 
-	_frameDeadlines.emplace(frame.get(), sp::move(handle));
+	if (handle) {
+		_frameDeadlines.emplace(frame.get(), sp::move(handle));
+	}
 }
 
 void PresentationEngine::cancelFrameDeadline(NotNull<PresentationFrame> frame) {
