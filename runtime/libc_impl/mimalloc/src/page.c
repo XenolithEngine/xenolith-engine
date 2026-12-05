@@ -962,6 +962,13 @@ static mi_page_t* mi_large_huge_page_alloc(mi_heap_t* heap, size_t size, size_t 
   size_t block_size = _mi_os_good_alloc_size(size);
   mi_assert_internal(mi_bin(block_size) == MI_BIN_HUGE || page_alignment > 0);
   bool is_huge = (block_size > MI_LARGE_OBJ_SIZE_MAX || page_alignment > 0);
+#if defined(__TAU__)
+  // Huge segments consume physical quota up front. Return segments freed by
+  // other threads before asking Tau for another one.
+  if (is_huge) {
+    _mi_heap_delayed_free_partial(heap);
+  }
+#endif
   #if MI_HUGE_PAGE_ABANDON
   mi_page_queue_t* pq = (is_huge ? NULL : mi_page_queue(heap, block_size));
   #else
