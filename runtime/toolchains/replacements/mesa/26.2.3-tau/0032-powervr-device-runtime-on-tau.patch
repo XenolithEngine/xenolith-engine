@@ -1,0 +1,47 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 80715d26302..c3f1a2b6d4e 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -8,6 +8,9 @@
+ #include <time.h>
+ #include <sprt/c/cross/tau_sprt/sprt_tau.h>
+ 
++#include "pvr_csb.h"
++#include "csbgen/rogue/cdm.h"
++#include "hwdef/rogue_hw_defs.h"
+ #include "pvr_device_info.h"
+ #include "pvr_winsys.h"
+ #include "pvr_winsys_helper.h"
+@@ -344,11 +345,31 @@ static VkResult tau_device_info_init(struct pvr_winsys *ws,
+    if (pvr_device_info_init(info, tau->params.bvnc))
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+ 
++   const uint32_t partition_size =
++      PVR_GET_FEATURE_VALUE(info, tile_size_x, 0) *
++      PVR_GET_FEATURE_VALUE(info, tile_size_y, 0) *
++      PVR_GET_FEATURE_VALUE(info, max_partitions, 0) *
++      PVR_GET_FEATURE_VALUE(info, usc_min_output_registers_per_pix, 0);
++   const uint32_t reserved_shared_size =
++      PVR_GET_FEATURE_VALUE(info, common_store_size_in_dwords, 512U * 4U * 4U) -
++      (256U * 4U) - partition_size;
++   const uint32_t max_coeffs = reserved_shared_size -
++      PVR_GET_FEATURE_VALUE(info, isp_max_tiles_in_flight, 0) *
++      ROGUE_MAX_PIXEL_SHARED_REGISTERS - ROGUE_MAX_VERTEX_SHARED_REGISTERS;
++
++   fprintf(stderr, "PowerVR Tau runtime partition=%u shared=%u coeffs=%u\n",
++           partition_size, reserved_shared_size, max_coeffs);
++
+    /* The GE8300 has one core and a single phantom. */
+    *runtime = (struct pvr_device_runtime_info){
+       .core_count = 1,
+       .num_phantoms = 1,
+       .min_free_list_size = TAU_PVR_FIXED_PM_PAGES * ws->page_size,
+       .max_free_list_size = TAU_PVR_FIXED_PM_PAGES * ws->page_size,
++      .reserved_shared_size = reserved_shared_size,
++      .total_reserved_partition_size = partition_size,
++      .max_coeffs = max_coeffs,
++      .cdm_max_local_mem_size_regs =
++         MIN2(max_coeffs, ROGUE_MAX_PER_KERNEL_LOCAL_MEM_SIZE_REGS),
+    };
+    return VK_SUCCESS;
+ }
