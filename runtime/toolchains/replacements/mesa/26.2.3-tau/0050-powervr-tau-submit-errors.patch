@@ -1,0 +1,27 @@
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -140,7 +140,7 @@
+ static VkResult tau_result_at(int status, const char *where)
+ {
+    if (status)
+-      PVR_TAU_LOG("PowerVR Tau request failed in %s: %d\n", where, status);
++      fprintf(stderr, "PowerVR Tau request failed in %s: %d\n", where, status);
+    switch (status) {
+    case 0: return VK_SUCCESS;
+    case -__SPRT_TAU_ENOMEM: return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -722,9 +722,14 @@
+       dependency = &ctx->last;
+    int status = tau->submit_job(ctx->handle, 0, kind, &job, sizeof(job), refs, ref_count,
+                                 dependency, dependency ? 1 : 0, &point.value);
++   if (status)
++      fprintf(stderr, "PowerVR Tau submit refused kind=%u status=%d\n", kind, status);
+    if (!status) {
+-      if (kind != TAU_SUBMIT_PVR_GEOMETRY)
++      if (kind != TAU_SUBMIT_PVR_GEOMETRY) {
+          status = tau->wait(&point, 1, 0, 3000000000ULL);
++         if (status)
++            fprintf(stderr, "PowerVR Tau submit wait kind=%u status=%d\n", kind, status);
++      }
+       if (!status)
+          ctx->last = point;
+    }
