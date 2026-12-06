@@ -152,6 +152,8 @@ void __tau_copy_tls(unsigned char *tp) {
 
 extern "C" __attribute__((weak)) unsigned long __stack_chk_guard = 0;
 
+extern "C" thread_local const char *__sprt_stdio_active_fmt;
+
 // A fault, not an exit: root counts it against the module's restart limit, so guessing the
 // canary stops the module (RT-A-StackProtector-1, SYS-A-RestartWindow-1).
 extern "C" __attribute__((weak)) __SPRT_NORETURN void __stack_chk_fail(void) {
@@ -165,6 +167,16 @@ extern "C" __attribute__((weak)) __SPRT_NORETURN void __stack_chk_fail(void) {
 	}
 	msg[sizeof(msg) - 1] = '\n';
 	__sprt_tau_debug_write(msg, sizeof(msg));
+	if (__sprt_stdio_active_fmt) {
+		static const char label[] = "printf format: ";
+		__sprt_tau_debug_write(label, sizeof(label) - 1);
+		size_t len = 0;
+		while (len < 512 && __sprt_stdio_active_fmt[len]) {
+			++len;
+		}
+		__sprt_tau_debug_write(__sprt_stdio_active_fmt, len);
+		__sprt_tau_debug_write("\n", 1);
+	}
 	__builtin_trap();
 }
 
