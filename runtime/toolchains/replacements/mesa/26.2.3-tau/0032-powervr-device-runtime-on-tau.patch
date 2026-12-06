@@ -12,7 +12,7 @@ index 80715d26302..c3f1a2b6d4e 100644
  #include "pvr_device_info.h"
  #include "pvr_winsys.h"
  #include "pvr_winsys_helper.h"
-@@ -344,11 +345,31 @@ static VkResult tau_device_info_init(struct pvr_winsys *ws,
+@@ -344,12 +345,32 @@ static VkResult tau_device_info_init(struct pvr_winsys *ws,
     if (pvr_device_info_init(info, tau->params.bvnc))
        return VK_ERROR_INCOMPATIBLE_DRIVER;
  
@@ -44,4 +44,26 @@ index 80715d26302..c3f1a2b6d4e 100644
 +         MIN2(max_coeffs, ROGUE_MAX_PER_KERNEL_LOCAL_MEM_SIZE_REGS),
     };
     return VK_SUCCESS;
+ }
+@@ -836,6 +858,7 @@ static VkResult tau_transfer_submit(const struct pvr_winsys_transfer_ctx *base,
+    if (info->cmd_count != 1 || !info->cmds[0].fw_stream_len ||
+        info->cmds[0].fw_stream_len > sizeof(info->cmds[0].fw_stream))
+       return VK_ERROR_INITIALIZATION_FAILED;
++   fprintf(stderr, "PowerVR Tau transfer begin\n");
+    VkResult result = tau_wait_sync(info->wait);
+    if (result == VK_SUCCESS)
+       result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_TRANSFER,
+@@ -845,5 +868,6 @@ static VkResult tau_transfer_submit(const struct pvr_winsys_transfer_ctx *base,
+                                info->cmds[0].flags.use_single_core, NULL, 0, NULL, NULL);
+    if (result == VK_SUCCESS && signal_sync)
+       result = vk_sync_signal(NULL, signal_sync, 0);
++   fprintf(stderr, "PowerVR Tau transfer complete result=%d\n", result);
+    return result;
+ }
+@@ -936,5 +960,6 @@ static VkResult tau_render_submit(const struct pvr_winsys_render_ctx *base,
+       result = vk_sync_signal(NULL, signal_geom, 0);
+    if (result == VK_SUCCESS && signal_frag)
+       result = vk_sync_signal(NULL, signal_frag, 0);
++   fprintf(stderr, "PowerVR Tau render complete result=%d\n", result);
+    return result;
  }
