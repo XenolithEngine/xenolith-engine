@@ -162,6 +162,7 @@ public:
 	// thread, when the readers ahead of it let go. Waiters are served in order.
 	void lock(PlaneFrameAccess, NotNull<Loop>, LockCallback &&cb);
 	Rc<PlaneFrameLock> tryLockExclusive(NotNull<Loop>);
+	Rc<PlaneFrameLock> tryLockShared(NotNull<Loop>);
 
 protected:
 	friend class PlaneFrameLock;
