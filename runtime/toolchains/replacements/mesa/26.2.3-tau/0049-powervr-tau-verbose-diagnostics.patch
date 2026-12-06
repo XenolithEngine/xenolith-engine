@@ -1,0 +1,712 @@
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -52,6 +52,7 @@
+ #include "pvr_pass.h"
+ #include "pvr_pds.h"
+ #include "pvr_physical_device.h"
++#include "pvr_tau_log.h"
+ #include "pvr_robustness.h"
+ #include "pvr_sampler.h"
+ #include "pvr_types.h"
+@@ -3030,12 +3031,12 @@
+       }
+
+       pco_process_ir(pco_ctx, *pco);
+-      fprintf(stderr, "PowerVR PCO process done stage=%u\n", stage);
++      PVR_TAU_LOG("PowerVR PCO process done stage=%u\n", stage);
+       pco_encode_ir(pco_ctx, *pco);
+-      fprintf(stderr, "PowerVR PCO encode done stage=%u\n", stage);
+-   }
+-
+-   fprintf(stderr, "PowerVR vertex state save\n");
++      PVR_TAU_LOG("PowerVR PCO encode done stage=%u\n", stage);
++   }
++
++   PVR_TAU_LOG("PowerVR vertex state save\n");
+    pvr_vertex_state_save(gfx_pipeline, *vs);
+
+    if (pCreateInfo->flags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR) {
+@@ -3073,9 +3074,9 @@
+       goto err_free_build_context;
+
+    if (*fs) {
+-      fprintf(stderr, "PowerVR fragment state save\n");
++      PVR_TAU_LOG("PowerVR fragment state save\n");
+       pvr_fragment_state_save(gfx_pipeline, *fs);
+-      fprintf(stderr, "PowerVR fragment state done\n");
++      PVR_TAU_LOG("PowerVR fragment state done\n");
+       fragment_state->is_passthrough = build_fs_passthrough;
+
+       if (pCreateInfo->flags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR) {
+--- a/src/imagination/vulkan/pvr_arch_job_transfer.c
++++ b/src/imagination/vulkan/pvr_arch_job_transfer.c
+@@ -39,6 +39,7 @@
+ #include "pvr_job_transfer.h"
+ #include "pvr_physical_device.h"
+ #include "pvr_tex_state.h"
++#include "pvr_tau_log.h"
+ #include "pvr_transfer_frag_store.h"
+ #include "pvr_types.h"
+ #include "pvr_usc.h"
+@@ -2824,7 +2825,7 @@
+
+    VkResult result;
+
+-   fprintf(stderr, "PowerVR transfer core pass=%u custom=%u\n", pass_idx, state->custom_mapping.pass_count);
++   PVR_TAU_LOG("PowerVR transfer core pass=%u custom=%u\n", pass_idx, state->custom_mapping.pass_count);
+    *finished_out = true;
+
+    state->common_ptr = 0U;
+@@ -2898,7 +2899,7 @@
+       result = pvr_pbe_src_format(transfer_cmd, state, &state->shader_props);
+       if (result != VK_SUCCESS)
+          return result;
+-      fprintf(stderr, "PowerVR transfer format ready\n");
++      PVR_TAU_LOG("PowerVR transfer format ready\n");
+
+       pvr_uv_space(dev_info, transfer_cmd, state);
+
+@@ -2911,7 +2912,7 @@
+       result = pvr_msaa_state(dev_info, transfer_cmd, state, 0);
+       if (result != VK_SUCCESS)
+          return result;
+-      fprintf(stderr, "PowerVR transfer msaa ready\n");
++      PVR_TAU_LOG("PowerVR transfer msaa ready\n");
+
+       state->shader_props.pick_component =
+          pvr_pick_component_needed(&state->custom_mapping);
+@@ -2944,7 +2945,7 @@
+                                                     &sh_reg_layout);
+          if (result != VK_SUCCESS)
+             return result;
+-         fprintf(stderr, "PowerVR transfer shader info ready\n");
++         PVR_TAU_LOG("PowerVR transfer shader info ready\n");
+
+          assert(kick_usc_pds_dev_addr.addr <= UINT32_MAX);
+          state->pds_shader_task_offset = (uint32_t)kick_usc_pds_dev_addr.addr;
+@@ -2966,7 +2967,7 @@
+                                        &pvr_bo);
+       if (result != VK_SUCCESS)
+          return result;
+-      fprintf(stderr, "PowerVR transfer allocation ready\n");
++      PVR_TAU_LOG("PowerVR transfer allocation ready\n");
+
+       dma_space = (uint32_t *)pvr_bo_suballoc_get_map_addr(pvr_bo);
+
+@@ -2977,7 +2978,7 @@
+                                        dma_space);
+       if (result != VK_SUCCESS)
+          return result;
+-      fprintf(stderr, "PowerVR transfer sampler ready\n");
++      PVR_TAU_LOG("PowerVR transfer sampler ready\n");
+
+       pvr_dma_texture_floats(transfer_cmd, state, sh_reg_layout, dma_space);
+
+@@ -3006,7 +3007,7 @@
+          pvr_pds_unitex(dev_info, ctx, transfer_cmd, &unitex_prog, prep_data);
+       if (result != VK_SUCCESS)
+          return result;
+-      fprintf(stderr, "PowerVR transfer pds ready\n");
++      PVR_TAU_LOG("PowerVR transfer pds ready\n");
+
+       pvr_csb_pack (&regs->isp_bgobjvals, CR_ISP_BGOBJVALS, reg) {
+          reg.enablebgtag = true;
+@@ -3035,7 +3036,7 @@
+    }
+
+    pvr_setup_hwbg_object(dev_info, state);
+-   fprintf(stderr, "PowerVR transfer hwbg ready\n");
++   PVR_TAU_LOG("PowerVR transfer hwbg ready\n");
+
+    pvr_csb_pack (&regs->isp_render, CR_ISP_RENDER, reg) {
+       reg.mode_type = ROGUE_CR_ISP_RENDER_MODE_TYPE_FAST_SCALE;
+@@ -3051,12 +3052,12 @@
+    result = pvr_pbe_setup(transfer_cmd, ctx, state);
+    if (result != VK_SUCCESS)
+       return result;
+-   fprintf(stderr, "PowerVR transfer pbe ready\n");
++   PVR_TAU_LOG("PowerVR transfer pbe ready\n");
+
+    result = pvr_isp_tiles(device, state);
+    if (result != VK_SUCCESS)
+       return result;
+-   fprintf(stderr, "PowerVR transfer tiles ready\n");
++   PVR_TAU_LOG("PowerVR transfer tiles ready\n");
+
+    if (PVR_HAS_FEATURE(&device->pdevice->dev_info, gpu_multicore_support)) {
+       pvr_csb_pack (&regs->frag_screen, CR_FRAG_SCREEN, reg) {
+@@ -4624,7 +4625,7 @@
+                                  uint32_t pass_idx,
+                                  bool *finished_out)
+ {
+-   fprintf(stderr, "PowerVR transfer clip pass=%u flags=%x\n", pass_idx, transfer_cmd->flags);
++   PVR_TAU_LOG("PowerVR transfer clip pass=%u flags=%x\n", pass_idx, transfer_cmd->flags);
+    struct pvr_transfer_3d_state *state = &prep_data->state;
+    uint32_t texel_unwind_src = state->custom_mapping.texel_unwind_src;
+    struct pvr_transfer_cmd bg_cmd = { 0U };
+@@ -5247,7 +5248,7 @@
+                        uint32_t max_clip_rects,
+                        struct pvr_transfer_custom_mapping *custom_mapping)
+ {
+-   fprintf(stderr, "PowerVR transfer mapping begin\n");
++   PVR_TAU_LOG("PowerVR transfer mapping begin\n");
+    const uint32_t dst_bpp =
+       vk_format_get_blocksizebits(transfer_cmd->dst.vk_format);
+    const struct pvr_transfer_cmd_source *src = NULL;
+@@ -5293,7 +5294,7 @@
+          return false;
+    }
+
+-   fprintf(stderr, "PowerVR transfer mapping dst unwind=%u extend=%u\n",
++   PVR_TAU_LOG("PowerVR transfer mapping dst unwind=%u extend=%u\n",
+            custom_mapping->texel_unwind_dst, custom_mapping->texel_extend_dst);
+    if (transfer_cmd->source_count > 0) {
+       src = &transfer_cmd->sources[0];
+@@ -5326,7 +5327,7 @@
+          return false;
+    }
+
+-   fprintf(stderr, "PowerVR transfer mapping src unwind=%u extend=%u\n",
++   PVR_TAU_LOG("PowerVR transfer mapping src unwind=%u extend=%u\n",
+            custom_mapping->texel_unwind_src, custom_mapping->texel_extend_src);
+    VkRect2D rect = transfer_cmd->scissor;
+    assert(
+@@ -5391,7 +5392,7 @@
+          (int32_t)custom_mapping->texel_extend_dst;
+    }
+
+-   fprintf(stderr, "PowerVR transfer mapping generate passes=%u\n", custom_mapping->pass_count);
++   PVR_TAU_LOG("PowerVR transfer mapping generate passes=%u\n", custom_mapping->pass_count);
+    if (transfer_cmd->source_count > 0) {
+       pvr_generate_custom_mapping(transfer_cmd->sources[0].surface.stride,
+                                   transfer_cmd->sources[0].surface.width,
+@@ -5412,7 +5413,7 @@
+                                   custom_mapping);
+    }
+
+-   fprintf(stderr, "PowerVR transfer mapping done passes=%u\n", custom_mapping->pass_count);
++   PVR_TAU_LOG("PowerVR transfer mapping done passes=%u\n", custom_mapping->pass_count);
+    return true;
+ }
+
+@@ -5642,7 +5643,7 @@
+    state->dont_force_pbe = false;
+    state->pass_idx = pass_idx;
+
+-   fprintf(stderr, "PowerVR transfer copy pass=%u sources=%u flags=%x\n",
++   PVR_TAU_LOG("PowerVR transfer copy pass=%u sources=%u flags=%x\n",
+            pass_idx, transfer_cmd->source_count, transfer_cmd->flags);
+    pvr_transfer_set_filter(transfer_cmd, state);
+
+@@ -5702,9 +5703,9 @@
+    }
+
+    if (pass_idx == 0U) {
+-      fprintf(stderr, "PowerVR transfer custom begin\n");
++      PVR_TAU_LOG("PowerVR transfer custom begin\n");
+       pvr_get_custom_mapping(dev_info, active_cmd, 3U, &state->custom_mapping);
+-      fprintf(stderr, "PowerVR transfer custom passes=%u\n", state->custom_mapping.pass_count);
++      PVR_TAU_LOG("PowerVR transfer custom passes=%u\n", state->custom_mapping.pass_count);
+
+       if (state->custom_mapping.texel_extend_src > 1U)
+          state->custom_mapping.texel_extend_dst = 1U;
+@@ -6001,12 +6002,12 @@
+    struct pvr_winsys_transfer_submit_info submit_info;
+
+    pvr_transfer_job_ws_submit_info_init(ctx, submit, wait, &submit_info);
+-   fprintf(stderr, "PowerVR transfer winsys begin commands=%u\n", submit_info.cmd_count);
++   PVR_TAU_LOG("PowerVR transfer winsys begin commands=%u\n", submit_info.cmd_count);
+    VkResult result = ctx->device->ws->ops->transfer_submit(ctx->ws_ctx,
+                                                            &submit_info,
+                                                            &ctx->device->pdevice->dev_info,
+                                                            signal_sync);
+-   fprintf(stderr, "PowerVR transfer winsys done result=%d\n", result);
++   PVR_TAU_LOG("PowerVR transfer winsys done result=%d\n", result);
+    return result;
+ }
+
+@@ -6023,7 +6024,7 @@
+    uint32_t pass = 0U;
+    VkResult result;
+
+-   fprintf(stderr, "PowerVR transfer inner begin flags=%x\n", transfer_cmd->flags);
++   PVR_TAU_LOG("PowerVR transfer inner begin flags=%x\n", transfer_cmd->flags);
+    /* Transfer queue might decide to do a blit in multiple passes. When the
+     * prepare doesn't set the finished flag this code will keep calling the
+     * prepare with increasing pass. If queued transfers are submitted from
+@@ -6054,7 +6055,7 @@
+       if (pass == 0U) {
+          if (!pvr_3d_validate_addr(transfer_cmd))
+             return vk_error(ctx->device, VK_ERROR_FEATURE_NOT_PRESENT);
+-         fprintf(stderr, "PowerVR transfer address valid\n");
++         PVR_TAU_LOG("PowerVR transfer address valid\n");
+       } else {
+          /* Transfer queue workarounds could use more than one pass with 3D
+           * path.
+@@ -6070,7 +6071,7 @@
+             pvr_3d_copy_blit(ctx, transfer_cmd, prep_data, pass, &finished);
+       }
+       if (pass < 20 || !(pass % 100))
+-         fprintf(stderr, "PowerVR transfer prepare pass=%u result=%d finished=%d\n", pass, result, finished);
++         PVR_TAU_LOG("PowerVR transfer prepare pass=%u result=%d finished=%d\n", pass, result, finished);
+       if (result != VK_SUCCESS)
+          return result;
+
+@@ -6113,7 +6114,7 @@
+                                       struct vk_sync *wait_sync,
+                                       struct vk_sync *signal_sync)
+ {
+-   fprintf(stderr, "PowerVR transfer job begin\n");
++   PVR_TAU_LOG("PowerVR transfer job begin\n");
+    list_for_each_entry_safe (struct pvr_transfer_cmd,
+                              transfer_cmd,
+                              sub_cmd->transfer_cmds,
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -30,6 +30,7 @@
+  */
+
+ #include "pvr_queue.h"
++#include "pvr_tau_log.h"
+
+ #include <assert.h>
+ #include <stdbool.h>
+@@ -321,7 +322,7 @@
+                                  queue->next_job_wait_sync[PVR_JOB_TYPE_FRAG],
+                                  geom_signal_sync,
+                                  frag_signal_sync);
+-   fprintf(stderr, "PowerVR queue render submitted result=%d\n", result);
++   PVR_TAU_LOG("PowerVR queue render submitted result=%d\n", result);
+
+    if (original_ctrl_stream_addr.addr > 0)
+       job->ctrl_stream_addr = original_ctrl_stream_addr;
+@@ -334,7 +335,7 @@
+    if (job->run_frag)
+       pvr_update_job_syncs(device, queue, frag_signal_sync, PVR_JOB_TYPE_FRAG);
+
+-   fprintf(stderr, "PowerVR queue render syncs done\n");
++   PVR_TAU_LOG("PowerVR queue render syncs done\n");
+    /* FIXME: DoShadowLoadOrStore() */
+
+    return VK_SUCCESS;
+@@ -409,13 +410,13 @@
+    struct vk_sync *sync;
+    VkResult result;
+
+-   fprintf(stderr, "PowerVR queue transfer sync create\n");
++   PVR_TAU_LOG("PowerVR queue transfer sync create\n");
+    result = vk_sync_create(&device->vk,
+                            &device->pdevice->ws->syncobj_type,
+                            0U,
+                            0UL,
+                            &sync);
+-   fprintf(stderr, "PowerVR queue transfer sync created result=%d\n", result);
++   PVR_TAU_LOG("PowerVR queue transfer sync created result=%d\n", result);
+    if (result != VK_SUCCESS)
+       return result;
+
+@@ -475,7 +476,7 @@
+                               struct pvr_queue *queue,
+                               struct pvr_sub_cmd_event_barrier *sub_cmd)
+ {
+-   fprintf(stderr, "PowerVR queue barrier src=%x dst=%x\n",
++   PVR_TAU_LOG("PowerVR queue barrier src=%x dst=%x\n",
+            sub_cmd->wait_for_stage_mask, sub_cmd->wait_at_stage_mask);
+    const uint32_t src_mask = sub_cmd->wait_for_stage_mask;
+    const uint32_t dst_mask = sub_cmd->wait_at_stage_mask;
+@@ -825,7 +826,7 @@
+          assert(sub_cmd->gfx.job.view_state.rt_datasets);
+          result =
+             pvr_process_graphics_cmd(device, queue, cmd_buffer, &sub_cmd->gfx);
+-         fprintf(stderr, "PowerVR queue graphics done result=%d\n", result);
++         PVR_TAU_LOG("PowerVR queue graphics done result=%d\n", result);
+          break;
+       }
+
+@@ -834,7 +835,7 @@
+          break;
+
+       case PVR_SUB_CMD_TYPE_TRANSFER: {
+-         fprintf(stderr, "PowerVR queue transfer case\n");
++         PVR_TAU_LOG("PowerVR queue transfer case\n");
+          const bool serialize_with_frag = sub_cmd->transfer.serialize_with_frag;
+
+          if (serialize_with_frag) {
+--- a/src/imagination/vulkan/pvr_transfer_frag_store.c
++++ b/src/imagination/vulkan/pvr_transfer_frag_store.c
+@@ -35,6 +35,7 @@
+ #include "pvr_pds.h"
+ #include "pvr_physical_device.h"
+ #include "pvr_transfer_frag_store.h"
++#include "pvr_tau_log.h"
+ #include "pvr_types.h"
+ #include "pvr_usc.h"
+ #include "util/hash_table.h"
+@@ -211,12 +212,12 @@
+
+    sh_reg_layout->driver_total = next_free_sh_reg;
+
+-   fprintf(stderr, "PowerVR shader compile begin samples=%u pbe=%u floats=%u rate=%u\n",
++   PVR_TAU_LOG("PowerVR shader compile begin samples=%u pbe=%u floats=%u rate=%u\n",
+            shader_props->layer_props.sample_count, shader_props->layer_props.pbe_format,
+            shader_props->layer_props.layer_floats, shader_props->full_rate);
+    pco_shader *tq =
+       pvr_uscgen_tq(device->pdevice->pco_ctx, shader_props, sh_reg_layout);
+-   fprintf(stderr, "PowerVR shader compile done\n");
++   PVR_TAU_LOG("PowerVR shader compile done\n");
+
+    *num_usc_temps_out = pco_shader_data(tq)->common.temps;
+
+@@ -225,7 +226,7 @@
+                                pco_shader_binary_size(tq),
+                                cache_line_size,
+                                &entry_data->usc_upload);
+-   fprintf(stderr, "PowerVR shader upload result=%d\n", result);
++   PVR_TAU_LOG("PowerVR shader upload result=%d\n", result);
+
+    ralloc_free(tq);
+
+@@ -254,16 +255,16 @@
+    if (!entry_data)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+-   fprintf(stderr, "PowerVR shader entry compile begin\n");
++   PVR_TAU_LOG("PowerVR shader entry compile begin\n");
+    result = pvr_transfer_frag_store_entry_data_compile(device,
+                                                        entry_data,
+                                                        shader_props,
+                                                        &num_usc_temps);
+-   fprintf(stderr, "PowerVR shader entry compile result=%d\n", result);
++   PVR_TAU_LOG("PowerVR shader entry compile result=%d\n", result);
+    if (result != VK_SUCCESS)
+       goto err_free_entry;
+
+-   fprintf(stderr, "PowerVR shader doutu temps=%u\n", num_usc_temps);
++   PVR_TAU_LOG("PowerVR shader doutu temps=%u\n", num_usc_temps);
+    dev_addr = entry_data->usc_upload->dev_addr;
+    dev_addr.addr -= device->heaps.usc_heap->base_addr.addr;
+
+@@ -273,10 +274,10 @@
+                        get_doutu_sample_rate(&device->pdevice->dev_info,
+                                              shader_props->full_rate),
+                        false);
+-   fprintf(stderr, "PowerVR shader doutu ready\n");
++   PVR_TAU_LOG("PowerVR shader doutu ready\n");
+
+    pvr_pds_kick_usc(&kick_usc_pds_prog, NULL, 0U, false, PDS_GENERATE_SIZES);
+-   fprintf(stderr, "PowerVR shader pds sizes data=%u code=%u\n",
++   PVR_TAU_LOG("PowerVR shader pds sizes data=%u code=%u\n",
+            kick_usc_pds_prog.data_size, kick_usc_pds_prog.code_size);
+
+    result = pvr_bo_alloc(device,
+@@ -286,7 +287,7 @@
+                          16,
+                          PVR_BO_ALLOC_FLAG_CPU_MAPPED,
+                          &entry_data->kick_usc_pds_upload);
+-   fprintf(stderr, "PowerVR shader pds allocation result=%d\n", result);
++   PVR_TAU_LOG("PowerVR shader pds allocation result=%d\n", result);
+    if (result != VK_SUCCESS)
+       goto err_free_usc_upload;
+
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -35,6 +35,7 @@
+ #include "pvr_csb.h"
+ #include "pvr_debug.h"
+ #include "pvr_device.h"
++#include "pvr_tau_log.h"
+ #include "pvr_csb_enum_helpers.h"
+ #include "pvr_debug.h"
+ #include "pvr_free_list.h"
+@@ -1569,7 +1570,7 @@
+                                            &device->pdevice->dev_info,
+                                            signal_sync_geom,
+                                            signal_sync_frag);
+-   fprintf(stderr, "PowerVR job render ws done run_frag=%d result=%d\n", job->run_frag, result);
++   PVR_TAU_LOG("PowerVR job render ws done run_frag=%d result=%d\n", job->run_frag, result);
+    if (result != VK_SUCCESS)
+       return result;
+
+@@ -1586,6 +1587,6 @@
+       rt_dataset->need_frag = true;
+    }
+
+-   fprintf(stderr, "PowerVR job render done\n");
++   PVR_TAU_LOG("PowerVR job render done\n");
+    return VK_SUCCESS;
+ }
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -14,6 +14,7 @@
+ #include "pvr_device_info.h"
+ #include "pvr_winsys.h"
+ #include "pvr_winsys_helper.h"
++#include "../pvr_tau_log.h"
+ #include "util/list.h"
+ #include "util/u_atomic.h"
+ #include "vk_alloc.h"
+@@ -131,7 +132,7 @@
+ {
+    const bool alive = !p_atomic_read(&tau->failed) && tau->get_session() == tau->session;
+    if (!alive)
+-      fprintf(stderr, "PowerVR Tau device is not alive: failed=%d session=%llu expected=%llu\n",
++      PVR_TAU_LOG("PowerVR Tau device is not alive: failed=%d session=%llu expected=%llu\n",
+               p_atomic_read(&tau->failed), tau->get_session(), tau->session);
+    return alive;
+ }
+@@ -139,7 +140,7 @@
+ static VkResult tau_result_at(int status, const char *where)
+ {
+    if (status)
+-      fprintf(stderr, "PowerVR Tau request failed in %s: %d\n", where, status);
++      PVR_TAU_LOG("PowerVR Tau request failed in %s: %d\n", where, status);
+    switch (status) {
+    case 0: return VK_SUCCESS;
+    case -__SPRT_TAU_ENOMEM: return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -186,9 +187,9 @@
+    unsigned bo_flags = bo->cpu_access ? TAU_GPU_BO_MAPPABLE : 0;
+    if (flags & PVR_WINSYS_BO_FLAG_GPU_UNCACHED)
+       bo_flags |= TAU_GPU_BO_PVR_UNCACHED;
+-   fprintf(stderr, "PowerVR Tau BO create begin size=%llu\n", (unsigned long long)size);
++   PVR_TAU_LOG("PowerVR Tau BO create begin size=%llu\n", (unsigned long long)size);
+    VkResult result = tau_result(tau->bo_create(0, bo_flags, size, 0, 0, &bo->handle, &bo->data));
+-   fprintf(stderr, "PowerVR Tau BO create done handle=%u result=%d\n", bo->handle, result);
++   PVR_TAU_LOG("PowerVR Tau BO create done handle=%u result=%d\n", bo->handle, result);
+    if (result != VK_SUCCESS) {
+       vk_free(ws->alloc, bo);
+       return result;
+@@ -213,7 +214,7 @@
+
+    int status = tau_alive(tau) ? tau->bo_destroy(bo->handle) : 0;
+    if (status) {
+-      fprintf(stderr, "PowerVR Tau BO destroy failed: %d\n", status);
++      PVR_TAU_LOG("PowerVR Tau BO destroy failed: %d\n", status);
+       p_atomic_set(&tau->failed, 1);
+    }
+    pthread_mutex_lock(&tau->bos_lock);
+@@ -230,7 +231,7 @@
+       return VK_ERROR_DEVICE_LOST;
+    if (!bo->cpu_access || base->map || (addr && addr != bo->data))
+       return VK_ERROR_MEMORY_MAP_FAILED;
+-   fprintf(stderr, "PowerVR Tau BO map handle=%u\n", bo->handle);
++   PVR_TAU_LOG("PowerVR Tau BO map handle=%u\n", bo->handle);
+    base->map = bo->data;
+    return VK_SUCCESS;
+ }
+@@ -260,7 +261,7 @@
+
+    size = ALIGN_POT(size, heap->page_size);
+    alignment = MAX2(alignment, heap->page_size);
+-   fprintf(stderr, "PowerVR Tau heap alloc begin size=%llu\n", (unsigned long long)size);
++   PVR_TAU_LOG("PowerVR Tau heap alloc begin size=%llu\n", (unsigned long long)size);
+    pthread_mutex_lock(&heap->lock);
+    uint64_t address;
+    if (fixed.addr) {
+@@ -270,7 +271,7 @@
+       address = util_vma_heap_alloc(&heap->vma_heap, size, alignment);
+    }
+    pthread_mutex_unlock(&heap->lock);
+-   fprintf(stderr, "PowerVR Tau heap alloc done address=%llx\n", (unsigned long long)address);
++   PVR_TAU_LOG("PowerVR Tau heap alloc done address=%llx\n", (unsigned long long)address);
+    if (!address) {
+       vk_free(heap->ws->alloc, vma);
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -311,12 +312,12 @@
+    if (rounded > vma->size)
+       return VK_ERROR_MEMORY_MAP_FAILED;
+
+-   fprintf(stderr, "PowerVR Tau VM map begin bo=%u\n", bo->handle);
++   PVR_TAU_LOG("PowerVR Tau VM map begin bo=%u\n", bo->handle);
+    int status = tau->vm_map(bo->handle, TAU_GPU_VM_WRITE, offset - head,
+                             vma->dev_addr.addr, rounded);
+-   fprintf(stderr, "PowerVR Tau VM map done bo=%u result=%d\n", bo->handle, status);
++   PVR_TAU_LOG("PowerVR Tau VM map done bo=%u result=%d\n", bo->handle, status);
+    if (status)
+-      fprintf(stderr, "PowerVR Tau VM map bo=%u offset=%llu va=%llx size=%llu: %d\n",
++      PVR_TAU_LOG("PowerVR Tau VM map bo=%u offset=%llu va=%llx size=%llu: %d\n",
+               bo->handle, offset - head, vma->dev_addr.addr, rounded, status);
+    VkResult result = tau_result(status);
+    if (result != VK_SUCCESS)
+@@ -337,7 +338,7 @@
+    struct pvr_winsys_bo *bo = vma->bo;
+    int status = tau_alive(tau) ? tau->vm_unmap(vma->dev_addr.addr, vma->mapped_size) : 0;
+    if (status) {
+-      fprintf(stderr, "PowerVR Tau VM unmap failed: %d\n", status);
++      PVR_TAU_LOG("PowerVR Tau VM unmap failed: %d\n", status);
+       p_atomic_set(&tau->failed, 1);
+    }
+    vma->bo = NULL;
+@@ -366,7 +367,7 @@
+       PVR_GET_FEATURE_VALUE(info, isp_max_tiles_in_flight, 0) *
+       ROGUE_MAX_PIXEL_SHARED_REGISTERS - ROGUE_MAX_VERTEX_SHARED_REGISTERS;
+
+-   fprintf(stderr, "PowerVR Tau runtime partition=%u shared=%u coeffs=%u\n",
++   PVR_TAU_LOG("PowerVR Tau runtime partition=%u shared=%u coeffs=%u\n",
+            partition_size, reserved_shared_size, max_coeffs);
+
+    /* The GE8300 has one core and a single phantom. */
+@@ -437,7 +438,7 @@
+    struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
+    int status = tau_alive(tau) ? tau->object_destroy(type, object) : 0;
+    if (status) {
+-      fprintf(stderr, "PowerVR Tau object destroy failed: %d\n", status);
++      PVR_TAU_LOG("PowerVR Tau object destroy failed: %d\n", status);
+       p_atomic_set(&tau->failed, 1);
+       tau->close();
+    }
+@@ -610,7 +611,7 @@
+          nanosleep(&(const struct timespec){ .tv_nsec = 1000000 }, NULL);
+    }
+    if ((status || !tau_alive(tau)) && tau->get_session() == tau->session) {
+-      fprintf(stderr, "PowerVR Tau context %u destroy failed: %d alive=%d\n",
++      PVR_TAU_LOG("PowerVR Tau context %u destroy failed: %d alive=%d\n",
+               ctx->handle, status, tau_alive(tau));
+       p_atomic_set(&tau->failed, 1);
+       tau->close();
+@@ -843,7 +844,7 @@
+    if (info->cmd_count != 1 || !info->cmds[0].fw_stream_len ||
+        info->cmds[0].fw_stream_len > sizeof(info->cmds[0].fw_stream))
+       return VK_ERROR_INITIALIZATION_FAILED;
+-   fprintf(stderr, "PowerVR Tau transfer begin\n");
++   PVR_TAU_LOG("PowerVR Tau transfer begin\n");
+    VkResult result = tau_wait_sync(info->wait);
+    if (result == VK_SUCCESS)
+       result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_TRANSFER,
+@@ -851,7 +852,7 @@
+                                info->cmds[0].flags.use_single_core, NULL, 0, NULL, NULL);
+    if (result == VK_SUCCESS && signal_sync)
+       result = vk_sync_signal(NULL, signal_sync, 0);
+-   fprintf(stderr, "PowerVR Tau transfer complete result=%d\n", result);
++   PVR_TAU_LOG("PowerVR Tau transfer complete result=%d\n", result);
+    return result;
+ }
+
+@@ -944,24 +945,24 @@
+       result = vk_sync_signal(NULL, signal_geom, 0);
+    if (result == VK_SUCCESS && signal_frag)
+       result = vk_sync_signal(NULL, signal_frag, 0);
+-   fprintf(stderr, "PowerVR Tau render complete result=%d\n", result);
++   PVR_TAU_LOG("PowerVR Tau render complete result=%d\n", result);
+    return result;
+ }
+
+ static VkResult tau_null_job_submit(struct pvr_winsys *ws, struct vk_sync_wait *waits,
+                                     uint32_t wait_count, struct vk_sync_signal *signal)
+ {
+-   fprintf(stderr, "PowerVR Tau barrier begin waits=%u\n", wait_count);
++   PVR_TAU_LOG("PowerVR Tau barrier begin waits=%u\n", wait_count);
+    for (uint32_t i = 0; i < wait_count; ++i) {
+-      fprintf(stderr, "PowerVR Tau barrier wait=%u sync=%p\n", i, (void *)waits[i].sync);
++      PVR_TAU_LOG("PowerVR Tau barrier wait=%u sync=%p\n", i, (void *)waits[i].sync);
+       VkResult result = vk_sync_wait(NULL, waits[i].sync, waits[i].wait_value,
+                                      VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
+-      fprintf(stderr, "PowerVR Tau barrier wait=%u result=%d\n", i, result);
++      PVR_TAU_LOG("PowerVR Tau barrier wait=%u result=%d\n", i, result);
+       if (result != VK_SUCCESS)
+          return result;
+    }
+    VkResult result = signal ? vk_sync_signal(NULL, signal->sync, signal->signal_value) : VK_SUCCESS;
+-   fprintf(stderr, "PowerVR Tau barrier complete result=%d\n", result);
++   PVR_TAU_LOG("PowerVR Tau barrier complete result=%d\n", result);
+    return result;
+ }
+
+--- a/src/imagination/vulkan/winsys/pvr_tau_sync.c
++++ b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: MIT */
+ #include <stdio.h>
+ #include "pvr_winsys.h"
++#include "../pvr_tau_log.h"
+ #include "util/cnd_monotonic.h"
+ #include "util/timespec.h"
+ #include "vk_sync.h"
+@@ -14,7 +15,7 @@
+
+ static VkResult tau_sync_init(struct vk_device *device, struct vk_sync *base, uint64_t initial)
+ {
+-   fprintf(stderr, "PowerVR Tau sync init=%p\n", (void *)base);
++   PVR_TAU_LOG("PowerVR Tau sync init=%p\n", (void *)base);
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+    if (mtx_init(&sync->lock, mtx_plain) != thrd_success)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+@@ -23,17 +24,17 @@
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    sync->signaled = initial != 0;
+-   fprintf(stderr, "PowerVR Tau sync initialized=%p\n", (void *)base);
++   PVR_TAU_LOG("PowerVR Tau sync initialized=%p\n", (void *)base);
+    return VK_SUCCESS;
+ }
+
+ static void tau_sync_finish(struct vk_device *device, struct vk_sync *base)
+ {
+-   fprintf(stderr, "PowerVR Tau sync destroy=%p\n", (void *)base);
++   PVR_TAU_LOG("PowerVR Tau sync destroy=%p\n", (void *)base);
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+    u_cnd_monotonic_destroy(&sync->changed);
+    mtx_destroy(&sync->lock);
+-   fprintf(stderr, "PowerVR Tau sync destroyed=%p\n", (void *)base);
++   PVR_TAU_LOG("PowerVR Tau sync destroyed=%p\n", (void *)base);
+ }
+
+ static VkResult tau_sync_signal(struct vk_device *device, struct vk_sync *base, uint64_t value)
+@@ -57,7 +58,7 @@
+
+ static VkResult tau_sync_move(struct vk_device *device, struct vk_sync *dst, struct vk_sync *src)
+ {
+-   fprintf(stderr, "PowerVR Tau sync move=%p to=%p\n", (void *)src, (void *)dst);
++   PVR_TAU_LOG("PowerVR Tau sync move=%p to=%p\n", (void *)src, (void *)dst);
+    if (dst == src)
+       return VK_SUCCESS;
+    struct pvr_tau_sync *out = container_of(dst, struct pvr_tau_sync, base);
+@@ -72,7 +73,7 @@
+       u_cnd_monotonic_broadcast(&out->changed);
+    mtx_unlock(&second->lock);
+    mtx_unlock(&first->lock);
+-   fprintf(stderr, "PowerVR Tau sync moved=%p to=%p\n", (void *)src, (void *)dst);
++   PVR_TAU_LOG("PowerVR Tau sync moved=%p to=%p\n", (void *)src, (void *)dst);
+    return VK_SUCCESS;
+ }
+
+@@ -86,7 +87,7 @@
+       timespec_from_nsec(&time, deadline);
+
+    mtx_lock(&sync->lock);
+-   fprintf(stderr, "PowerVR Tau sync wait=%p signaled=%d\n", (void *)base, sync->signaled);
++   PVR_TAU_LOG("PowerVR Tau sync wait=%p signaled=%d\n", (void *)base, sync->signaled);
+    /* A synchronous submit publishes its point only after the GPU fence. */
+    int status = thrd_success;
+    while (!sync->signaled && status == thrd_success)
+@@ -94,7 +95,7 @@
+                          u_cnd_monotonic_timedwait(&sync->changed, &sync->lock, &time);
+    const bool signaled = sync->signaled;
+    mtx_unlock(&sync->lock);
+-   fprintf(stderr, "PowerVR Tau sync waited=%p signaled=%d status=%d\n", (void *)base, signaled, status);
++   PVR_TAU_LOG("PowerVR Tau sync waited=%p signaled=%d status=%d\n", (void *)base, signaled, status);
+    if (signaled)
+       return VK_SUCCESS;
+    return status == thrd_timedout ? VK_TIMEOUT : VK_ERROR_UNKNOWN;
+--- /dev/null
++++ b/src/imagination/vulkan/pvr_tau_log.h
+@@ -0,0 +1,20 @@
++/* Copyright 2026 Xenolith Team
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef PVR_TAU_LOG_H
++#define PVR_TAU_LOG_H
++
++#include <stdio.h>
++
++#ifdef __TAU__
++#include "util/os_misc.h"
++#define PVR_TAU_LOG(...)                         \
++   do {                                          \
++      if (os_get_option("PVR_TAU_VERBOSE"))      \
++         fprintf(stderr, __VA_ARGS__);           \
++   } while (0)
++#else
++#define PVR_TAU_LOG(...) fprintf(stderr, __VA_ARGS__)
++#endif
++
++#endif
