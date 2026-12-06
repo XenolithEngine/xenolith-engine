@@ -155,8 +155,16 @@ extern "C" __attribute__((weak)) unsigned long __stack_chk_guard = 0;
 // A fault, not an exit: root counts it against the module's restart limit, so guessing the
 // canary stops the module (RT-A-StackProtector-1, SYS-A-RestartWindow-1).
 extern "C" __attribute__((weak)) __SPRT_NORETURN void __stack_chk_fail(void) {
-	static const char msg[] = "*** stack smashing detected ***\n";
-	__sprt_tau_debug_write(msg, sizeof(msg) - 1);
+	static const char prefix[] = "*** stack smashing detected *** return=0x";
+	static const char digits[] = "0123456789abcdef";
+	char msg[sizeof(prefix) - 1 + 16 + 1];
+	__builtin_memcpy(msg, prefix, sizeof(prefix) - 1);
+	auto pc = (__SPRT_ID(uintptr_t))__builtin_return_address(0);
+	for (unsigned i = 0; i < 16; ++i) {
+		msg[sizeof(prefix) - 1 + i] = digits[(pc >> ((15 - i) * 4)) & 0xf];
+	}
+	msg[sizeof(msg) - 1] = '\n';
+	__sprt_tau_debug_write(msg, sizeof(msg));
 	__builtin_trap();
 }
 
