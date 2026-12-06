@@ -67,3 +67,19 @@ index 80715d26302..c3f1a2b6d4e 100644
 +   fprintf(stderr, "PowerVR Tau render complete result=%d\n", result);
     return result;
  }
+@@ -941,9 +965,14 @@ static VkResult tau_null_job_submit(struct pvr_winsys *ws, struct vk_sync_wait *
+ {
++   fprintf(stderr, "PowerVR Tau barrier begin waits=%u\n", wait_count);
+    for (uint32_t i = 0; i < wait_count; ++i) {
++      fprintf(stderr, "PowerVR Tau barrier wait=%u sync=%p\n", i, (void *)waits[i].sync);
+       VkResult result = vk_sync_wait(NULL, waits[i].sync, waits[i].wait_value,
+                                      VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
++      fprintf(stderr, "PowerVR Tau barrier wait=%u result=%d\n", i, result);
+       if (result != VK_SUCCESS)
+          return result;
+    }
+-   return signal ? vk_sync_signal(NULL, signal->sync, signal->signal_value) : VK_SUCCESS;
++   VkResult result = signal ? vk_sync_signal(NULL, signal->sync, signal->signal_value) : VK_SUCCESS;
++   fprintf(stderr, "PowerVR Tau barrier complete result=%d\n", result);
++   return result;
+ }
