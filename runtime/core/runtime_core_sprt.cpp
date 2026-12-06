@@ -236,6 +236,10 @@ static void __plock_release(__plock_storage *storage, __SPRT_ID(sprt_plock_t) lo
 	}
 }
 
+static __SPRT_ID(sprt_lock_flags_t) recursiveLockFlags() {
+	return sprt_rlock_supports(__SPRT_SPRT_LOCK_FLAG_PI) == 0 ? __SPRT_SPRT_LOCK_FLAG_PI : 0;
+}
+
 __SPRT_C_FUNC
 int __SPRT_ID(sprt_plock_lock)(__SPRT_ID(sprt_plock_t) lock, __SPRT_ID(sprt_lock_flags_t) flags,
 		__SPRT_ID(pid_t) * tidPtr) {
@@ -267,7 +271,7 @@ int __SPRT_ID(sprt_plock_lock)(__SPRT_ID(sprt_plock_t) lock, __SPRT_ID(sprt_lock
 
 	auto res = rmutex_base::_lock<sprt_rlock_wait, nullptr,
 			bool(__SPRT_SPRT_RLOCK_PI_REQUIRES_EXTENDED_CALL)>(data->data.value, tid, 0,
-			__SPRT_SPRT_LOCK_FLAG_PI);
+			recursiveLockFlags());
 	switch (res) {
 	case Status::Ok:
 	case Status::Propagate: ++data->data.counter; break;
@@ -315,7 +319,7 @@ int __SPRT_ID(sprt_plock_trylock)(__SPRT_ID(sprt_plock_t) lock, __SPRT_ID(sprt_l
 
 		auto res = rmutex_base::_lock<sprt_rlock_wait, nullptr,
 				bool(__SPRT_SPRT_RLOCK_PI_REQUIRES_EXTENDED_CALL)>(data->data.value, tid, 0,
-				__SPRT_SPRT_LOCK_FLAG_PI);
+				recursiveLockFlags());
 		switch (res) {
 		case Status::Ok:
 		case Status::Propagate: ++data->data.counter; break;
@@ -335,7 +339,7 @@ int __SPRT_ID(sprt_plock_trylock)(__SPRT_ID(sprt_plock_t) lock, __SPRT_ID(sprt_l
 
 		auto data = *link;
 		auto res = rmutex_base::_try_lock<sprt_rlock_try_wait>(data->data.value, tid,
-				__SPRT_SPRT_LOCK_FLAG_PI);
+				recursiveLockFlags());
 		switch (res) {
 		case Status::Ok:
 		case Status::Propagate:
@@ -365,42 +369,15 @@ int __SPRT_ID(sprt_plock_unlock)(__SPRT_ID(sprt_plock_t) lock, __SPRT_ID(sprt_lo
 		__SPRT_ID(pid_t) * tidPtr) {
 
 	auto doUnlock = [&](rmutex_base::value_type &data, uint32_t *counter) {
-		rmutex_base::tid_type tidWithPrio = __sprt_gettid();
-		rmutex_base::value_type zero = {0};
-
-		rmutex_base::value_type expected;
-		*rmutex_base::getNativeValue(expected) =
-				_atomic::loadRel(rmutex_base::getNativeValue(data));
-
-		if (counter && *counter <= 0) {
-			return Status::ErrorNotPermitted;
-		}
-
-		if ((*rmutex_base::getNativeValue(expected) & rmutex_base::THREAD_ID_MASK)
-				!= (tidWithPrio & rmutex_base::THREAD_ID_MASK)) {
-			return Status::ErrorNotPermitted;
-		}
-
-		if (counter && --*counter > 0) {
-			// some recursive locks still in place
-			return Status::Propagate;
-		}
-
-		if (tidPtr) {
+		rmutex_base::value_type tid = {0};
+		*rmutex_base::getNativeValue(tid) = __sprt_gettid();
+		const auto owner = _atomic::loadRel(rmutex_base::getNativeValue(data));
+		if (tidPtr && *counter == 1
+				&& (owner & rmutex_base::THREAD_ID_MASK)
+						== (*rmutex_base::getNativeValue(tid) & rmutex_base::THREAD_ID_MASK)) {
 			*tidPtr = 0;
 		}
-
-		// The lock is taken with the PI flag, so it is released as rmutex_base::_unlock releases
-		// a PI lock: with waiters the word keeps our tid for a kernel that hands it over itself.
-		if ((*rmutex_base::getNativeValue(expected) & rmutex_base::WAITERS_BIT) == 0
-				&& _atomic::compareSwap(rmutex_base::getNativeValue(data),
-						rmutex_base::getNativeValue(expected), *rmutex_base::getNativeValue(zero))) {
-			return Status::Done;
-		}
-		if (sprt_rlock_wake(&data, __SPRT_SPRT_LOCK_FLAG_PI) != 0) {
-			return status::errnoToStatus(__sprt_errno);
-		}
-		return Status::Ok;
+		return rmutex_base::_unlock<sprt_rlock_wake>(data, tid, counter, recursiveLockFlags());
 	};
 
 	auto storage = __libc_get_plock_storage();
@@ -474,7 +451,7 @@ void rmutex::lock() {
 
 	auto res = _lock<__sprt_sprt_rlock_wait, nullptr,
 			bool(__SPRT_SPRT_RLOCK_PI_REQUIRES_EXTENDED_CALL)>(_data.value, tid, 0,
-			__SPRT_SPRT_LOCK_FLAG_PI);
+			recursiveLockFlags());
 	switch (res) {
 	case Status::Ok:
 	case Status::Propagate: ++_data.counter; break;
@@ -490,7 +467,7 @@ bool rmutex::try_lock() {
 	__sprt_sprt_rlock_t tid;
 	*getNativeValue(tid) = __sprt_gettid();
 
-	auto res = _try_lock<__sprt_sprt_rlock_try_wait>(_data.value, tid, __SPRT_SPRT_LOCK_FLAG_PI);
+	auto res = _try_lock<__sprt_sprt_rlock_try_wait>(_data.value, tid, recursiveLockFlags());
 	switch (res) {
 	case Status::Ok:
 	case Status::Propagate:
@@ -510,8 +487,7 @@ bool rmutex::unlock() {
 	__sprt_sprt_rlock_t tid;
 	*getNativeValue(tid) = __sprt_gettid();
 
-	return _unlock<__sprt_sprt_rlock_wake>(_data.value, tid, &_data.counter,
-				   __SPRT_SPRT_LOCK_FLAG_PI)
+	return _unlock<__sprt_sprt_rlock_wake>(_data.value, tid, &_data.counter, recursiveLockFlags())
 			== Status::Ok;
 }
 
