@@ -74,7 +74,7 @@ unexport SPRT_TARGET_BIN := $(TARGET_SYSROOT)/usr/bin
 
 include stage0.mk
 
-$(OUT_SYSROOT)/release: $(STAGE0_CLANG_CC) $(STAGE0_GLSLANG)
+$(OUT_SYSROOT)/release: $(STAGE0_CLANG_CC) $(STAGE0_OBJDUMP) $(STAGE0_GLSLANG) $(LOCAL_MAKEFILE)
 	$(call rule_rm,$(OUT_SYSROOT))
 	$(call rule_mkdir,$(OUT_SYSROOT))
 	$(call rule_mkdir,$(OUT_SYSROOT)/lib)
@@ -98,6 +98,7 @@ $(OUT_SYSROOT)/release: $(STAGE0_CLANG_CC) $(STAGE0_GLSLANG)
 	$(call rule_hardlink,$(OUT_SYSROOT)/bin/llvm-ar.exe,$(OUT_SYSROOT)/bin/llvm-dlltool.exe)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/llvm-objcopy.exe,$(OUT_SYSROOT)/bin)
 	$(call rule_hardlink,$(OUT_SYSROOT)/bin/llvm-objcopy.exe,$(OUT_SYSROOT)/bin/llvm-strip.exe)
+	$(call rule_cp,$(STAGE0_OBJDUMP),$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/llvm-rc.exe,$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/lldb.exe,$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/lldb-server.exe,$(OUT_SYSROOT)/bin)
@@ -107,7 +108,7 @@ $(OUT_SYSROOT)/release: $(STAGE0_CLANG_CC) $(STAGE0_GLSLANG)
 	$(call rule_cp,$(SPRT_TARGET_BIN)/sprt.dll,$(OUT_SYSROOT)/bin)
 	@echo '$(GIT_TAG)' > $@
 
-$(OUT_SYSROOT)/host.mk: $(lastword $(MAKEFILE_LIST))
+$(OUT_SYSROOT)/host.mk: $(LOCAL_MAKEFILE) $(OUT_SYSROOT)/release
 	@echo 'HOST_ROOT := $$(patsubst %/,%,$$(dir $$(lastword $$(MAKEFILE_LIST))))' > $@
 	@echo 'HOST_BINDIR := $$(HOST_ROOT)/bin' >> $@
 	@echo 'HOST_CC := $$(HOST_BINDIR)/clang.exe' >> $@
@@ -136,6 +137,7 @@ $(OUT_SYSROOT)/bin/xlmake.exe: $(TARGET_SYSROOT)/target.mk $(OUT_SYSROOT)/host.m
 		STAPPLER_TARGET=$(SP_ARCH_CLANG) \
 		LOCAL_INSTALL_DIR=$(abspath $(OUT_SYSROOT)/bin) \
 		LOCAL_OUTDIR=$(abspath build/xlmake) \
+		APPCONFIG_APP_PATH_COMMON=1 \
 		RELEASE=1
 
 # After release: that recipe starts by wiping OUT_SYSROOT.
