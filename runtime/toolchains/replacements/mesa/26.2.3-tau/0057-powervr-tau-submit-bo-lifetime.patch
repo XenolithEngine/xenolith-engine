@@ -1,0 +1,44 @@
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -686,10 +686,19 @@
+       vk_alloc(ws->alloc, ref_count * sizeof(*refs), 8, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+    if (!refs)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
++   struct pvr_tau_bo **pinned =
++      vk_alloc(ws->alloc, ref_count * sizeof(*pinned), 8, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
++   if (!pinned) {
++      vk_free(ws->alloc, refs);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
+    unsigned index = 0;
+    pthread_mutex_lock(&tau->bos_lock);
+-   list_for_each_entry (struct pvr_tau_bo, bo, &tau->bos, link)
+-      refs[index++] = (struct __sprt_tau_gpu_ref){ bo->handle, TAU_GPU_VM_WRITE };
++   list_for_each_entry (struct pvr_tau_bo, bo, &tau->bos, link) {
++      refs[index] = (struct __sprt_tau_gpu_ref){ bo->handle, TAU_GPU_VM_WRITE };
++      pinned[index++] = bo;
++      p_atomic_inc(&bo->refs);
++   }
+    pthread_mutex_unlock(&tau->bos_lock);
+ 
+    const bool partial = kind == TAU_SUBMIT_PVR_PARTIAL;
+@@ -701,6 +710,9 @@
+                                        PVR_WINSYS_BO_FLAG_CPU_ACCESS, &stream);
+    PVR_TAU_LOG("PowerVR Tau submit allocated kind=%u result=%d\n", kind, result);
+    if (result != VK_SUCCESS) {
++      for (unsigned i = 0; i < ref_count; ++i)
++         tau_buffer_destroy(&pinned[i]->base);
++      vk_free(ws->alloc, pinned);
+       vk_free(ws->alloc, refs);
+       return result;
+    }
+@@ -746,6 +758,9 @@
+       p_atomic_set(&tau->failed, 1);
+       tau->close();
+    }
++   for (unsigned i = 0; i < ref_count; ++i)
++      tau_buffer_destroy(&pinned[i]->base);
++   vk_free(ws->alloc, pinned);
+    tau_buffer_destroy(stream);
+    vk_free(ws->alloc, refs);
+    PVR_TAU_LOG("PowerVR Tau submit return kind=%u result=%d\n", kind, result);
