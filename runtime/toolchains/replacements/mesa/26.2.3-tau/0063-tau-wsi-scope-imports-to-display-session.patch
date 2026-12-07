@@ -1,0 +1,81 @@
+--- a/src/vulkan/wsi/wsi_common_tau.c
++++ b/src/vulkan/wsi/wsi_common_tau.c
+@@ -898,17 +898,34 @@
+    return wsi_swapchain_wait_for_present_semaphore(wsi_chain, waitValue, timeout);
+ }
+
++static void
++wsi_tau_release_plane_buffers(struct wsi_tau_swapchain *chain, uint32_t count,
++                              unsigned long long generation)
++{
++   struct wsi_tau_screen *screen = chain->screen;
++   unsigned long long current;
++
++   mtx_lock(&screen->mutex);
++   /* Buffer numbers belong to one display session. */
++   if (screen->planes && screen->p_release &&
++       wsi_tau_query(screen, &current) == 0 && current == generation) {
++      for (uint32_t i = 0; i < count; i++) {
++         if (chain->images[i].buffer)
++            screen->p_release(chain->images[i].buffer);
++      }
++   }
++   mtx_unlock(&screen->mutex);
++}
++
+ static VkResult
+ wsi_tau_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+                             const VkAllocationCallbacks *pAllocator)
+ {
+    struct wsi_tau_swapchain *chain = (struct wsi_tau_swapchain *)wsi_chain;
+
++   wsi_tau_release_plane_buffers(chain, chain->base.image_count, chain->generation);
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+       struct wsi_tau_image *image = &chain->images[i];
+-      /* one on screen stays imported: its BO going turns the plane off */
+-      if (image->buffer && chain->screen->p_release)
+-         chain->screen->p_release(image->buffer);
+       if (image->base.image != VK_NULL_HANDLE)
+          wsi_destroy_image(&chain->base, &image->base);
+       if (image->fd >= 0)
+@@ -1036,13 +1053,6 @@
+                                 &chain->images[image].base);
+       if (result != VK_SUCCESS)
+          goto fail_destroy_images;
+-      if (planes) {
+-         result = wsi_tau_import_image(chain, &chain->images[image], pCreateInfo->imageFormat);
+-         if (result != VK_SUCCESS) {
+-            ++image;
+-            goto fail_destroy_images;
+-         }
+-      }
+    }
+
+    mtx_lock(&tau_screen.mutex);
+@@ -1053,6 +1063,15 @@
+       result = VK_ERROR_OUT_OF_DATE_KHR;
+       goto fail_destroy_images;
+    }
++   if (planes) {
++      for (uint32_t i = 0; i < image; i++) {
++         result = wsi_tau_import_image(chain, &chain->images[i], pCreateInfo->imageFormat);
++         if (result != VK_SUCCESS) {
++            mtx_unlock(&tau_screen.mutex);
++            goto fail_destroy_images;
++         }
++      }
++   }
+    chain->generation = generation;
+    chain->serial = ++tau_screen.serial;
+    for (unsigned i = 0; i < 2; i++) {
+@@ -1066,9 +1085,8 @@
+    return VK_SUCCESS;
+
+ fail_destroy_images:
++   wsi_tau_release_plane_buffers(chain, image, generation);
+    for (uint32_t i = 0; i < image; i++) {
+-      if (chain->images[i].buffer)
+-         tau_screen.p_release(chain->images[i].buffer);
+       if (chain->images[i].base.image != VK_NULL_HANDLE)
+          wsi_destroy_image(&chain->base, &chain->images[i].base);
+       if (chain->images[i].fd >= 0)
