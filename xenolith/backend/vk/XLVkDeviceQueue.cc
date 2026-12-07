@@ -1116,9 +1116,7 @@ const CommandBuffer *CommandPool::recordBuffer(Device &dev,
 
 	auto result = cb(*b);
 
-	dev.getTable()->vkEndCommandBuffer(buf);
-
-	if (!result) {
+	if (dev.getTable()->vkEndCommandBuffer(buf) != VK_SUCCESS || !result) {
 		dev.getTable()->vkFreeCommandBuffers(dev.getDevice(), _commandPool, 1, &buf);
 		return nullptr;
 	}
