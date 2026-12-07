@@ -718,6 +718,13 @@ Rc<core::Framebuffer> Loop::acquireFramebuffer(const PassData *data,
 }
 
 void Loop::releaseFramebuffer(Rc<core::Framebuffer> &&fb) {
+#if SPRT_TAU
+	// Idle PowerVR framebuffers hold firmware render targets.
+	if (_internal->device->getInfo().properties.deviceDriver.driverID
+			== VK_DRIVER_ID_IMAGINATION_OPEN_SOURCE_MESA) {
+		return;
+	}
+#endif
 	_frameCache->releaseFramebuffer(move(fb));
 }
 
