@@ -15,6 +15,22 @@ static_assert(__SPRT_POLLIN == __SPRT_TAU_POLLIN && __SPRT_POLLOUT == __SPRT_TAU
 
 namespace {
 
+unsigned pipeEpoch;
+
+struct ReadinessEpoch {
+	unsigned io = __sprt_tau_io_epoch();
+	unsigned pipe = __atomic_load_n(&pipeEpoch, __ATOMIC_SEQ_CST);
+
+	void wait(unsigned long long timeout) const {
+		__sprt_tau_event_wait(&pipeEpoch, pipe, io, timeout);
+	}
+};
+
+void notifyPipeProgress() {
+	__atomic_add_fetch(&pipeEpoch, 1u, __ATOMIC_SEQ_CST);
+	__sprt_tau_event_signal();
+}
+
 struct LocalPipe {
 	static constexpr size_t Capacity = 4'096;
 	mutex lock;
@@ -34,7 +50,7 @@ ssize_t pipeRead(__fd_slot *slot, void *buffer, size_t size, off64_t *offset, ui
 	}
 	auto &pipe = *static_cast<LocalPipe *>(slot->handle);
 	for (;;) {
-		const auto epoch = __sprt_tau_io_epoch();
+		const ReadinessEpoch epoch;
 		unique_lock lock(pipe.lock);
 		if (pipe.used) {
 			const auto count = min(size, pipe.used);
@@ -44,7 +60,7 @@ ssize_t pipeRead(__fd_slot *slot, void *buffer, size_t size, off64_t *offset, ui
 			pipe.head = (pipe.head + count) % LocalPipe::Capacity;
 			pipe.used -= count;
 			lock.unlock();
-			__sprt_tau_event_signal();
+			notifyPipeProgress();
 			return count;
 		}
 		if (!pipe.writer) {
@@ -54,7 +70,7 @@ ssize_t pipeRead(__fd_slot *slot, void *buffer, size_t size, off64_t *offset, ui
 			return __tau_ret(-EAGAIN);
 		}
 		lock.unlock();
-		__sprt_tau_io_wait(epoch, __SPRT_TAU_TIMEOUT_INFINITE);
+		epoch.wait(__SPRT_TAU_TIMEOUT_INFINITE);
 	}
 }
 
@@ -65,7 +81,7 @@ ssize_t pipeWrite(__fd_slot *slot, const void *buffer, size_t size, off64_t *off
 	auto &pipe = *static_cast<LocalPipe *>(slot->handle);
 	size_t done = 0;
 	while (done < size) {
-		const auto epoch = __sprt_tau_io_epoch();
+		const ReadinessEpoch epoch;
 		unique_lock lock(pipe.lock);
 		const auto room = LocalPipe::Capacity - pipe.used;
 		const bool nonblocking = slot->flags & __SPRT_O_NONBLOCK;
@@ -83,7 +99,7 @@ ssize_t pipeWrite(__fd_slot *slot, const void *buffer, size_t size, off64_t *off
 			pipe.used += count;
 			done += count;
 			lock.unlock();
-			__sprt_tau_event_signal();
+			notifyPipeProgress();
 			if (nonblocking) {
 				break;
 			}
@@ -92,7 +108,7 @@ ssize_t pipeWrite(__fd_slot *slot, const void *buffer, size_t size, off64_t *off
 				return __tau_ret(-EAGAIN);
 			}
 			lock.unlock();
-			__sprt_tau_io_wait(epoch, __SPRT_TAU_TIMEOUT_INFINITE);
+			epoch.wait(__SPRT_TAU_TIMEOUT_INFINITE);
 		}
 	}
 	return done;
@@ -107,7 +123,7 @@ int pipeClose(__fd_slot *slot) {
 	slot->handle = nullptr;
 	const bool unused = !pipe->reader && !pipe->writer;
 	lock.unlock();
-	__sprt_tau_event_signal();
+	notifyPipeProgress();
 	if (unused) {
 		sprt::__delete(pipe);
 	}
@@ -170,7 +186,7 @@ static int __tau_poll(struct __SPRT_POLLFD_NAME *fds, __SPRT_ID(nfds_t) n, unsig
 	auto libc = __libc::get();
 	unsigned long long deadline = timeoutNs == __SPRT_TAU_TIMEOUT_INFINITE ? 0 : __sprt_tau_clock_ns() + timeoutNs;
 	for (;;) {
-		unsigned epoch = __sprt_tau_io_epoch();
+		const ReadinessEpoch epoch;
 		int ready = 0;
 		for (__SPRT_ID(nfds_t) i = 0; i < n; ++i) {
 			fds[i].revents = 0;
@@ -203,7 +219,7 @@ static int __tau_poll(struct __SPRT_POLLFD_NAME *fds, __SPRT_ID(nfds_t) n, unsig
 		if (timeoutNs == 0 || (deadline && now >= deadline)) {
 			return 0;
 		}
-		__sprt_tau_io_wait(epoch, deadline ? deadline - now : __SPRT_TAU_TIMEOUT_INFINITE);
+		epoch.wait(deadline ? deadline - now : __SPRT_TAU_TIMEOUT_INFINITE);
 	}
 }
 
