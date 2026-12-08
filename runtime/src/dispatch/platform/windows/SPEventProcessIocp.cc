@@ -575,8 +575,13 @@ Rc<ProcessHandle> spawnProcessIocp(QueueData *data, HandleClass *processClass,
 	// child as stdout/stderr).
 	static sprt::atomic<uint32_t> s_pipeCounter(0);
 	auto pipeId = ++s_pipeCounter;
-	String nameUtf8 = toString("\\\\.\\pipe\\sprtproc.", uint32_t(GetCurrentProcessId()), ".",
-			uint32_t(pipeId));
+	DWORD appContainer = 0;
+	DWORD returned = 0;
+	GetTokenInformation(GetCurrentThreadEffectiveToken(), TokenIsAppContainer, &appContainer,
+			sizeof(appContainer), &returned);
+	// AppContainer pipe endpoints share the app's LOCAL namespace.
+	String nameUtf8 = toString(appContainer ? "\\\\.\\pipe\\LOCAL\\sprtproc." : "\\\\.\\pipe\\sprtproc.",
+			uint32_t(GetCurrentProcessId()), ".", uint32_t(pipeId));
 	WideString wname;
 	unicode::toUtf16([&](WideStringView w) { wname.append(w.data(), w.size()); }, nameUtf8);
 	wname.push_back(char16_t(0));
