@@ -186,6 +186,15 @@ Rc<PlaneFrameLock> PlaneFrame::tryLockExclusive(NotNull<Loop> loop) {
 	return Rc<PlaneFrameLock>::create(this, PlaneFrameAccess::Exclusive, loop);
 }
 
+Rc<PlaneFrameLock> PlaneFrame::tryLockShared(NotNull<Loop> loop) {
+	{
+		sprt::unique_lock lock(_lockMutex);
+		if (_exclusiveLock || !_lockQueue.empty()) { return nullptr; }
+		++_sharedLocks;
+	}
+	return Rc<PlaneFrameLock>::create(this, PlaneFrameAccess::Shared, loop);
+}
+
 void PlaneFrame::unlock(PlaneFrameAccess access) {
 	Vector<LockRequest> granted;
 	{

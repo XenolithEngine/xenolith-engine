@@ -377,14 +377,27 @@ void __libc::load_file_fd_ops(__fd_ops *ops) {
 	ops->fo_msync = &__file_msync;
 }
 
-// Zeroed pages anywhere in the map region; there is no fixed placement. Only MAP_JIT memory
-// may be executable, its rights set after it is mapped.
+extern "C" int __sprt_tau_sparse_map(void *, unsigned long, int, void **) __attribute__((weak));
+
 void *__file_mmap_anon(void *addr, size_t length, int prot, int flags, off_t) {
+	bool jit = flags & __SPRT_MAP_JIT;
+	bool fixed = flags & __SPRT_MAP_FIXED;
+	if (!jit && __sprt_tau_sparse_map && ((fixed && addr) || (!addr && !prot))) {
+		int rights = ((prot & __SPRT_PROT_READ) ? __SPRT_TAU_PROT_READ : 0)
+				| ((prot & __SPRT_PROT_WRITE) ? __SPRT_TAU_PROT_WRITE : 0)
+				| ((prot & __SPRT_PROT_EXEC) ? __SPRT_TAU_PROT_EXEC : 0);
+		void *mapping = nullptr;
+		int status = __sprt_tau_sparse_map(addr, length, rights, &mapping);
+		if (status == 0) {
+			return mapping;
+		}
+		__sprt_errno = -status;
+		return __SPRT_MAP_FAILED;
+	}
 	if ((flags & __SPRT_MAP_FIXED) && addr) {
 		__sprt_errno = ENOTSUP;
 		return __SPRT_MAP_FAILED;
 	}
-	bool jit = flags & __SPRT_MAP_JIT;
 	if ((prot & __SPRT_PROT_EXEC) && !jit) {
 		__sprt_errno = EACCES;
 		return __SPRT_MAP_FAILED;
@@ -406,6 +419,13 @@ void *__file_mmap_anon(void *addr, size_t length, int prot, int flags, off_t) {
 	return p;
 }
 
-int __file_munmap_anon(void *addr, size_t length) { return __sprt_tau_mem_unmap(addr, length); }
+int __file_munmap_anon(void *addr, size_t length) {
+	int status = __sprt_tau_mem_unmap(addr, length);
+	if (status != 0) {
+		__sprt_errno = -status;
+		return -1;
+	}
+	return 0;
+}
 
 } // namespace sprt

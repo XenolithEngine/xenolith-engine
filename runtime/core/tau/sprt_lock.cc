@@ -79,7 +79,7 @@ static int sprt_rlock_try_wait(__SPRT_ID(sprt_rlock_t) *, __SPRT_ID(sprt_lock_fl
 }
 
 static int sprt_rlock_wake(__SPRT_ID(sprt_rlock_t) * value, __SPRT_ID(sprt_lock_flags_t)) {
-	__atomic_store_n(&value->u32_2, (__SPRT_ID(uint32_t))0, __ATOMIC_SEQ_CST);
+	// The generic unlock path already released the word. A waiter may own it now.
 	__sprt_tau_futex_wake(reinterpret_cast<volatile unsigned *>(&value->u32_2), 1);
 	return 0;
 }

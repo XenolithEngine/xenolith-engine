@@ -51,6 +51,7 @@ extern "C" {
 #define __SPRT_TAU_ECONNREFUSED 111
 #define __SPRT_TAU_EHOSTUNREACH 113
 #define __SPRT_TAU_EINPROGRESS 115
+#define __SPRT_TAU_ESTALE 116
 
 #define __SPRT_TAU_TIMEOUT_INFINITE (~0ull)
 
@@ -120,6 +121,8 @@ void __sprt_tau_debug_write(const char *str, unsigned long len);
 #define __SPRT_TAU_MEM_JIT 2u
 int __sprt_tau_mem_map(unsigned long len, unsigned long align, unsigned flags, void **out);
 int __sprt_tau_mem_unmap(void *addr, unsigned long len);
+// A null address reserves inaccessible space. A fixed address commits or decommits inside it.
+int __sprt_tau_sparse_map(void *addr, unsigned long len, int prot, void **out);
 // Rights of the pages: a mask of READ, WRITE and EXEC. On JIT memory read, read-write, read and
 // execute or none; write and execute together is EACCES. Elsewhere only the rights a mapping has
 // already, without EXEC (EACCES).
@@ -531,7 +534,18 @@ unsigned *__sprt_tau_wm_pending(void);
 int __sprt_tau_wm_accept(struct __sprt_tau_wm_block **block);
 int __sprt_tau_wm_create(unsigned long size, struct __sprt_tau_wm_block **block);
 int __sprt_tau_wm_post(struct __sprt_tau_wm_block *block);
+int __sprt_tau_wm_post_direct(struct __sprt_tau_wm_block *block);
+struct __sprt_tau_wm_frame {
+	void *pixels;
+	unsigned long long serial;
+	unsigned generation, stride, region, units;
+	unsigned short slot, width, height, x, y, content_width, content_height;
+};
+int __sprt_tau_wm_frame_request(struct __sprt_tau_wm_block *, struct __sprt_tau_wm_frame *);
+int __sprt_tau_wm_frame_finish(struct __sprt_tau_wm_block *, struct __sprt_tau_wm_frame *,
+		int submit);
 int __sprt_tau_wm_view(struct __sprt_tau_wm_block *block, struct __sprt_tau_wm_view *view);
+unsigned long long __sprt_tau_wm_connection_id(struct __sprt_tau_wm_block *block);
 int __sprt_tau_wm_alive(struct __sprt_tau_wm_block *block);
 int __sprt_tau_wm_data_alive(struct __sprt_tau_wm_block *block);
 void __sprt_tau_wm_ring(struct __sprt_tau_wm_block *block);
