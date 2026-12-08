@@ -666,7 +666,7 @@ Rc<Image> Allocator::spawnPersistent(AllocationUsage usage, StringView key,
 }
 
 Rc<Image> Allocator::spawnExportable(AllocationUsage usage, StringView key,
-		const core::ImageInfoData &info) {
+		const core::ImageInfoData &info, uint32_t storageWidth) {
 	auto instance = _device->getInstance();
 	if (!_device->hasExternalDmaBuf() || !instance->vkGetPhysicalDeviceImageFormatProperties2) {
 		return nullptr;
@@ -700,7 +700,7 @@ Rc<Image> Allocator::spawnExportable(AllocationUsage usage, StringView key,
 	externalInfo.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
 	externalInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
-	auto target = preallocate(key, info, false, 0, &externalInfo);
+	auto target = preallocate(key, info, false, 0, &externalInfo, storageWidth);
 	if (!target || !allocateDedicated(usage, target, true)) {
 		return nullptr;
 	}
@@ -738,14 +738,15 @@ Rc<Buffer> Allocator::preallocate(const BufferInfo &info, BytesView view) {
 }
 
 Rc<Image> Allocator::preallocate(StringView key, const ImageInfoData &info, bool preinitialized,
-		uint64_t forceId, const void *next) {
+		uint64_t forceId, const void *next, uint32_t storageWidth) {
 	VkImageCreateInfo imageInfo{};
 	imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	imageInfo.pNext = next;
 	imageInfo.flags = VkImageCreateFlags(info.flags);
 	imageInfo.imageType = VkImageType(info.imageType);
 	imageInfo.format = VkFormat(info.format);
-	imageInfo.extent = VkExtent3D({info.extent.width, info.extent.height, info.extent.depth});
+	// The scanout allocation may pad the rows while the Image retains its drawable extent.
+	imageInfo.extent = {sprt::max(info.extent.width, storageWidth), info.extent.height, info.extent.depth};
 	imageInfo.mipLevels = info.mipLevels.get();
 	imageInfo.arrayLayers = info.arrayLayers.get();
 	imageInfo.samples = VkSampleCountFlagBits(info.samples);

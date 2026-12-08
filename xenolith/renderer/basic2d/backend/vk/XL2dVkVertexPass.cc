@@ -745,7 +745,7 @@ void VertexPassHandle::recordOverlayPass(CommandBuffer &buf) {
 	// anything the overlay moved is already inside the damaged rectangle.
 	const VkRect2D *renderArea = nullptr;
 	VkRect2D area;
-	if (hasPartialRedrawArea(area)) {
+	if (!pass->usesAlternativeAttachments(*this) && hasPartialRedrawArea(area)) {
 		renderArea = &area;
 	}
 
@@ -829,21 +829,23 @@ void VertexPassHandle::recordFrameCapture(CommandBuffer &buf) {
 			barriers);
 }
 
-void VertexPassHandle::clearDynamicState(CommandBuffer &buf) {
-	auto currentExtent = getFramebuffer()->getExtent();
+VkRect2D VertexPassHandle::getDrawArea() const {
+	VkRect2D area;
+	auto pass = _data->impl.cast<RenderPass>();
+	if (!pass->usesAlternativeAttachments(*this) && hasPartialRedrawArea(area)) {
+		return area;
+	}
+	const auto extent = getFramebuffer()->getExtent();
+	return {{0, 0}, {extent.width, extent.height}};
+}
 
-	VkViewport viewport{
-		0.0f,
-		0.0f,
-		float(currentExtent.width),
-		float(currentExtent.height),
-		0.0f,
-		1.0f,
-	};
+void VertexPassHandle::clearDynamicState(CommandBuffer &buf) {
+	const auto extent = getFramebuffer()->getExtent();
+	VkViewport viewport{0.0f, 0.0f, float(extent.width), float(extent.height), 0.0f, 1.0f};
 	buf.cmdSetViewport(0, makeSpanView(&viewport, 1));
 
-	VkRect2D scissorRect{{0, 0}, {currentExtent.width, currentExtent.height}};
-	buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
+	const auto area = getDrawArea();
+	buf.cmdSetScissor(0, makeSpanView(&area, 1));
 
 	_dynamicStateId = maxOf<StateId>();
 	_dynamicState = DrawStateValues();
@@ -854,41 +856,38 @@ void VertexPassHandle::applyDynamicState(const FrameContextHandle2d *commands, C
 	if (stateId == _dynamicStateId) {
 		return;
 	}
+	_dynamicStateId = stateId;
 
-	auto currentExtent = getFramebuffer()->getExtent();
-	auto state = commands->getState(stateId);
-	// log::source().verbose("VertexPassHandle", (void *)this, " enable state: ", stateId, " ",
-	// (void *)state);
-	if (!state) {
-		if (_dynamicState.isScissorEnabled()) {
-			_dynamicState.enabled &= ~(core::DynamicState::Scissor);
-			VkRect2D scissorRect{{0, 0}, {currentExtent.width, currentExtent.height}};
-			buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-		}
-	} else {
-		if (state->isScissorEnabled()) {
-			if (_dynamicState.isScissorEnabled()) {
-				if (_dynamicState.scissor != state->scissor) {
-					auto scissorRect = rotateScissor(_constraints, state->scissor);
-					buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-					_dynamicState.scissor = state->scissor;
-				}
-			} else {
-				_dynamicState.enabled |= core::DynamicState::Scissor;
-				auto scissorRect = rotateScissor(_constraints, state->scissor);
-				buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-				_dynamicState.scissor = state->scissor;
-			}
-		} else {
-			if (_dynamicState.isScissorEnabled()) {
-				_dynamicState.enabled &= ~(core::DynamicState::Scissor);
-				VkRect2D scissorRect{{0, 0}, {currentExtent.width, currentExtent.height}};
-				buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-			}
-		}
+	const auto state = commands->getState(stateId);
+	const bool scissored = state && state->isScissorEnabled();
+	const bool wasScissored = _dynamicState.isScissorEnabled();
+	if (!scissored && !wasScissored) {
+		return;
+	}
+	if (scissored && wasScissored && state->scissor == _dynamicState.scissor) {
+		return;
 	}
 
-	_dynamicStateId = stateId;
+	auto area = getDrawArea();
+	if (scissored) {
+		const auto clip = rotateScissor(_constraints, state->scissor);
+		const auto x = sprt::max(area.offset.x, clip.offset.x);
+		const auto y = sprt::max(area.offset.y, clip.offset.y);
+		const auto right = sprt::min(int64_t(area.offset.x) + area.extent.width,
+				int64_t(clip.offset.x) + clip.extent.width);
+		const auto bottom = sprt::min(int64_t(area.offset.y) + area.extent.height,
+				int64_t(clip.offset.y) + clip.extent.height);
+		if (right > x && bottom > y) {
+			area = {{x, y}, {uint32_t(right - x), uint32_t(bottom - y)}};
+		} else {
+			area.extent = {0, 0};
+		}
+		_dynamicState.enabled |= core::DynamicState::Scissor;
+		_dynamicState.scissor = state->scissor;
+	} else {
+		_dynamicState.enabled &= ~core::DynamicState::Scissor;
+	}
+	buf.cmdSetScissor(0, makeSpanView(&area, 1));
 }
 
 } // namespace stappler::xenolith::basic2d::vk

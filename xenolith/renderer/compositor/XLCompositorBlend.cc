@@ -38,9 +38,9 @@ static inline bool Blend_isSupported(raster::PixelFormat format) {
 static URect Blend_coverage(const BlendSource &source, const URect &clip) {
 	auto x0 = sprt::max(int64_t(source.origin.x), int64_t(clip.x));
 	auto y0 = sprt::max(int64_t(source.origin.y), int64_t(clip.y));
-	auto x1 = sprt::min(int64_t(source.origin.x) + source.src.width, int64_t(clip.x) + clip.width);
+	auto x1 = sprt::min(int64_t(source.origin.x) + (source.dstExtent.width ? source.dstExtent.width : source.src.width), int64_t(clip.x) + clip.width);
 	auto y1 =
-			sprt::min(int64_t(source.origin.y) + source.src.height, int64_t(clip.y) + clip.height);
+			sprt::min(int64_t(source.origin.y) + (source.dstExtent.height ? source.dstExtent.height : source.src.height), int64_t(clip.y) + clip.height);
 	if (x0 >= x1 || y0 >= y1) {
 		return URect();
 	}
@@ -57,17 +57,25 @@ static void Blend_source(const raster::Target &target, const BlendSource &source
 	const bool opaque = source.blend == PlaneBlend::Opaque;
 	const uint32_t planeAlpha = source.alpha;
 
+	const auto dw = source.dstExtent.width ? source.dstExtent.width : source.src.width;
+	const auto dh = source.dstExtent.height ? source.dstExtent.height : source.src.height;
+	const bool scaled = dw != source.src.width || dh != source.src.height;
+	const auto firstX = uint64_t(int64_t(area.x) - source.origin.x);
+
 	for (uint32_t y = area.y; y < area.y + area.height; ++y) {
 		auto dst = target.pixels + size_t(y) * target.stride + size_t(area.x) * 4;
-		auto src = source.pixels + size_t(source.src.y + (y - source.origin.y)) * source.stride
-				+ size_t(source.src.x + (area.x - source.origin.x)) * 4;
+		auto dy = uint64_t(int64_t(y) - source.origin.y);
+		auto row = source.pixels + size_t(source.src.y + dy * source.src.height / dh) * source.stride
+				+ size_t(source.src.x) * 4;
 
-		if (opaque && planeAlpha == 255 && !swap) {
+		if (!scaled && opaque && planeAlpha == 255 && !swap) {
+			auto src = row + firstX * 4;
 			sprt::memcpy(dst, src, size_t(area.width) * 4);
 			continue;
 		}
 
-		for (uint32_t x = 0; x < area.width; ++x, dst += 4, src += 4) {
+		for (uint32_t x = 0; x < area.width; ++x, dst += 4) {
+			auto src = row + (scaled ? (firstX + x) * source.src.width / dw : firstX + x) * 4;
 			uint32_t r = src[srcR];
 			uint32_t g = src[1];
 			uint32_t b = src[srcB];

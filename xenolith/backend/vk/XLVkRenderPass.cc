@@ -723,7 +723,7 @@ bool RenderPass::usesAlternativeAttachments(const QueuePassHandle &handle) const
 }
 
 void RenderPass::perform(const QueuePassHandle &handle, CommandBuffer &buf,
-		const Callback<void()> &cb, bool writeBarriers) {
+		const Callback<void()> &cb, bool writeBarriers, bool preserveOutput) {
 	if (handle.isRedrawSkipped()) {
 		// The target image already holds this frame in PRESENT_SRC; an empty command buffer
 		// leaves the layout untouched for the present.
@@ -828,7 +828,9 @@ void RenderPass::perform(const QueuePassHandle &handle, CommandBuffer &buf,
 		const VkRect2D *renderArea = nullptr;
 		VkRect2D area;
 
-		if (!useAlternative && handle.hasPartialRedrawArea(area)) {
+		if (preserveOutput) {
+			variant = useAlternative ? Variant::OverlayOffscreen : Variant::Overlay;
+		} else if (!useAlternative && handle.hasPartialRedrawArea(area)) {
 			variant = Variant::Load;
 			renderArea = &area;
 		}

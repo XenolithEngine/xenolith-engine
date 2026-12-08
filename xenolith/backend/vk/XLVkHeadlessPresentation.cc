@@ -302,6 +302,19 @@ bool HeadlessSwapchain::init(Device &dev, NotNull<core::Loop> loop, const core::
 	// always-capturable buffers.
 	swapchainImageInfo.usage |= core::ImageUsage::TransferSrc;
 
+	_directLinear = scanout && exportable && __sprt_getenv("XL_VK_DIRECT_LINEAR");
+	uint32_t storageWidth = 0;
+	if (_directLinear && linear) {
+		if (const auto value = __sprt_getenv("XL_VK_SCANOUT_WIDTH")) {
+			char *end = nullptr;
+			const auto width = __sprt_strtoul(value, &end, 10);
+			const auto logical = swapchainImageInfo.extent.width;
+			if (*value && !*end && width > logical && width - logical <= 128) {
+				storageWidth = uint32_t(width);
+			}
+		}
+	}
+
 	auto imageCount = sprt::max(cfg.imageCount, uint32_t(1));
 	auto viewInfo = getSwapchainImageViewInfo(swapchainImageInfo);
 
@@ -315,8 +328,16 @@ bool HeadlessSwapchain::init(Device &dev, NotNull<core::Loop> loop, const core::
 				ImageInfo linearInfo;
 				linearInfo = swapchainImageInfo;
 				linearInfo.tiling = core::ImageTiling::Linear;
-				image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
-						linearInfo);
+				if (storageWidth) {
+					core::ImageInfoData scanoutInfo = linearInfo;
+					scanoutInfo.usage &= ~core::ImageUsage::Sampled;
+					image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
+							scanoutInfo, storageWidth);
+				}
+				if (!image) {
+					image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
+							linearInfo);
+				}
 				if (!image && scanout) {
 					linearInfo.usage &= ~core::ImageUsage::Sampled;
 					image = dev.getAllocator()->spawnExportable(AllocationUsage::DeviceLocal, key,
@@ -381,7 +402,6 @@ bool HeadlessSwapchain::init(Device &dev, NotNull<core::Loop> loop, const core::
 	_acquired.resize(imageCount, false);
 	_slots = Rc<core::PlaneSlotTable>::create(imageCount);
 	_loop = loop;
-	_directLinear = scanout && exportable && __sprt_getenv("XL_VK_DIRECT_LINEAR");
 
 	// The images are freshly allocated with undefined content, so the first frame into each slot
 	// must report full damage. The tracker is keyed by slot (SwapchainImage::getSwapchainSlot), not
@@ -482,11 +502,17 @@ Status HeadlessSwapchain::present(core::DeviceQueue *, core::ImageStorage *image
 	++_presentedFrames;
 	_presentTime = sp::platform::clock(ClockType::Monotonic);
 
+	const bool full = !_planeDamageKnown || (!info.unchanged && info.damage.empty());
+	_planeDamageKnown = bool(published);
 	lock.unlock();
 
 	if (published) {
+		Vector<URect> damage;
+		if (!full && !info.unchanged) {
+			damage.assign(info.damage.begin(), info.damage.end());
+		}
 		publishPlaneFrame(publishedSlot, sp::move(published), info.contentClock, info.remote,
-				info.inputTrace, info.videoSerial);
+				info.inputTrace, info.videoSerial, sp::move(damage), full);
 	}
 
 	if (output) {
@@ -540,12 +566,13 @@ void HeadlessSwapchain::presentToOutput(uint32_t slot, Rc<Image> &&image, Vector
 }
 
 void HeadlessSwapchain::attachPlaneSource(NotNull<core::PlaneSource> source) {
+	if (_planeSource != source.get()) { _planeDamageKnown = false; }
 	_planeSource = source.get();
 	_planeSource->setSlotTable(Rc<core::PlaneSlotTable>(_slots));
 }
 
 void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint64_t contentClock,
-		bool remote, Rc<core::InputTraceBatch> trace, uint64_t videoSerial) {
+		bool remote, Rc<core::InputTraceBatch> trace, uint64_t videoSerial, Vector<URect> &&damage, bool full) {
 	auto loop = Rc<core::Loop>(_loop);
 	auto device = Rc<Device>(static_cast<Device *>(_object.device));
 	auto source = _planeSource;
@@ -553,7 +580,7 @@ void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint
 	auto serial = source->acquireSerial();
 	const bool presentLayout = _directLinear && image->getInfo().tiling == core::ImageTiling::Linear;
 	auto makeFrame = [serial, slot, image, slots, contentClock, remote, videoSerial,
-						 trace = sp::move(trace), presentLayout](Function<void()> &&release) mutable {
+						 trace = sp::move(trace), presentLayout, damage = sp::move(damage), full](Function<void()> &&release) mutable {
 		auto frame = Rc<core::PlaneFrame>::create(serial, slot, Rc<core::ImageObject>(image.get()),
 				sp::move(slots), sp::move(release));
 		frame->setContentClock(contentClock);
@@ -561,6 +588,7 @@ void HeadlessSwapchain::publishPlaneFrame(uint32_t slot, Rc<Image> &&image, uint
 		if (frame->getInputTrace()) {
 			frame->setTracePublished(sp::platform::nanoclock(ClockType::Monotonic));
 		}
+		frame->setDamage(damage, full);
 		frame->setRemote(remote);
 		frame->setVideoSerial(videoSerial);
 		if (presentLayout) { frame->setPresentLayout(); }
@@ -610,6 +638,7 @@ void HeadlessSwapchain::invalidateImage(const core::ImageStorage *image, bool) {
 	for (uint32_t i = 0; i < uint32_t(_images.size()); ++i) {
 		if (_images[i].image && _images[i].image->getIndex() == id) {
 			if (_acquired[i]) {
+				_damage.invalidateImage(i);
 				_acquired[i] = false;
 				if (_acquiredImages > 0) {
 					--_acquiredImages;
@@ -624,6 +653,7 @@ void HeadlessSwapchain::invalidateImage(uint32_t index, bool) {
 	sprt::unique_lock<sprt::mutex> lock(_resourceMutex);
 
 	if (index < _acquired.size() && _acquired[index]) {
+		_damage.invalidateImage(index);
 		_acquired[index] = false;
 		if (_acquiredImages > 0) {
 			--_acquiredImages;
@@ -715,14 +745,15 @@ bool HeadlessPresentationEngine::createSwapchain(const core::SurfaceInfo &info,
 	_constraints = sp::move(newConstraints);
 
 	Vector<uint64_t> ids;
-	auto cache = _loop->getFrameCache();
+	auto cache = Rc<core::FrameCache>(_loop->getFrameCache());
+	auto dispatcher = Rc<sprt::dispatch::Looper>(_loop->getLooper());
 	for (auto &it : _swapchain.get_cast<HeadlessSwapchain>()->getImages()) {
 		for (auto &iit : it.views) {
 			auto id = iit.second->getIndex();
 			ids.emplace_back(id);
-			// the loop keeps the frame cache alive for as long as a view can outlive us
-			iit.second->setReleaseCallback(
-					[loop = _loop, cache, id] { cache->removeImageView(id); });
+			iit.second->setReleaseCallback([cache, dispatcher, id] {
+				dispatcher->performOnThread([cache, id] { cache->removeImageView(id); }, nullptr);
+			});
 		}
 	}
 

@@ -598,8 +598,8 @@ void RemoteWindow::handleInputEvents(Vector<core::InputEventData> &&events) {
 			_state = event.window.state;
 		}
 	}
-	// The server asks for a frame after every batch it forwards (AppWindow::handleInputEvents).
-	_frameRequested = true;
+	// Automatic input frames are requested by the window that forwards the batch.
+	_frameRequested |= _automaticInputFrames;
 	if (_client) {
 		_client->handleInputEvents(0, sp::move(events));
 	}

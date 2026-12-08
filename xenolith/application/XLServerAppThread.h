@@ -138,12 +138,12 @@ public:
 	using AppMessageHandler =
 			Function<void(NotNull<RemoteSession>, Value &&, Rc<AppReply> &&reply)>;
 	void setAppMessageHandler(AppMessageHandler &&);
-	using ClientVideoHandler = Function<bool(NotNull<RemoteSession>, uint64_t window, Extent2, BytesView,
+	using ClientVideoHandler = Function<bool(NotNull<RemoteSession>, uint64_t window, StringView layer, Extent2, BytesView,
 			const Rc<core::InputTraceBatch> &)>;
 	void setClientVideoHandler(ClientVideoHandler &&handler) { _clientVideoHandler = sp::move(handler); }
-	bool handleClientVideo(NotNull<RemoteSession> session, uint64_t window, Extent2 extent, BytesView pixels,
+	bool handleClientVideo(NotNull<RemoteSession> session, uint64_t window, StringView layer, Extent2 extent, BytesView pixels,
 			const Rc<core::InputTraceBatch> &trace) {
-		return _clientVideoHandler && _clientVideoHandler(session, window, extent, pixels, trace);
+		return _clientVideoHandler && _clientVideoHandler(session, window, layer, extent, pixels, trace);
 	}
 
 	// False when the session is closed or does not receive application messages. A request's

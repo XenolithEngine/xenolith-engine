@@ -180,6 +180,7 @@ protected:
 	virtual void performAppUpdate(const UpdateTime &time, bool wakeup) override;
 
 	void pumpConnection();
+	void closeConnection();
 
 	// Parse a received message and route it by (domain, code). Returns true if consumed, false to
 	// defer it for a later poll.
@@ -212,8 +213,7 @@ protected:
 
 	Rc<core::FrameDataMirror> _frameData;
 
-	// Set by a dispatcher that ended the session; acted on in pumpConnection, the only place
-	// allowed to drop the connection (a dispatcher runs inside its poll).
+	// A message handler requests disconnection outside the transport's poll.
 	bool _disconnectRequested = false;
 
 	AppMessageHandler _appMessageHandler;

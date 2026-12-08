@@ -30,6 +30,9 @@
 #include "XLVkDevice.h"
 #include <vulkan/vulkan_core.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+
 namespace STAPPLER_VERSIONIZED stappler::xenolith::vk {
 
 SPUNUSED static VkResult s_createDebugUtilsMessengerEXT(VkInstance instance,
@@ -172,6 +175,10 @@ Instance::~Instance() {
 		vkDestroyDebugUtilsMessengerEXT(_instance, debugMessenger, nullptr);
 	}
 	vkDestroyInstance(_instance, nullptr);
+	if (::getenv("XL_WM_MEMORY_DIAG")) {
+		::printf("TAU-VK instance=%p destroy\n", static_cast<void *>(this));
+		::fflush(stdout);
+	}
 }
 
 size_t Instance::getDeviceCount() const { return _devices.size(); }

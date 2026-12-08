@@ -65,6 +65,7 @@ public:
 	virtual void attachRenderQueue(const Rc<core::Queue> &) override;
 
 	virtual void setReadyForNextFrame() override;
+	void setAutomaticInputFrames(bool value) { _automaticInputFrames = value; }
 	virtual void setPreferredFrameInterval(uint64_t intervalUs) override;
 	virtual core::FrameTimingInfo getFrameTiming() const override;
 
@@ -187,6 +188,7 @@ protected:
 
 	// A ReadyForNextFrame is unanswered: no AcquireFrame and no FrameDeclined since it was sent.
 	bool _frameRequested = false;
+	bool _automaticInputFrames = true;
 
 	uint64_t _textHintsSerial = 0;
 	core::TextInputHints _textHints;

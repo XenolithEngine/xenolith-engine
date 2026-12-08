@@ -170,11 +170,11 @@ public:
 	Rc<Image> spawnPersistent(AllocationUsage, StringView, const ImageInfoData &,
 			bool preinitialized, uint64_t forceId = 0);
 	// An image in dedicated memory that exports as a dma-buf; nullptr when the device can not.
-	Rc<Image> spawnExportable(AllocationUsage, StringView, const ImageInfoData &);
+	Rc<Image> spawnExportable(AllocationUsage, StringView, const ImageInfoData &, uint32_t storageWidth = 0);
 
 	Rc<Buffer> preallocate(const BufferInfo &, BytesView = BytesView());
 	Rc<Image> preallocate(StringView key, const ImageInfoData &, bool preinitialized,
-			uint64_t forceId = 0, const void *next = nullptr);
+			uint64_t forceId = 0, const void *next = nullptr, uint32_t storageWidth = 0);
 
 	Rc<DeviceMemory> emplaceObjects(AllocationUsage usage, SpanView<Image *>, SpanView<Buffer *>);
 

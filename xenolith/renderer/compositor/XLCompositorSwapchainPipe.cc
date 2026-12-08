@@ -147,6 +147,7 @@ Status SwapchainDisplayPipe::attach(Function<void(Status)> &&cb) {
 #if MODULE_XENOLITH_RENDERER_COMPOSITOR_SOFT
 	if (!built && loop->getInstance()->getApi() == core::InstanceApi::Software) {
 		built = soft::CompositorPass::makeRenderQueue(builder, info);
+		caps.scaling = true;
 	}
 #endif
 

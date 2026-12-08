@@ -44,6 +44,15 @@ constexpr uint64_t s_reconnectUs = 100'000;
 constexpr int s_inputPollMs = 20; // also the release tick
 constexpr uint64_t s_seqTimeoutUs = 50'000; // a partial escape sequence gives up
 
+struct InputHandoff {
+	uint64_t origin = 0, native = 0, posted = 0, entered = 0, returned = 0;
+	size_t events = 0;
+	sprt::atomic<bool> ready = false;
+};
+
+InputHandoff s_inputHandoffs[24];
+sprt::atomic<unsigned> s_inputHandoffCount = 0;
+
 // 350 ms covers a terminal's repeat delay; shorter drops held keys. XL_UART_HOLD_US overrides.
 uint64_t s_keyHoldUs = 350'000;
 
@@ -376,7 +385,7 @@ void TauWindow::startInput() {
 	_inputTrace = ::getenv("XL_INPUT_TRACE") && strcmp(::getenv("XL_INPUT_TRACE"), "1") == 0;
 	if (const char *duration = ::getenv("XL_INPUT_TRACE_MS")) {
 		const auto value = strtoull(duration, nullptr, 10);
-		if (value && value <= 120'000) {
+		if (value && value <= 300'000) {
 			_inputTraceDuration = value * 1'000'000;
 		}
 	}
@@ -622,13 +631,50 @@ void TauWindow::postEvent(const InputEventData &ev) {
 void TauWindow::flushInput() {
 	auto looper = _controller ? _controller->getLooper() : nullptr;
 	if (looper && !_inputBatch.empty()) {
-		looper->performOnThread([this, events = sprt::move(_inputBatch)]() mutable {
+		uint64_t origin = 0, native = 0;
+		for (const auto &event : _inputBatch) {
+			if (event.trace.origin) {
+				origin = event.trace.origin;
+				native = event.trace.native;
+				break;
+			}
+		}
+		const auto posted = origin ? __sprt_tau_clock_ns() : 0;
+		looper->performOnThread([this, origin, native, posted, events = sprt::move(_inputBatch)]() mutable {
 			if (_closed) {
 				return;
 			}
+			const auto entered = origin ? __sprt_tau_clock_ns() : 0;
+			const auto count = events.size();
 			handleInputEvents(sprt::move(events));
+			if (origin && s_inputHandoffCount.load(memory_order::relaxed) < 24) {
+				const auto returned = __sprt_tau_clock_ns();
+				if (returned - native >= 50'000'000) {
+					const auto index = s_inputHandoffCount.fetch_add(1, memory_order::relaxed);
+					if (index < 24) {
+						auto &entry = s_inputHandoffs[index];
+						entry.origin = origin;
+						entry.native = native;
+						entry.posted = posted;
+						entry.entered = entered;
+						entry.returned = returned;
+						entry.events = count;
+						entry.ready.store(true, memory_order::release);
+					}
+				}
+			}
 		}, this);
 		_inputBatch.clear();
+	}
+}
+
+extern "C" SPRT_API void __sprt_tau_window_dump_input_handoffs() {
+	for (const auto &entry : s_inputHandoffs) {
+		if (entry.ready.load(memory_order::acquire)) {
+			oslog::vpwarn(__SPRT_LOCATION, "TauWindow", "input handoff origin_ns=", entry.origin,
+					" native_ns=", entry.native, " posted_ns=", entry.posted, " entered_ns=", entry.entered,
+					" returned_ns=", entry.returned, " events=", entry.events);
+		}
 	}
 }
 

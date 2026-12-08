@@ -220,6 +220,11 @@ Rc<core::Queue> Director::shareQueue(core::Queue::Builder &&builder) {
 				}
 
 				info->application->performOnAppThread([info] {
+					// The window can close while its queue compiles on the render thread.
+					if (info->director->getRenderServer() != info->window.get()) {
+						return;
+					}
+
 					// Allow a connecting client to take this window over. The listener's address
 					// and key were set by whoever opened the session; with no server dictionary,
 					// the client's suggestion is used.
@@ -401,8 +406,8 @@ void Director::handleWindowGeometryChanged(uint64_t, const sprt::window::WindowG
 }
 
 void Director::handleInputEvents(uint64_t, Vector<core::InputEventData> &&events) {
-	// The window asks for a frame after every batch it hands over (AppWindow::handleInputEvents).
-	_frameRequested = true;
+	// The window owns automatic frame requests for forwarded input.
+	_frameRequested |= _automaticInputFrames;
 	for (auto &event : events) {
 		if (event.isPointEvent()) {
 			event.point.density = _constraints.density;
@@ -763,7 +768,7 @@ void Director::updateGeneralTransform() {
 }
 
 bool Director::hasActiveInteractions() {
-	return !_actionManager->empty() || _inputDispatcher->hasActiveInput();
+	return !_actionManager->empty() || (_automaticInputFrames && _inputDispatcher->hasActiveInput());
 }
 
 } // namespace stappler::xenolith

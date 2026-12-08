@@ -39,6 +39,9 @@
 #define XL_VKDEVICE_LOG(...)
 #endif
 
+#include <stdio.h>
+#include <stdlib.h>
+
 namespace STAPPLER_VERSIONIZED stappler::xenolith::vk {
 
 class ReadImageTask : public core::DeviceQueueTask {
@@ -214,6 +217,10 @@ Device::~Device() {
 		invalidateObjects();
 
 		_table->vkDestroyDevice(_device, nullptr);
+		if (::getenv("XL_WM_MEMORY_DIAG")) {
+			::printf("TAU-VK device=%p destroy\n", static_cast<void *>(this));
+			::fflush(stdout);
+		}
 		sprt::__delete(_table);
 
 		_device = nullptr;
@@ -272,7 +279,7 @@ bool Device::init(const vk::Instance *inst, DeviceInfo &&info, const Features &f
 		return false;
 	}
 
-	_vkInstance = inst;
+	_vkInstance = const_cast<Instance *>(inst);
 	_info = move(info);
 
 	if constexpr (s_printVkInfo) {
@@ -630,7 +637,6 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 		Rc<core::DynamicImageInstance> target;
 		Rc<CommandPool> pool;
 		Rc<DeviceQueue> queue;
-		Rc<Fence> fence;
 	};
 
 	auto task = Rc<CompileImageTask>::create();
@@ -724,12 +730,12 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 			task->device->acquireQueue(core::QueueFlags::Transfer, *task->loop,
 					[this, task](core::Loop &loop, const Rc<core::DeviceQueue> &queue) {
 				if (task->begin) { task->queueReady = sp::platform::clock(ClockType::Monotonic); }
-				task->fence = ref_cast<Fence>(task->loop->acquireFence(core::FenceType::Default));
+				auto fence = ref_cast<Fence>(task->loop->acquireFence(core::FenceType::Default));
 				task->pool = ref_cast<CommandPool>(
 						task->device->acquireCommandPool(core::QueueFlags::Transfer));
 				task->queue = ref_cast<DeviceQueue>(queue);
 				if (task->begin) {
-					task->fence->addRelease([task](bool ok) {
+					fence->addRelease([task](bool ok) {
 						if (!task->submitted) { return; }
 						auto done = sp::platform::clock(ClockType::Monotonic);
 						::printf("TAU-VK video ts=%llu alloc=%llu queue=%llu submit=%llu fence=%llu ok=%d inplace=%d\n",
@@ -741,7 +747,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 					}, this, "remote video upload timing");
 				}
 
-				task->fence->addRelease([this, task](bool success) {
+				fence->addRelease([this, task](bool success) {
 					releaseCommandPool(*task->loop, move(task->pool));
 					task->transferBuffer->dropPendingBarrier();
 					if (success && task->inPlace && task->transferBuffer->getInfo().size <= 512 * 1024) {
@@ -754,7 +760,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 
 				loop.performInQueue(Rc<sprt::dispatch::Task>::create(
 						sprt::dispatch::Task::ExecuteCallback(
-								[this, task](const sprt::dispatch::Task &) -> bool {
+								[this, task, fence](const sprt::dispatch::Task &) -> bool {
 					auto buf = task->pool->recordBuffer(*task->device, Vector<Rc<DescriptorPool>>(),
 							[&, this](CommandBuffer &buf) {
 						if (task->inPlace) {
@@ -769,14 +775,14 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 					});
 
 					if (task->begin) { task->submitted = sp::platform::clock(ClockType::Monotonic); }
-					if (task->queue->submit(*task->fence, buf) == Status::Ok) {
+					if (task->queue->submit(*fence, buf) == Status::Ok) {
 						if (task->inPlace) { task->target->contentVersion.fetch_add(1); }
 						return true;
 					}
 					return false;
 				}),
 						sprt::dispatch::Task::CompleteCallback(
-								[task](const sprt::dispatch::Task &, bool success) {
+								[task, fence](const sprt::dispatch::Task &, bool success) {
 					if (task->queue) {
 						task->device->releaseQueue(move(task->queue));
 					}
@@ -805,8 +811,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 					} else {
 						if (task->callback) { task->callback(false); }
 					}
-					task->fence->schedule(*task->loop);
-					task->fence = nullptr;
+					fence->schedule(*task->loop);
 				})));
 			}, [task](core::Loop &) { if (task->callback) { task->callback(false); } });
 		});

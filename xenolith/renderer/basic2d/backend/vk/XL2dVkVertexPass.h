@@ -209,6 +209,7 @@ protected:
 
 	virtual void finalizeRenderPass(CommandBuffer &);
 
+	VkRect2D getDrawArea() const;
 	void clearDynamicState(CommandBuffer &buf);
 	void applyDynamicState(const FrameContextHandle2d *commands, CommandBuffer &buf,
 			uint32_t stateId);

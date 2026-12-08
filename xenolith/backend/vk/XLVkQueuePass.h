@@ -101,14 +101,14 @@ protected:
 	// resulting snapshot. Committing here — rather than at present — keeps the invariant that a
 	// snapshot describes what was last *rendered into* that image, which is what LOAD_OP_LOAD
 	// relies on.
-	void preparePartialRedraw(FrameQueue &);
+	virtual void preparePartialRedraw(FrameQueue &);
 
 	bool _partialRedraw = false;
 	bool _skipRedraw = false;
 	VkRect2D _partialRedrawArea = {};
 
 	virtual Vector<const core::CommandBuffer *> doPrepareCommands(FrameHandle &);
-	virtual bool doSubmit(FrameHandle &frame, Function<void(bool)> &&onSubmited);
+	virtual bool doSubmit();
 
 	virtual void doSubmitted(FrameHandle &, Function<void(bool)> &&, bool, Rc<core::Fence> &&);
 

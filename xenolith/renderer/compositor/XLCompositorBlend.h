@@ -48,6 +48,7 @@ struct SP_PUBLIC BlendSource {
 	IVec2 origin;
 	uint8_t alpha = 255; // the plane's own alpha, applied on top of the pixels'
 	PlaneBlend blend = PlaneBlend::Opaque;
+	Extent2 dstExtent; // zero uses the source extent
 };
 
 // Compose `clip` of the target: the background, then the sources bottom to top. The target and the

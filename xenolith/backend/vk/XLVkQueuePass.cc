@@ -342,11 +342,19 @@ void QueuePassHandle::submit(FrameQueue &q, Rc<FrameSync> &&sync, Function<void(
 					const Rc<core::DeviceQueue> &queue) mutable {
 		_queue = static_cast<DeviceQueue *>(queue.get());
 
-		frame.performInQueue([this, onSubmited = sp::move(onSubmited)](FrameHandle &frame) mutable {
-			if (!doSubmit(frame, sp::move(onSubmited))) {
-				return false;
+		// Completion returns the queue and resolves the fence even during renderer shutdown.
+		frame.performInQueue([this](FrameHandle &) {
+			return doSubmit();
+		}, [this, onSubmited = sp::move(onSubmited)](FrameHandle &frame, bool success) mutable {
+			_queueData->submitTime = _fence->getArmedTime();
+			_pool = nullptr;
+			if (_queue) {
+				_device->releaseQueue(move(_queue));
+				_queue = nullptr;
 			}
-			return true;
+			doSubmitted(frame, sp::move(onSubmited), success, sp::move(_fence));
+			_fence = nullptr;
+			invalidate();
 		}, this, "QueuePassHandle::submit");
 	},
 			[this](FrameHandle &frame) {
@@ -396,29 +404,11 @@ Vector<const core::CommandBuffer *> QueuePassHandle::doPrepareCommands(FrameHand
 	return Vector<const core::CommandBuffer *>{buf};
 }
 
-bool QueuePassHandle::doSubmit(FrameHandle &frame, Function<void(bool)> &&onSubmited) {
+bool QueuePassHandle::doSubmit() {
 	auto success = _queue->submit(*_sync, *_pool, *_fence, _buffers, _queueIdleFlags);
-	_pool = nullptr;
-	frame.performOnGlThread(
-			[this, success, onSubmited = sp::move(onSubmited), queue = move(_queue),
-					armedTime = _fence->getArmedTime()](FrameHandle &frame) mutable {
-		_queueData->submitTime = armedTime;
-
-		if (queue) {
-			_device->releaseQueue(move(queue));
-			queue = nullptr;
-		}
-
-		doSubmitted(frame, sp::move(onSubmited), success == Status::Ok, move(_fence));
-		_fence = nullptr;
-		invalidate();
-
-		if (success != Status::Ok) {
-			log::source().error("VK-Error", "Fail to vkQueueSubmit: ", success);
-		}
-		_sync = nullptr;
-	},
-			nullptr, false, "QueuePassHandle::doSubmit");
+	if (success != Status::Ok) {
+		log::source().error("VK-Error", "Fail to vkQueueSubmit: ", success);
+	}
 	return success == Status::Ok;
 }
 

@@ -38,6 +38,9 @@
 #include <sprt/runtime/dispatch/looper.h>
 #include <sprt/runtime/dispatch/handle.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+
 #define XL_VK_DEPS_DEBUG 0
 #define XL_VK_PAUSE_TIMER 1
 
@@ -324,6 +327,10 @@ struct Loop::Internal final : memory::AllocPool {
 	}
 
 	void waitForDependencies(Vector<Rc<DependencyEvent>> &&events, Function<void(bool)> &&cb) {
+		if (!_running) {
+			cb(false);
+			return;
+		}
 		mem_pool::perform([&] {
 #if XL_VK_DEPS_DEBUG
 			StringStream str;
@@ -429,6 +436,10 @@ struct Loop::Internal final : memory::AllocPool {
 };
 
 Loop::~Loop() {
+	if (::getenv("XL_WM_MEMORY_DIAG")) {
+		::printf("TAU-VK loop=%p destroy\n", static_cast<void *>(this));
+		::fflush(stdout);
+	}
 	_looper->performOnThread([internal = _internal, frameCache = _frameCache] {
 		internal->_running = false;
 
@@ -516,9 +527,19 @@ void Loop::stop() {
 	_looper->performOnThread([&] {
 		mem_pool::perform([&] {
 			_internal->_running = false;
+			const auto cancelledLocks = cancelPlaneFrameLocks();
 			_internal->waitIdle();
 
 			_internal->update(false);
+
+			// A dependency can outlive its producer on a stopped loop.
+			auto dependencies = sp::move(_internal->dependencyRequests);
+			_internal->dependencyRequests.clear();
+			for (auto &entry : dependencies) {
+				for (auto &request : entry.second) {
+					if (auto callback = sp::move(request->callback)) { callback(false); }
+				}
+			}
 
 			// A queue goes back to the device through a task on this loop, which no longer runs: a
 			// pass still waiting for one would keep its frame, the frame's output engine and window,
@@ -543,6 +564,22 @@ void Loop::stop() {
 
 			_internal->defaultFences.clear();
 			_internal->swapchainFences.clear();
+			_internal->_tmpResources.clear();
+			_internal->_tmpMaterials.clear();
+
+			// Cached swapchain views retain the loop through their release callbacks.
+			// Drop them while stopping so they cannot keep the loop's destructor from running.
+			if (_frameCache) {
+				_frameCache->invalidate();
+			}
+			if (::getenv("XL_WM_MEMORY_DIAG")) {
+				::printf("TAU-VK loop=%p stopped refs=%u device=%p device_refs=%u instance=%p cancelled_locks=%zu\n",
+						static_cast<void *>(this), getReferenceCount(),
+						static_cast<void *>(_internal->device.get()),
+						_internal->device ? _internal->device->getReferenceCount() : 0,
+						static_cast<void *>(_internal->instance.get()), cancelledLocks);
+				::fflush(stdout);
+			}
 
 #if SPRT_REF_DEBUG
 			if (_internal->loop->getReferenceCount() > 1) {
@@ -673,12 +710,15 @@ void Loop::runRenderQueue(Rc<FrameRequest> &&req, uint64_t gen, Function<void(bo
 }
 
 void Loop::performInQueue(Rc<sprt::dispatch::Task> &&task) const {
-	if (!_internal || !_internal->_running.load()) {
-		task->cancel();
-		return;
+	if (_internal && _internal->_running.load()) {
+		const auto status = _looper->performAsync(move(task));
+		if (isSuccessful(status) || status == Status::Declined || !task) {
+			return;
+		}
 	}
 
-	_looper->performAsync(move(task));
+	// A rejected submission still owns resources until its dispatcher completion runs.
+	_looper->performOnThread([task = move(task)] { task->cancel(); }, nullptr, false);
 }
 
 void Loop::performInQueue(Function<void()> &&func, Ref *target) const {
@@ -777,37 +817,34 @@ void Loop::publishFormatFeatures(SpanView<VkFormatFeatureFlags> features) {
 
 Rc<core::Fence> Loop::acquireFence(core::FenceType type) {
 	auto initFence = [&](const Rc<Fence> &fence) {
-		fence->setFrame([guard = Rc<Loop>(this), fence]() mutable {
+		// The fence owns these callbacks. Retain it only while running or posting their work.
+		auto fencePtr = fence.get();
+		fence->setFrame([guard = Rc<Loop>(this), fencePtr] {
+			auto pending = Rc<Fence>(fencePtr);
 			if (guard->_looper->isOnThisThread()) {
-				// schedule fence
-				guard->_internal->scheduleFence(Rc<Fence>(fence));
-				return true;
+				guard->_internal->scheduleFence(move(pending));
 			} else {
-				// Through the looper, not Loop::performOnThread: a stopped loop drops its tasks, and a
-				// fence nobody checks keeps its callbacks, their frame and this loop for good.
-				// scheduleFence waits for it then.
-				guard->_looper->performOnThread([guard, fence = move(fence)]() mutable {
-					// check() is true once the fence is done with: only a pending one is scheduled.
-					if (fence->check(*guard, true)) {
-						return;
+				// Use the dispatcher so a stopped loop still resolves the fence callbacks.
+				guard->_looper->performOnThread([guard, pending = move(pending)]() mutable {
+					if (!pending->check(*guard, true)) {
+						guard->_internal->scheduleFence(move(pending));
 					}
-
-					guard->_internal->scheduleFence(move(fence));
 				}, guard, true);
-				return true;
 			}
-		}, [guard = Rc<Loop>(this), fence]() mutable {
-			if (!guard->_internal) {
+			return true;
+		}, [guard = Rc<Loop>(this), fencePtr] {
+			auto reusable = Rc<Fence>(fencePtr);
+			reusable->clear();
+			if (!guard->isRunning()) {
 				return;
 			}
-			fence->clear();
-			sprt::unique_lock<sprt::mutex > lock(guard->_internal->resourceMutex);
-			switch (fence->getType()) {
+			sprt::unique_lock<sprt::mutex> lock(guard->_internal->resourceMutex);
+			switch (reusable->getType()) {
 			case core::FenceType::Default:
-				guard->_internal->defaultFences.emplace_back(move(fence));
+				guard->_internal->defaultFences.emplace_back(move(reusable));
 				break;
 			case core::FenceType::Swapchain:
-				guard->_internal->swapchainFences.emplace_back(move(fence));
+				guard->_internal->swapchainFences.emplace_back(move(reusable));
 				break;
 			}
 		}, 0);
@@ -856,8 +893,12 @@ void Loop::waitForDependencies(const Vector<Rc<DependencyEvent>> &events,
 	if (events.empty()) {
 		cb(true);
 	} else {
-		performOnThread([this, events = events, cb = sp::move(cb)]() mutable {
-			_internal->waitForDependencies(sp::move(events), sp::move(cb));
+		_looper->performOnThread([this, events = events, cb = sp::move(cb)]() mutable {
+			if (_internal) {
+				_internal->waitForDependencies(sp::move(events), sp::move(cb));
+			} else {
+				cb(false);
+			}
 		}, this, true);
 	}
 }

@@ -146,7 +146,7 @@ public:
 	bool usesAlternativeAttachments(const QueuePassHandle &) const;
 
 	virtual void perform(const QueuePassHandle &, CommandBuffer &buf, const Callback<void()> &,
-			bool writeBarriers = false);
+			bool writeBarriers = false, bool preserveOutput = false);
 
 protected:
 	using core::RenderPass::init;
