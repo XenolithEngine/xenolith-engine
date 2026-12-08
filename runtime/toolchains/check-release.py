@@ -510,7 +510,7 @@ HOST_TOOLS_WINDOWS = [
 	'clang.exe', 'clang++.exe', 'clang-cl.exe', 'clang-cpp.exe',
 	'lld.exe', 'lld-link.exe', 'ld.lld.exe', 'ld64.lld.exe', 'wasm-ld.exe',
 	'llvm-ar.exe', 'llvm-lib.exe', 'llvm-ranlib.exe', 'llvm-dlltool.exe',
-	'llvm-objcopy.exe', 'llvm-strip.exe', 'llvm-rc.exe',
+	'llvm-objcopy.exe', 'llvm-objdump.exe', 'llvm-strip.exe', 'llvm-rc.exe',
 	'lldb.exe', 'lldb-server.exe', 'lldb-dap.exe', 'liblldb.dll', 'LTO.dll',
 	'glslang.exe', 'spirv-link.exe', 'sprt.dll', 'xlmake.exe',
 ]
@@ -522,8 +522,8 @@ HOST_LIBS_MACOS = ['libLLVM.dylib', 'libLTO.dylib', 'libRemarks.dylib', 'libclan
 
 HOST_TOP_ALLOWED = {'bin', 'lib', 'include', 'share', 'host.mk', 'release'}
 
-def check_host(rep, host, tag, llvm_ver, native_host):
-	d = os.path.join(ROOT, 'hosts', host)
+def check_host(rep, host, tag, llvm_ver, native_host, root):
+	d = os.path.join(root, 'hosts', host)
 	osname = triple_os(host)
 	arch = triple_arch(host)
 
@@ -552,6 +552,8 @@ def check_host(rep, host, tag, llvm_ver, native_host):
 			rep.error(f'missing tool bin/{t}' + (' (dangling link)' if os.path.lexists(p) else ''))
 		elif os.path.getsize(p) == 0:
 			rep.error(f'empty tool bin/{t}')
+		elif osname == 'windows' and ident_file(p) != ('pe', arch):
+			rep.error(f'bin/{t} is not a Windows PE for {arch}')
 	for l in libs:
 		if not os.path.exists(os.path.join(d, 'lib', l)):
 			rep.error(f'missing library lib/{l}')
@@ -690,8 +692,14 @@ def target_libs(d):
 TARGET_TOP_ALLOWED = {'include_libc', 'lib', 'usr', 'share', 'System', 'runtime',
 	'target.mk', 'target.ini', 'toolchain.cmake', 'release'}
 
-def check_target(rep, target, tag, families):
-	d = os.path.join(ROOT, 'targets', target)
+TAU_DLL_TARGET = 'aarch64-tau-none-elf+dll'
+TAU_DLL_LIBS = {'c++abi', 'unwind', 'sprt', 'brotlicommon', 'brotlidec', 'brotlienc',
+	'bz2', 'crypto', 'ssl', 'freetype', 'gif', 'gost_engine', 'harfbuzz', 'harfbuzz-gpu',
+	'harfbuzz-raster', 'harfbuzz-subset', 'harfbuzz-vector', 'jpeg', 'png16', 'sharpyuv',
+	'SheenBidi', 'webp', 'webpdecoder', 'webpdemux', 'webpmux', 'z'}
+
+def check_target(rep, target, tag, families, root):
+	d = os.path.join(root, 'targets', target)
 	osname = triple_os(target)
 	if not os.path.isdir(d):
 		rep.error('not built')
@@ -709,6 +717,12 @@ def check_target(rep, target, tag, families):
 		names.setdefault(lib_basename(os.path.basename(rel)), []).append(rel)
 
 	required = TARGET_CORE_LIBS + TARGET_OS_LIBS.get(osname, [])
+	if target == TAU_DLL_TARGET:
+		required = sorted(TAU_DLL_LIBS)
+		for rel in ('share/app-aarch64.lds', 'lib/clang/include/stddef.h',
+				'lib/clang/lib/tau/libclang_rt.builtins-aarch64.a', 'usr/lib/libsprt.so',
+				'usr/include/vulkan/vulkan_core.h', 'usr/include/spirv/unified1/spirv.h'):
+			check_nonempty(rep, d, rel)
 	if target == 'unknown-ndk-linux-android':
 		required = TARGET_CORE_LIBS + ['backtrace', 'cpufeatures-webp', 'iwasm-release']
 		# one copy per ABI
@@ -737,7 +751,7 @@ def check_target(rep, target, tag, families):
 		n = check_arches(rep, d, arch, ['lib', 'usr', 'runtime', 'System'],
 			skip=lambda rel: rel.startswith('usr/share/'))
 	rep.info(f'{n} binaries checked')
-	check_links(rep, d, allow_host_link=True)
+	check_links(rep, d, allow_host_link=target != TAU_DLL_TARGET)
 
 	fam = target_family(target)
 	if fam:
@@ -773,12 +787,12 @@ def check_release_stamp(rep, d, tag):
 	if tag and got != tag:
 		rep.error(f'release stamp says {got!r}, expected {tag!r}')
 
-def check_archives(rep, kind, names, tag, verify_sig):
+def check_archives(rep, kind, names, root, verify_sig):
 	gpg = shutil.which('gpg')
 	for n in names:
 		rep.begin(f'release/{kind}_{n}.tar.xz')
-		pkg = os.path.join(ROOT, kind + 's', n)
-		arc = os.path.join(ROOT, 'release', f'{kind}_{n}.tar.xz')
+		pkg = os.path.join(root, kind + 's', n)
+		arc = os.path.join(root, 'release', f'{kind}_{n}.tar.xz')
 		sig = arc + '.sig'
 		if not os.path.isfile(arc):
 			rep.error('archive not staged (make release-export)')
@@ -799,6 +813,7 @@ def check_archives(rep, kind, names, tag, verify_sig):
 def main():
 	ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
 	ap.add_argument('--tag', help='expected release tag (default: git describe --tags --abbrev=0)')
+	ap.add_argument('--root', default=ROOT, help='directory containing hosts/, targets/ and release/')
 	ap.add_argument('--archives', action='store_true', help='also check the staged release/ archives')
 	ap.add_argument('--no-verify-sig', action='store_true', help='with --archives, do not run gpg --verify')
 	ap.add_argument('--strict', action='store_true', help='warnings fail the run too')
@@ -812,6 +827,8 @@ def main():
 	targets = read_make_list('RELEASE_TARGETS')
 	if args.packages:
 		want = {p.rstrip('/') for p in args.packages}
+		if f'targets/{TAU_DLL_TARGET}' in want:
+			targets = [*targets, TAU_DLL_TARGET]
 		hosts = [h for h in hosts if f'hosts/{h}' in want]
 		targets = [t for t in targets if f'targets/{t}' in want]
 		unknown = want - {f'hosts/{h}' for h in hosts} - {f'targets/{t}' for t in targets}
@@ -830,19 +847,19 @@ def main():
 
 	for h in hosts:
 		rep.begin(f'hosts/{h}')
-		check_host(rep, h, tag, llvm_ver, native_host)
+		check_host(rep, h, tag, llvm_ver, native_host, args.root)
 		rep.end()
 
 	families = {}
 	for t in targets:
 		rep.begin(f'targets/{t}')
-		check_target(rep, t, tag, families)
+		check_target(rep, t, tag, families, args.root)
 		rep.end()
 	check_families(rep, families)
 
 	if args.archives:
-		check_archives(rep, 'host', hosts, tag, not args.no_verify_sig)
-		check_archives(rep, 'target', targets, tag, not args.no_verify_sig)
+		check_archives(rep, 'host', hosts, args.root, not args.no_verify_sig)
+		check_archives(rep, 'target', targets, args.root, not args.no_verify_sig)
 
 	print(f'\n{rep.errors} error(s), {rep.warnings} warning(s)')
 	if rep.errors or (args.strict and rep.warnings):

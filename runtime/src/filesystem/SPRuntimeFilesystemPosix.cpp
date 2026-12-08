@@ -57,8 +57,24 @@ static void performWithPath(const LocationInfo &loc, StringView path, const Call
 // recursive copy on Windows.
 static constexpr int OpenDirFlags = __SPRT_O_DIRECTORY | __SPRT_O_RDONLY | __SPRT_O_CLOEXEC;
 
+static int openWalkDirectory([[maybe_unused]] int parent, [[maybe_unused]] const char *name,
+		[[maybe_unused]] StringView root, [[maybe_unused]] StringView relative) {
+#if SPRT_WINDOWS
+	// AppContainer cannot query the DOS volume name of an open directory handle.
+	int fd = -1;
+	filepath::merge([&](StringView path) {
+		path.performWithTerminated([&](const char *name, size_t) {
+			fd = ::__sprt_open(name, OpenDirFlags);
+		});
+	}, root, relative);
+	return fd;
+#else
+	return ::__sprt_openat(parent, name, OpenDirFlags);
+#endif
+}
+
 static Status _ftw_fn(int dirfd, const callback<bool(StringView, FileType)> &callback, int depth,
-		bool dirFirst, const char *origBuf, char *buf, size_t bufMax) {
+		bool dirFirst, StringView root, const char *origBuf, char *buf, size_t bufMax) {
 
 	struct Dir {
 		Dir(int dirfd) : dp(::__sprt_fdopendir(dirfd)) { }
@@ -132,7 +148,8 @@ static Status _ftw_fn(int dirfd, const callback<bool(StringView, FileType)> &cal
 					newBufEnd[0] = 0;
 
 					if (type == FileType::Unknown || type == FileType::Dir) {
-						auto newDirfd = ::__sprt_openat(dp.getFd(), entry->d_name, OpenDirFlags);
+						auto newDirfd = openWalkDirectory(dp.getFd(), entry->d_name, root,
+								StringView(origBuf, newBufEnd - origBuf));
 						if (newDirfd < 0) {
 							if (!callback(StringView(origBuf, newBufEnd - origBuf),
 										FileType::File)) {
@@ -146,7 +163,7 @@ static Status _ftw_fn(int dirfd, const callback<bool(StringView, FileType)> &cal
 									return Status::Suspended;
 								}
 							} else {
-								auto status = _ftw_fn(newDirfd, callback, depth - 1, dirFirst,
+								auto status = _ftw_fn(newDirfd, callback, depth - 1, dirFirst, root,
 										origBuf, newBufEnd, bufSize);
 								if (status != Status::Ok) {
 									return status;
@@ -425,7 +442,7 @@ static LocationInterface s_defaultInterface = {
 					const callback<bool(StringView, FileType)> &cb, int depth,
 					bool dirFirst) -> Status {
 	Status st = Status::Ok;
-	performWithPath(loc, path, [&](const char *tpath, size_t) {
+	performWithPath(loc, path, [&](const char *tpath, size_t length) {
 		auto dirfd = ::__sprt_openat(-1, tpath, OpenDirFlags);
 		if (dirfd < 0) {
 			st = sprt::status::errnoToStatus(__sprt_errno);
@@ -440,7 +457,7 @@ static LocationInterface s_defaultInterface = {
 
 		auto workBuf = __sprt_typed_malloca(char, bufSize);
 
-		st = _ftw_fn(dirfd, cb, depth, dirFirst, workBuf, workBuf, bufSize);
+		st = _ftw_fn(dirfd, cb, depth, dirFirst, StringView(tpath, length), workBuf, workBuf, bufSize);
 
 		__sprt_freea(workBuf);
 	});
