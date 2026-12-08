@@ -136,9 +136,6 @@ bool RemoteFrameRequestProxy::addInput(SpanView<const AttachmentData *> atts,
 	}, _frameData.get())) {
 		return false;
 	}
-	if (_inputTrace && !_inputTrace->sent) {
-		_inputTrace->sent = sp::platform::nanoclock(ClockType::Monotonic);
-	}
 	_sendInput(atts, bytes, _frameData ? _frameData->takeOps() : Value(), _inputTrace);
 	return true;
 }

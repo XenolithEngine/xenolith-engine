@@ -21,6 +21,7 @@
  **/
 
 #include "XLDirector.h"
+#include <stdlib.h>
 
 #include "XLResourceCache.h"
 #include "XLScheduler.h"
@@ -326,7 +327,8 @@ void Director::acquireFrame(uint64_t windowId, NotNull<core::FrameRequestProxy> 
 		pool->perform([&, this] {
 			const auto traceVisit =
 					_inputTraces.empty() ? 0 : sp::platform::nanoclock(ClockType::Monotonic);
-			if (!_inputTraces.empty()) {
+			static const bool traceEmptyFrames = ::getenv("XL_TRACE_REMOTE_FRAMES") != nullptr;
+			if (!_inputTraces.empty() || traceEmptyFrames) {
 				auto trace = Rc<core::InputTraceBatch>::alloc();
 				trace->samples = _inputTraces;
 				trace->overflow = _inputTraceOverflow;

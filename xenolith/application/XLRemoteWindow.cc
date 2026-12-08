@@ -203,6 +203,7 @@ void RemoteWindow::acquireFrame(uint64_t frameId, const core::FrameConstraints &
 				msg.addValue(sp::move(frameData));
 			}
 			if (trace) {
+				if (!trace->sent) { trace->sent = sp::platform::nanoclock(ClockType::Monotonic); }
 				msg.addValue(remote::serializeInputTrace(*trace));
 			}
 			conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::FrameInput),

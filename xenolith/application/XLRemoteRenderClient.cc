@@ -442,6 +442,7 @@ void RemoteRenderClient::submitServerOwnedInputs(uint64_t frameId, uint64_t wind
 
 void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView> attachmentKeys,
 		BytesView bytes, const Value &frameData, size_t messageSize, const Value &inputTrace) {
+	const auto received = inputTrace.isNull() ? 0 : sp::platform::nanoclock(ClockType::Monotonic);
 	++_frameInputStats.messages;
 	_frameInputStats.bytes += messageSize;
 	_frameInputStats.lastBytes = messageSize;
@@ -473,7 +474,7 @@ void RemoteRenderClient::handleFrameInput(uint64_t frameId, SpanView<StringView>
 	if (!inputTrace.isNull() && !req->getInputTrace()) {
 		auto trace = remote::deserializeInputTrace(inputTrace);
 		if (trace) {
-			trace->committed = sp::platform::nanoclock(ClockType::Monotonic);
+			trace->committed = received;
 			req->setInputTrace(sp::move(trace));
 		} else {
 			++_frameInputStats.invalidInputTrace;
