@@ -141,6 +141,8 @@ char32_t hidChar(InputKeyCode code, InputModifier modifiers) {
 // Buttons 1, 2, 3 of HID: left, right, middle.
 constexpr InputMouseButton s_buttons[] = {InputMouseButton::MouseLeft, InputMouseButton::MouseRight,
 	InputMouseButton::MouseMiddle};
+constexpr InputModifier s_buttonModifiers[] = {InputModifier::Button1, InputModifier::Button3,
+	InputModifier::Button2};
 
 } // namespace
 
@@ -150,6 +152,9 @@ InputEventData TauWindow::usbPoint(InputEventName event, uint32_t id, InputMouse
 	ev.event = event;
 	ev.input.button = button;
 	ev.input.modifiers = _modifiers;
+	for (uint32_t b = 0; b < sizeof(s_buttons) / sizeof(s_buttons[0]); ++b) {
+		if ((_buttons >> b) & 1u) { ev.input.modifiers |= s_buttonModifiers[b]; }
+	}
 	ev.input.x = x;
 	ev.input.y = y;
 	return ev;
@@ -305,6 +310,8 @@ void TauWindow::usbPointer(const __sprt_tau_input_event &e, bool absolute) {
 		_cursorSet = true;
 	}
 	float x = _cursorX, y = _cursorY;
+	const auto previousButtons = _buttons;
+	_buttons = e.value & 7u;
 	if (absolute) {
 		const UsbDevice *d = nullptr;
 		for (size_t i = 0; i < _usbDeviceCount && !d; ++i) {
@@ -326,13 +333,12 @@ void TauWindow::usbPointer(const __sprt_tau_input_event &e, bool absolute) {
 		postEvent(usbPoint(InputEventName::MouseMove, Max<uint32_t>, InputMouseButton::None, x, y));
 	}
 	for (uint32_t b = 0; b < sizeof(s_buttons) / sizeof(s_buttons[0]); ++b) {
-		bool now = (e.value >> b) & 1u, was = (_buttons >> b) & 1u;
+		bool now = (_buttons >> b) & 1u, was = (previousButtons >> b) & 1u;
 		if (now != was) {
 			auto end = (e.marks & __SPRT_TAU_INPUT_CANCEL) ? InputEventName::Cancel : InputEventName::End;
 			postEvent(usbPoint(now ? InputEventName::Begin : end, b + 1, s_buttons[b], x, y));
 		}
 	}
-	_buttons = e.value & 7u;
 	if (e.wheel) {
 		auto ev = usbPoint(InputEventName::Scroll, Max<uint32_t>,
 				e.wheel > 0 ? InputMouseButton::MouseScrollUp : InputMouseButton::MouseScrollDown, x, y);
@@ -410,8 +416,10 @@ void TauWindow::usbRepeat(uint64_t now) {
 
 void TauWindow::usbCancel() {
 	for (size_t i = 0; i < _contactCount; ++i) {
-		postEvent(usbPoint(InputEventName::Cancel, s_touchId + _contacts[i], InputMouseButton::Touch, NaN<float>,
-				NaN<float>));
+		auto event = usbPoint(InputEventName::Cancel, s_touchId + _contacts[i], InputMouseButton::Touch,
+				NaN<float>, NaN<float>);
+		event.input.modifiers |= InputModifier::Touch;
+		postEvent(event);
 	}
 	_contactCount = 0;
 	for (uint32_t b = 0; b < sizeof(s_buttons) / sizeof(s_buttons[0]); ++b) {

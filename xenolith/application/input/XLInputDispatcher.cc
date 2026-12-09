@@ -386,7 +386,7 @@ void InputDispatcher::handleInputEvent(const InputEventData &event) {
 			if (it == _activeEvents.end()) {
 				continue;
 			}
-			if ((it->second.event.data.input.modifiers & InputModifier::Unmanaged)
+			if ((it->second.event.data.input.modifiers & (InputModifier::Unmanaged | InputModifier::Touch))
 					== InputModifier::None) {
 				it->second.event.data.input.x = event.input.x;
 				it->second.event.data.input.y = event.input.y;

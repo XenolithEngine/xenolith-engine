@@ -132,7 +132,7 @@ DisplayPlane *InputRouter::findPlane(const Vec2 &host) const {
 
 	for (auto it = snapshot->planes.rbegin(); it != snapshot->planes.rend(); ++it) {
 		auto &state = it->state;
-		if (!InputRouter_contains(state.dst, pt)) {
+		if (state.inputPassthrough || !InputRouter_contains(state.dst, pt)) {
 			continue;
 		}
 		if (!it->plane->getWindow()) {
@@ -195,16 +195,20 @@ void InputRouter::routePoint(const core::InputEventData &ev) {
 		break;
 	}
 	case core::InputEventName::MouseMove:
-	case core::InputEventName::Scroll:
+	case core::InputEventName::Scroll: {
 		// A pressed pointer keeps the plane it went down in.
-		if (!_captures.empty()) {
-			target = _captures.begin()->second.plane;
+		auto capture = sprt::find_if(_captures.begin(), _captures.end(), [](const auto &it) {
+			return !hasFlag(it.second.last.input.modifiers, core::InputModifier::Touch);
+		});
+		if (capture != _captures.end()) {
+			target = capture->second.plane;
 			reason = Reason::Capture;
 		} else {
 			target = findPlane(host);
 			reason = target ? Reason::Hit : Reason::None;
 		}
 		break;
+	}
 	default: break;
 	}
 
@@ -235,7 +239,10 @@ void InputRouter::routePoint(const core::InputEventData &ev) {
 		}
 	}
 
-	setPointerPlane(target);
+	if (ev.event != core::InputEventName::Scroll && (ev.event != core::InputEventName::MouseMove
+			|| _captures.empty() || reason == Reason::Capture)) {
+		setPointerPlane(target);
+	}
 	deliver(target, sp::move(out));
 }
 
