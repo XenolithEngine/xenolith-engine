@@ -58,6 +58,8 @@ public:
 	Vector<PlaneInput> planes;
 	Color4F background;
 	uint64_t snapshot = 0;
+	uint64_t collectBegin = 0;
+	uint64_t collectEnd = 0;
 	uint64_t outputGeneration = 0;
 	uint32_t outputSlot = 0;
 	Vector<URect> outputDamage;

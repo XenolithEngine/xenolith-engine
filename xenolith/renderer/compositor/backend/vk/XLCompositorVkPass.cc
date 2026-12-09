@@ -30,6 +30,7 @@
 #include "XLVkObject.h"
 #include "XLCoreFrameQueue.h"
 #include "XLCoreFrameHandle.h"
+#include "XLCoreComposeTrace.h"
 #include "XLCoreQueueData.h"
 #include "glsl/include/XLCompositorGlslData.h"
 
@@ -111,6 +112,9 @@ bool CompositorPassHandle::prepare(core::FrameQueue &q, Function<void(bool)> &&c
 	_onLocked = sp::move(cb);
 	_pendingLocks = uint32_t(_planes.size());
 	_lockDeferred = false;
+	if (q.getFrame()->getRequest()->getPresentationFrame()) {
+		core::composeMark(q.getFrame()->getOrder(), core::ComposeMark::LocksRequested);
+	}
 
 	// A frame being copied (a screenshot moves its layout) is sampled only after the copy.
 	auto loop = q.getLoop();
@@ -144,6 +148,9 @@ bool CompositorPassHandle::prepare(core::FrameQueue &q, Function<void(bool)> &&c
 }
 
 bool CompositorPassHandle::prepareLocked(core::FrameQueue &q) {
+	if (q.getFrame()->getRequest()->getPresentationFrame()) {
+		core::composeMark(q.getFrame()->getOrder(), core::ComposeMark::LocksReady);
+	}
 	auto pass = static_cast<CompositorPass *>(_queuePass.get());
 	auto device = static_cast<xvk::Device *>(q.getFrame()->getDevice());
 

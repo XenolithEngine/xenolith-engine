@@ -35,6 +35,7 @@
 #include "XLVkLoop.h"
 #include "XLVkPipeline.h"
 #include "XLCoreFrameQueue.h"
+#include "XLCoreComposeTrace.h"
 
 #include <stdlib.h> // getenv for XL_VK_DAMAGE_LOG
 
@@ -43,6 +44,15 @@ extern "C" void tau_wm_compose_submit(uint64_t order, bool begin) __attribute__(
 #endif
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::vk {
+
+static bool traceComposition([[maybe_unused]] core::FrameHandle &frame) {
+#if SPRT_TAU
+	auto request = frame.getRequest();
+	return request->getPresentationFrame() && request->getQueue()->getName() == "Compositor";
+#else
+	return false;
+#endif
+}
 
 QueuePass::~QueuePass() { }
 
@@ -269,7 +279,10 @@ bool QueuePassHandle::prepare(FrameQueue &q, Function<void(bool)> &&cb) {
 		_descriptorsReady = true;
 	}
 
-	q.getFrame()->performInQueue([this](FrameHandle &frame) {
+	const auto trace = traceComposition(*q.getFrame());
+	if (trace) { core::composeMark(q.getFrame()->getOrder(), core::ComposeMark::CommandsQueued); }
+	q.getFrame()->performInQueue([this, trace](FrameHandle &frame) {
+		if (trace) { core::composeMark(frame.getOrder(), core::ComposeMark::CommandsStarted); }
 		for (auto &it : _descriptors) {
 			if (it) {
 				if (!static_cast<RenderPass *>(_data->impl.get())
@@ -280,6 +293,7 @@ bool QueuePassHandle::prepare(FrameQueue &q, Function<void(bool)> &&cb) {
 		}
 
 		auto ret = doPrepareCommands(frame);
+		if (trace) { core::composeMark(frame.getOrder(), core::ComposeMark::CommandsRecorded); }
 		if (!ret.empty()) {
 			_buffers = sp::move(ret);
 			return true;
@@ -340,23 +354,26 @@ void QueuePassHandle::submit(FrameQueue &q, Rc<FrameSync> &&sync, Function<void(
 	_sync = move(sync);
 
 	auto ops = getQueueOps();
+	const auto trace = traceComposition(*f);
+	if (trace) { core::composeMark(f->getOrder(), core::ComposeMark::QueueRequested); }
 
 	_device->acquireQueue(ops, *f.get(),
-			[this, onSubmited = sp::move(onSubmited)](FrameHandle &frame,
+			[this, trace, onSubmited = sp::move(onSubmited)](FrameHandle &frame,
 					const Rc<core::DeviceQueue> &queue) mutable {
 		_queue = static_cast<DeviceQueue *>(queue.get());
+	if (trace) { core::composeMark(frame.getOrder(), core::ComposeMark::QueueReady); }
 
 		// Completion returns the queue and resolves the fence even during renderer shutdown.
-	frame.performInQueue([this](FrameHandle &frame) {
+	frame.performInQueue([this, trace](FrameHandle &frame) {
 #if SPRT_TAU
-		auto request = frame.getRequest();
-		if (tau_wm_compose_submit && request->getPresentationFrame()
-				&& request->getQueue()->getName() == "Compositor") {
+		if (trace && tau_wm_compose_submit) {
 			tau_wm_compose_submit(frame.getOrder(), true);
 			const bool ok = doSubmit();
 			tau_wm_compose_submit(frame.getOrder(), false);
 			return ok;
 		}
+#else
+		(void)trace;
 #endif
 		return doSubmit();
 		}, [this, onSubmited = sp::move(onSubmited)](FrameHandle &frame, bool success) mutable {

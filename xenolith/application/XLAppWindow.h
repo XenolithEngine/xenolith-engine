@@ -154,6 +154,8 @@ public:
 
 	void setReadyForNextFrame() override; // from any thread
 
+	void setPreparedFrame(Function<bool(core::PresentationFrame &)> &&);
+
 	// Force-invalidate in-flight frames served by a remote render client
 	// (PresentationFrame::Remote), so a frame stuck on a dead client can not wedge the pipeline.
 	// From any thread.
@@ -363,6 +365,9 @@ protected:
 	// presentation thread, which must not touch `_client`.
 	sprt::atomic<bool> _clientIsRemote = false;
 	sprt::atomic<bool> _clientWantsPresented = false;
+	sprt::atomic<uint64_t> _renderClientGeneration = 0;
+	uint64_t _preparedClientGeneration = 0;
+	Function<bool(core::PresentationFrame &)> _preparedFrame;
 
 	bool _firstFrameCompleted = false;
 	bool _mapOnFirstFrame = false;
