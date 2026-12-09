@@ -71,7 +71,7 @@ public:
 				BufferInfo(core::ForceBufferUsage(core::BufferUsage::TransferDst),
 						size_t(core::getFormatImageSize(info.format, extent)),
 						_image->getInfo().type));
-		return true;
+		return bool(_transferBuffer);
 	}
 
 	virtual void fillCommandBuffer(core::Device &dev, core::CommandBuffer &cbuf) override {
@@ -106,13 +106,10 @@ public:
 	}
 
 	virtual void handleComplete(bool success) override {
-		if (success) {
-			_transferBuffer->map([&](uint8_t *buf, VkDeviceSize size) {
+		if (success && _transferBuffer->map([&](uint8_t *buf, VkDeviceSize size) {
 				_callback(_image->getInfo(), BytesView(buf, size));
-			});
-		} else {
-			_callback(_image->getInfo(), BytesView());
-		}
+			})) { return; }
+		_callback(_image->getInfo(), BytesView());
 	}
 
 protected:
