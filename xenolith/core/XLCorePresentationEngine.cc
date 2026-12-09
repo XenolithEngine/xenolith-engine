@@ -33,6 +33,10 @@
 #include <sprt/runtime/dispatch/looper.h>
 #include <sprt/runtime/dispatch/handle.h>
 
+#if SPRT_TAU
+extern "C" void tau_wm_compose_present(uint64_t order, bool begin) __attribute__((weak));
+#endif
+
 #define XL_COREPRESENT_DEBUG 0
 #ifndef XL_VKAPI_LOG
 #define XL_VKAPI_LOG(...)
@@ -478,7 +482,14 @@ void PresentationEngine::presentWithQueue(DeviceQueue *queue, NotNull<Presentati
 		request ? request->getVideoSerial() : 0};
 
 	auto clock = sp::platform::clock(ClockType::Monotonic);
+#if SPRT_TAU
+	const bool traceCompose = tau_wm_compose_present && request && request->getQueue()->getName() == "Compositor";
+	if (traceCompose) { tau_wm_compose_present(frame->getFrameOrder(), true); }
+#endif
 	auto res = _swapchain->present(queue, image, presentInfo);
+#if SPRT_TAU
+	if (traceCompose) { tau_wm_compose_present(frame->getFrameOrder(), false); }
+#endif
 	if (own && (res == Status::Ok || res == Status::Suboptimal)) {
 		_ownDamageSwapchain = _swapchain->getSerial();
 		_ownDamageSerial = own->serial;

@@ -38,6 +38,10 @@
 
 #include <stdlib.h> // getenv for XL_VK_DAMAGE_LOG
 
+#if SPRT_TAU
+extern "C" void tau_wm_compose_submit(uint64_t order, bool begin) __attribute__((weak));
+#endif
+
 namespace STAPPLER_VERSIONIZED stappler::xenolith::vk {
 
 QueuePass::~QueuePass() { }
@@ -343,8 +347,18 @@ void QueuePassHandle::submit(FrameQueue &q, Rc<FrameSync> &&sync, Function<void(
 		_queue = static_cast<DeviceQueue *>(queue.get());
 
 		// Completion returns the queue and resolves the fence even during renderer shutdown.
-		frame.performInQueue([this](FrameHandle &) {
-			return doSubmit();
+	frame.performInQueue([this](FrameHandle &frame) {
+#if SPRT_TAU
+		auto request = frame.getRequest();
+		if (tau_wm_compose_submit && request->getPresentationFrame()
+				&& request->getQueue()->getName() == "Compositor") {
+			tau_wm_compose_submit(frame.getOrder(), true);
+			const bool ok = doSubmit();
+			tau_wm_compose_submit(frame.getOrder(), false);
+			return ok;
+		}
+#endif
+		return doSubmit();
 		}, [this, onSubmited = sp::move(onSubmited)](FrameHandle &frame, bool success) mutable {
 			_queueData->submitTime = _fence->getArmedTime();
 			_pool = nullptr;
