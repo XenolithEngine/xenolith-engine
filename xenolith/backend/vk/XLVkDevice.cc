@@ -617,7 +617,7 @@ void Device::updateImage(const Loop &loop, const Rc<core::DynamicImage> &img, By
 }
 
 void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img, Bytes &&data,
-		bool isUpdate, Function<void(bool)> &&cb) {
+		bool isUpdate, Function<void(bool)> &&cb, bool fenced) {
 	struct CompileImageTask : public Ref {
 		Function<void(bool)> callback;
 		Rc<core::DynamicImage> image;
@@ -659,13 +659,13 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 				task->inPlace = bool(task->resultImage);
 				task->target = sp::move(instance);
 #if SPRT_TAU
-				task->inlineTransfer = key == "remote-video" && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER");
+				task->inlineTransfer = !fenced && key == "remote-video" && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER");
 #endif
 			}
 		}
 	}
 
-	loop.performInQueue([this, task]() {
+	loop.performInQueue([this, task, fenced]() {
 		if (task->isUpdate) {
 			const auto pixels = BytesView(task->updateData);
 			if (task->inPlace) {
@@ -715,7 +715,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 		}
 		if (task->begin) { task->allocated = sp::platform::clock(ClockType::Monotonic); }
 
-		task->loop->performOnThread([this, task] {
+		task->loop->performOnThread([this, task, fenced] {
 			if (task->inlineTransfer) {
 				static bool announced = false;
 				if (!announced) {
@@ -728,7 +728,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 				return;
 			}
 			task->device->acquireQueue(core::QueueFlags::Transfer, *task->loop,
-					[this, task](core::Loop &loop, const Rc<core::DeviceQueue> &queue) {
+					[this, task, fenced](core::Loop &loop, const Rc<core::DeviceQueue> &queue) {
 				if (task->begin) { task->queueReady = sp::platform::clock(ClockType::Monotonic); }
 				auto fence = ref_cast<Fence>(task->loop->acquireFence(core::FenceType::Default));
 				task->pool = ref_cast<CommandPool>(
@@ -782,11 +782,15 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 					return false;
 				}),
 						sprt::dispatch::Task::CompleteCallback(
-								[task, fence](const sprt::dispatch::Task &, bool success) {
+								[task, fence, fenced](const sprt::dispatch::Task &, bool success) {
 					if (task->queue) {
 						task->device->releaseQueue(move(task->queue));
 					}
-					if (success) {
+					auto finish = [task](bool success) {
+						if (!success) {
+							if (task->callback) { task->callback(false); }
+							return;
+						}
 						if (!task->inPlace && task->isUpdate && task->image->getInstance()) {
 							ImageViewInfo viewInfo;
 							viewInfo.setup(task->resultImage->getInfo());
@@ -808,8 +812,11 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 							task->image->setImage(task->resultImage.get());
 						}
 						if (task->callback) { task->callback(true); }
+					};
+					if (fenced) {
+						fence->addRelease(sp::move(finish), task, "plane image ready");
 					} else {
-						if (task->callback) { task->callback(false); }
+						finish(success);
 					}
 					fence->schedule(*task->loop);
 				})));

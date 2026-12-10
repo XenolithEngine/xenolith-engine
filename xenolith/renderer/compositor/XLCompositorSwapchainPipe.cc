@@ -53,7 +53,10 @@ bool PipeRenderClient::init(SwapchainDisplayPipe *pipe, Rc<core::Queue> &&queue)
 	return true;
 }
 
-void PipeRenderClient::invalidate() { _pipe = nullptr; }
+void PipeRenderClient::invalidate() {
+	_nextInput = nullptr;
+	_pipe = nullptr;
+}
 
 Rc<PlaneSetInput> PipeRenderClient::collectPlanes() const {
 	const auto begin = core::composeClock();
@@ -73,8 +76,13 @@ Rc<PlaneSetInput> PipeRenderClient::collectPlanes() const {
 	return input;
 }
 
+Rc<PlaneSetInput> PipeRenderClient::prepareNextFrame() { return _nextInput = collectPlanes(); }
+
 void PipeRenderClient::requestPreparedFrame(AppWindow &window) {
-	auto input = collectPlanes();
+	auto input = sp::move(_nextInput);
+	if (!input || input->snapshot != _pipe->getSnapshot()->serial) {
+		input = collectPlanes();
+	}
 	const auto extent = _pipe->getExtent();
 	window.setPreparedFrame([self = Rc<PipeRenderClient>(this), app = Rc<ServerAppThread>(_pipe->getApplication()),
 			input = sp::move(input), extent](core::PresentationFrame &frame) mutable {
@@ -254,7 +262,8 @@ Extent2 SwapchainDisplayPipe::getExtent() const {
 
 void SwapchainDisplayPipe::requestHostFrame() {
 #if SPRT_TAU
-	if (_client && tau_wm_compose_prepared && tau_wm_compose_prepared()) {
+	if (_client && (_client->hasPreparedFrame()
+			|| (tau_wm_compose_prepared && tau_wm_compose_prepared()))) {
 		_client->requestPreparedFrame(*_host);
 		return;
 	}

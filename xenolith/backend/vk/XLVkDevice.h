@@ -164,9 +164,10 @@ private:
 	using core::Device::init;
 
 	void doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &, Bytes &&, bool isUpdate,
-			Function<void(bool)> &&);
+			Function<void(bool)> &&, bool fenced = false);
 
 	friend class DeviceQueue;
+	friend class Loop;
 
 	bool setup(const Instance *instance, VkPhysicalDevice p, const Properties &prop,
 			const Vector<core::DeviceQueueFamily> &queueFamilies, const Features &features,

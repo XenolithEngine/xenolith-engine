@@ -678,6 +678,23 @@ void Loop::updateImage(const Rc<core::DynamicImage> &img, BytesView data,
 	}, const_cast<Loop *>(this), true);
 }
 
+void Loop::transferPlaneImage(const Rc<core::DynamicImage> &image, BytesView pixels,
+		Function<void(bool)> &&callback) const {
+	Bytes copy(pixels.size());
+	if (!pixels.empty()) {
+		sprt::memcpy(copy.data(), pixels.data(), pixels.size());
+	}
+	performOnThread([this, image, copy = sp::move(copy), callback = sp::move(callback)]() mutable {
+		auto device = getDevice();
+		if (!device || device->isDeviceLost()) {
+			callback(false);
+			return;
+		}
+		const bool update = !copy.empty();
+		device->doImageTransfer(*this, image, sp::move(copy), update, sp::move(callback), true);
+	}, const_cast<Loop *>(this), true);
+}
+
 void Loop::runRenderQueue(Rc<FrameRequest> &&req, uint64_t gen, Function<void(bool)> &&callback) {
 	performOnThread([this, req = sp::move(req), gen, callback = sp::move(callback)]() mutable {
 		if (!_internal || !_internal->_running.load()) {

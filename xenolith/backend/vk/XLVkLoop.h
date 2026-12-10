@@ -66,6 +66,9 @@ public:
 			Function<void(bool)> && = nullptr) const override;
 	virtual void updateImage(const Rc<core::DynamicImage> &, BytesView,
 			Function<void(bool)> && = nullptr) const override;
+	// Empty pixels compile the image; completion runs after the transfer fence.
+	void transferPlaneImage(const Rc<core::DynamicImage> &, BytesView,
+			Function<void(bool)> &&) const;
 
 	// run frame with RenderQueue
 	virtual void runRenderQueue(Rc<FrameRequest> &&req, uint64_t gen = 0,
