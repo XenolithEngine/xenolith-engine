@@ -679,19 +679,21 @@ void Loop::updateImage(const Rc<core::DynamicImage> &img, BytesView data,
 }
 
 void Loop::transferPlaneImage(const Rc<core::DynamicImage> &image, BytesView pixels,
-		Function<void(bool)> &&callback) const {
+		Function<void(bool)> &&callback, bool stageForComposition) const {
 	Bytes copy(pixels.size());
 	if (!pixels.empty()) {
 		sprt::memcpy(copy.data(), pixels.data(), pixels.size());
 	}
-	performOnThread([this, image, copy = sp::move(copy), callback = sp::move(callback)]() mutable {
+	performOnThread([this, image, copy = sp::move(copy), callback = sp::move(callback),
+			stageForComposition]() mutable {
 		auto device = getDevice();
 		if (!device || device->isDeviceLost()) {
 			callback(false);
 			return;
 		}
 		const bool update = !copy.empty();
-		device->doImageTransfer(*this, image, sp::move(copy), update, sp::move(callback), true);
+		device->doImageTransfer(*this, image, sp::move(copy), update, sp::move(callback), true,
+				stageForComposition);
 	}, const_cast<Loop *>(this), true);
 }
 

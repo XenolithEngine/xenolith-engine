@@ -164,7 +164,7 @@ private:
 	using core::Device::init;
 
 	void doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &, Bytes &&, bool isUpdate,
-			Function<void(bool)> &&, bool fenced = false);
+			Function<void(bool)> &&, bool fenced = false, bool stageForComposition = false);
 
 	friend class DeviceQueue;
 	friend class Loop;

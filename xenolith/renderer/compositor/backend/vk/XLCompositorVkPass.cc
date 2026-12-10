@@ -119,8 +119,10 @@ bool CompositorPassHandle::prepare(core::FrameQueue &q, Function<void(bool)> &&c
 	// A frame being copied (a screenshot moves its layout) is sampled only after the copy.
 	auto loop = q.getLoop();
 	for (auto &it : _planes) {
+		auto image = static_cast<xvk::Image *>(it.frame->getImage());
 		const auto exclusive = it.frame->isPresentLayout()
-				|| !hasFlag(it.frame->getImage()->getInfo().usage, core::ImageUsage::Sampled);
+				|| !hasFlag(image->getInfo().usage, core::ImageUsage::Sampled)
+				|| image->hasVideoUpload();
 		it.frame->lock(exclusive ? core::PlaneFrameAccess::Exclusive : core::PlaneFrameAccess::Shared,
 				loop,
 				[this, handle = Rc<CompositorPassHandle>(this), queue = Rc<core::FrameQueue>(&q)](
@@ -343,11 +345,16 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 		if (_skipRedraw) { return true; }
 		for (size_t i = first; i < _planes.size(); ++i) {
 			auto &it = _planes[i];
+			auto source = static_cast<xvk::Image *>(it.frame->getImage());
+			uint64_t uploadSerial = 0;
+			if (auto staging = source->getVideoUpload(uploadSerial)) {
+				buf.writeImageUpdate(staging, source);
+				it.uploadSerial = uploadSerial;
+			}
 			if (!it.shadow || it.frame->getShadowContent() == it.shadow->getIndex()) {
 				continue;
 			}
 			it.shadowCopied = true;
-			auto source = static_cast<xvk::Image *>(it.frame->getImage());
 			auto extent = source->getInfo().extent;
 			const bool presentLayout = it.frame->isPresentLayout();
 			if (presentLayout) {
@@ -470,6 +477,9 @@ void CompositorPassHandle::doComplete(core::FrameQueue &q, Function<void(bool)> 
 	if (success) {
 		for (auto &plane : _planes) {
 			if (plane.shadowCopied) { plane.frame->setShadowContent(plane.shadow->getIndex()); }
+			if (plane.uploadSerial) {
+				static_cast<xvk::Image *>(plane.frame->getImage())->completeVideoUpload(plane.uploadSerial);
+			}
 		}
 	}
 	_locks.clear();

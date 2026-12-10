@@ -87,6 +87,7 @@ protected:
 		// A scanout image or an image without Sampled usage is copied into a
 		// copy, made by the pass before it draws.
 		Rc<xvk::Image> shadow;
+		uint64_t uploadSerial = 0;
 		bool shadowCopied = false;
 		URect dst; // clipped to the output
 		UVec2 srcOrigin;

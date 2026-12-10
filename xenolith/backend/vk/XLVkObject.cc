@@ -283,6 +283,16 @@ Rc<Buffer> Image::getVideoUpload(uint64_t &serial) const {
 	return _videoUpload;
 }
 
+bool Image::hasVideoUpload() const {
+	sprt::unique_lock lock(_videoUploadMutex);
+	return bool(_videoUpload);
+}
+
+void Image::completeVideoUpload(uint64_t serial) {
+	sprt::unique_lock lock(_videoUploadMutex);
+	if (_videoUploadSerial == serial) { _videoUpload = nullptr; }
+}
+
 bool Image::bindMemory(Rc<DeviceMemory> &&mem, VkDeviceSize offset) {
 	auto dev = (Device *)_object.device;
 	if (dev->getTable()->vkBindImageMemory(dev->getDevice(), _image, mem->getMemory(),

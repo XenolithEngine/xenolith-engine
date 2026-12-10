@@ -617,7 +617,7 @@ void Device::updateImage(const Loop &loop, const Rc<core::DynamicImage> &img, By
 }
 
 void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img, Bytes &&data,
-		bool isUpdate, Function<void(bool)> &&cb, bool fenced) {
+		bool isUpdate, Function<void(bool)> &&cb, bool fenced, bool stageForComposition) {
 	struct CompileImageTask : public Ref {
 		Function<void(bool)> callback;
 		Rc<core::DynamicImage> image;
@@ -653,14 +653,18 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 			}
 		}
 		auto graphics = getQueueFamily(core::QueueFlags::Graphics);
-		if (graphics && graphics->count == 1 && graphics == getQueueFamily(core::QueueFlags::Transfer)) {
+		if (graphics && (stageForComposition || graphics->count == 1)
+				&& graphics == getQueueFamily(core::QueueFlags::Transfer)) {
 			if (auto instance = img->getInstance()) {
 				task->resultImage = ref_cast<Image>(instance->data.image);
 				task->inPlace = bool(task->resultImage);
 				task->target = sp::move(instance);
+				task->inlineTransfer = stageForComposition;
 #if SPRT_TAU
-				task->inlineTransfer = !fenced && key == "remote-video" && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER");
+				task->inlineTransfer |= !fenced && key == "remote-video"
+						&& __sprt_getenv("XL_VK_UPLOAD_IN_RENDER");
 #endif
+				task->inlineTransfer &= task->inPlace;
 			}
 		}
 	}

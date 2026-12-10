@@ -126,6 +126,8 @@ public:
 	void dropPendingBarrier();
 	void stageVideoUpload(Rc<Buffer> &&);
 	Rc<Buffer> getVideoUpload(uint64_t &serial) const;
+	bool hasVideoUpload() const;
+	void completeVideoUpload(uint64_t serial);
 
 	bool bindMemory(Rc<DeviceMemory> &&, VkDeviceSize = 0);
 
