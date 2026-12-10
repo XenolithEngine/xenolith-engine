@@ -2303,11 +2303,18 @@ Value serializeInputTrace(const core::InputTraceBatch &trace) {
 			row.addInteger(int64_t(value));
 		}
 	}
+	if (const auto &image = trace.image; image.serial) {
+		auto &timing = result.addValue(Value(Value::Type::ARRAY));
+		for (auto stamp : {image.serial, image.deadline, image.wake, image.run, image.convert,
+				 image.converted, image.runDone, image.mailbox, image.consumed}) {
+			timing.addInteger(int64_t(stamp));
+		}
+	}
 	return result;
 }
 
 Rc<core::InputTraceBatch> deserializeInputTrace(const Value &value) {
-	if (!value.isArray() || value.size() != 4 || !value.getValue(0).isInteger()
+	if (!value.isArray() || (value.size() != 4 && value.size() != 5) || !value.getValue(0).isInteger()
 			|| value.getInteger(0) != 1 || !value.getValue(1).isInteger() || value.getInteger(1) < 0
 			|| uint64_t(value.getInteger(1)) > maxOf<uint32_t>() || !value.getValue(2).isInteger()
 			|| value.getInteger(2) < 0 || !value.getValue(3).isArray()
@@ -2317,6 +2324,18 @@ Rc<core::InputTraceBatch> deserializeInputTrace(const Value &value) {
 	auto result = Rc<core::InputTraceBatch>::alloc();
 	result->overflow = uint32_t(value.getInteger(1));
 	result->sent = uint64_t(value.getInteger(2));
+	if (value.size() == 5) {
+		const auto &timing = value.getValue(4);
+		if (!timing.isArray() || timing.size() != 9 || !timing.getValue(0).getInteger()) {
+			return nullptr;
+		}
+		for (const auto &stamp : timing.asArray()) {
+			if (!stamp.isInteger() || stamp.getInteger() < 0) { return nullptr; }
+		}
+		auto stamp = [&](size_t i) { return uint64_t(timing.getInteger(i)); };
+		result->image = {stamp(0), stamp(1), stamp(2), stamp(3), stamp(4), stamp(5),
+			stamp(6), stamp(7), stamp(8)};
+	}
 	for (auto &row : value.getValue(3).asArray()) {
 		if (!row.isArray() || (row.size() != 12 && row.size() != 13)) {
 			return nullptr;

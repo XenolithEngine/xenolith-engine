@@ -110,8 +110,21 @@ void performWireTests() {
 		auto value = serializeInputTrace(batch);
 		auto result = deserializeInputTrace(value);
 		check(result && result->samples.size() == 1 && result->samples.front().source.origin == 101
-						&& result->samples.front().commandsReady == 110 && result->sent == 111,
+						&& result->samples.front().commandsReady == 110 && result->sent == 111
+						&& value.size() == 4 && !result->image.serial,
 				"input trace: frame provenance preserves source and visit marks");
+		batch.image = {9, 201, 202, 203, 204, 205, 206, 207, 208};
+		auto withImage = serializeInputTrace(batch);
+		auto decodedImage = deserializeInputTrace(withImage);
+		check(decodedImage && decodedImage->image.serial == 9 && decodedImage->image.convert == 204
+						&& decodedImage->image.consumed == 208,
+				"input trace: image timing preserves the producer identity and timestamps");
+		auto invalidImage = withImage;
+		invalidImage.getValue(4).getValue(0) = Value(int64_t(0));
+		check(!deserializeInputTrace(invalidImage), "input trace: image timing requires a serial");
+		invalidImage = withImage;
+		invalidImage.getValue(4).getValue(7) = Value(int64_t(-1));
+		check(!deserializeInputTrace(invalidImage), "input trace: negative image timestamp refused");
 		for (size_t field = 0; field < 13; ++field) {
 			auto bad = value;
 			bad.getValue(3).getValue(0).getValue(field) = Value("bad");

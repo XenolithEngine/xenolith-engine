@@ -644,10 +644,13 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 	task->isUpdate = isUpdate;
 	task->updateData = sp::move(data);
 	static sprt::atomic<uint32_t> remoteUpdates = 0;
-	if (isUpdate && img->getInfo().key == "remote-video") {
-		auto n = remoteUpdates.fetch_add(1);
-		if ((n % 32) == 0 && n < 4096) {
-			task->begin = sp::platform::clock(ClockType::Monotonic);
+	const auto key = isUpdate ? img->getInfo().key : StringView();
+	if (key == "remote-video" || key == "window-plane-video") {
+		if (key == "remote-video") {
+			auto n = remoteUpdates.fetch_add(1);
+			if ((n % 32) == 0 && n < 4096) {
+				task->begin = sp::platform::clock(ClockType::Monotonic);
+			}
 		}
 		auto graphics = getQueueFamily(core::QueueFlags::Graphics);
 		if (graphics && graphics->count == 1 && graphics == getQueueFamily(core::QueueFlags::Transfer)) {
@@ -656,7 +659,7 @@ void Device::doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &img
 				task->inPlace = bool(task->resultImage);
 				task->target = sp::move(instance);
 #if SPRT_TAU
-				task->inlineTransfer = task->inPlace && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER");
+				task->inlineTransfer = key == "remote-video" && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER");
 #endif
 			}
 		}

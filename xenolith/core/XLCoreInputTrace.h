@@ -35,6 +35,12 @@ struct SP_PUBLIC InputTraceSample {
 	uint64_t dispatched = 0, handled = 0, acquired = 0, visitBegin = 0, commandsReady = 0;
 };
 
+struct SP_PUBLIC ImageTraceTiming {
+	uint64_t serial = 0, deadline = 0, wake = 0, run = 0, convert = 0, converted = 0;
+	uint64_t runDone = 0, mailbox = 0, consumed = 0;
+	uint64_t uploadBegin = 0, uploadDone = 0;
+};
+
 class SP_PUBLIC InputTraceBatch : public Ref {
 public:
 	static constexpr size_t MaxSamples = 64;
@@ -73,6 +79,7 @@ public:
 		}
 	}
 	uint64_t sent = 0, committed = 0;
+	ImageTraceTiming image;
 	uint32_t overflow = 0;
 };
 
