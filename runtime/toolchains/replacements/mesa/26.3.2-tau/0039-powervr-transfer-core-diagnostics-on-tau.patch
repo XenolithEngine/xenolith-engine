@@ -1,0 +1,73 @@
+diff --git a/src/imagination/vulkan/pvr_arch_job_transfer.c b/src/imagination/vulkan/pvr_arch_job_transfer.c
+index db77305..bb3dc17 100644
+--- a/src/imagination/vulkan/pvr_arch_job_transfer.c
++++ b/src/imagination/vulkan/pvr_arch_job_transfer.c
+@@ -2898,6 +2898,7 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+       result = pvr_pbe_src_format(transfer_cmd, state, &state->shader_props);
+       if (result != VK_SUCCESS)
+          return result;
++      fprintf(stderr, "PowerVR transfer format ready\n");
+ 
+       pvr_uv_space(dev_info, transfer_cmd, state);
+ 
+@@ -2910,6 +2911,7 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+       result = pvr_msaa_state(dev_info, transfer_cmd, state, 0);
+       if (result != VK_SUCCESS)
+          return result;
++      fprintf(stderr, "PowerVR transfer msaa ready\n");
+ 
+       state->shader_props.pick_component =
+          pvr_pick_component_needed(&state->custom_mapping);
+@@ -2942,6 +2944,7 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+                                                     &sh_reg_layout);
+          if (result != VK_SUCCESS)
+             return result;
++         fprintf(stderr, "PowerVR transfer shader info ready\n");
+ 
+          assert(kick_usc_pds_dev_addr.addr <= UINT32_MAX);
+          state->pds_shader_task_offset = (uint32_t)kick_usc_pds_dev_addr.addr;
+@@ -2963,6 +2966,7 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+                                        &pvr_bo);
+       if (result != VK_SUCCESS)
+          return result;
++      fprintf(stderr, "PowerVR transfer allocation ready\n");
+ 
+       dma_space = (uint32_t *)pvr_bo_suballoc_get_map_addr(pvr_bo);
+ 
+@@ -2973,6 +2977,7 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+                                        dma_space);
+       if (result != VK_SUCCESS)
+          return result;
++      fprintf(stderr, "PowerVR transfer sampler ready\n");
+ 
+       pvr_dma_texture_floats(transfer_cmd, state, sh_reg_layout, dma_space);
+ 
+@@ -3001,6 +3006,7 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+          pvr_pds_unitex(dev_info, ctx, transfer_cmd, &unitex_prog, prep_data);
+       if (result != VK_SUCCESS)
+          return result;
++      fprintf(stderr, "PowerVR transfer pds ready\n");
+ 
+       pvr_csb_pack (&regs->isp_bgobjvals, CR_ISP_BGOBJVALS, reg) {
+          reg.enablebgtag = true;
+@@ -3029,6 +3035,7 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+    }
+ 
+    pvr_setup_hwbg_object(dev_info, state);
++   fprintf(stderr, "PowerVR transfer hwbg ready\n");
+ 
+    pvr_csb_pack (&regs->isp_render, CR_ISP_RENDER, reg) {
+       reg.mode_type = ROGUE_CR_ISP_RENDER_MODE_TYPE_FAST_SCALE;
+@@ -3044,10 +3051,12 @@ static VkResult pvr_3d_copy_blit_core(struct pvr_transfer_ctx *ctx,
+    result = pvr_pbe_setup(transfer_cmd, ctx, state);
+    if (result != VK_SUCCESS)
+       return result;
++   fprintf(stderr, "PowerVR transfer pbe ready\n");
+ 
+    result = pvr_isp_tiles(device, state);
+    if (result != VK_SUCCESS)
+       return result;
++   fprintf(stderr, "PowerVR transfer tiles ready\n");
+ 
+    if (PVR_HAS_FEATURE(&device->pdevice->dev_info, gpu_multicore_support)) {
+       pvr_csb_pack (&regs->frag_screen, CR_FRAG_SCREEN, reg) {

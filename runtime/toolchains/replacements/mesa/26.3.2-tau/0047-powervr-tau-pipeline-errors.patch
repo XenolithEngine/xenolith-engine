@@ -1,0 +1,32 @@
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index ad6cda6..b0c04fe 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -29,6 +29,7 @@
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <vulkan/vulkan.h>
+ 
+@@ -3185,8 +3186,10 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+                                          pco_nir_options(),
+                                          shader_mem_ctx,
+                                          &nir_shaders[stage]);
+-      if (result != VK_SUCCESS)
++      if (result != VK_SUCCESS) {
++         fprintf(stderr, "PowerVR SPIR-V to NIR failed stage=%u result=%d\n", stage, result);
+          goto err_free_build_context;
++      }
+ 
+       pvr_early_init_shader_data(&shader_data[stage],
+                                  nir_shaders[stage],
+@@ -3277,6 +3280,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+                            &shader_data[stage],
+                            shader_mem_ctx);
+       if (!*pco) {
++         fprintf(stderr, "PowerVR PCO translation failed stage=%u\n", stage);
+          result = VK_ERROR_INITIALIZATION_FAILED;
+          goto err_free_build_context;
+       }

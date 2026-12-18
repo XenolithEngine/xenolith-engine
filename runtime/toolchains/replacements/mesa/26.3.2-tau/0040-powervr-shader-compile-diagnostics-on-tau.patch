@@ -1,0 +1,54 @@
+diff --git a/src/imagination/vulkan/pvr_transfer_frag_store.c b/src/imagination/vulkan/pvr_transfer_frag_store.c
+index 89dc066..d2119bb 100644
+--- a/src/imagination/vulkan/pvr_transfer_frag_store.c
++++ b/src/imagination/vulkan/pvr_transfer_frag_store.c
+@@ -21,6 +21,7 @@
+  * SOFTWARE.
+  */
+ 
++#include <stdio.h>
+ #include <assert.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -210,8 +211,12 @@ static VkResult pvr_transfer_frag_store_entry_data_compile(
+ 
+    sh_reg_layout->driver_total = next_free_sh_reg;
+ 
++   fprintf(stderr, "PowerVR shader compile begin samples=%u pbe=%u floats=%u rate=%u\n",
++           shader_props->layer_props.sample_count, shader_props->layer_props.pbe_format,
++           shader_props->layer_props.layer_floats, shader_props->full_rate);
+    pco_shader *tq =
+       pvr_uscgen_tq(device->pdevice->pco_ctx, shader_props, sh_reg_layout);
++   fprintf(stderr, "PowerVR shader compile done\n");
+ 
+    *num_usc_temps_out = pco_shader_data(tq)->common.temps;
+ 
+@@ -220,6 +225,7 @@ static VkResult pvr_transfer_frag_store_entry_data_compile(
+                                pco_shader_binary_size(tq),
+                                cache_line_size,
+                                &entry_data->usc_upload);
++   fprintf(stderr, "PowerVR shader upload result=%d\n", result);
+ 
+    ralloc_free(tq);
+ 
+@@ -248,10 +254,12 @@ static VkResult pvr_transfer_frag_store_entry_data_create(
+    if (!entry_data)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
++   fprintf(stderr, "PowerVR shader entry compile begin\n");
+    result = pvr_transfer_frag_store_entry_data_compile(device,
+                                                        entry_data,
+                                                        shader_props,
+                                                        &num_usc_temps);
++   fprintf(stderr, "PowerVR shader entry compile result=%d\n", result);
+    if (result != VK_SUCCESS)
+       goto err_free_entry;
+ 
+@@ -274,6 +282,7 @@ static VkResult pvr_transfer_frag_store_entry_data_create(
+                          16,
+                          PVR_BO_ALLOC_FLAG_CPU_MAPPED,
+                          &entry_data->kick_usc_pds_upload);
++   fprintf(stderr, "PowerVR shader pds allocation result=%d\n", result);
+    if (result != VK_SUCCESS)
+       goto err_free_usc_upload;
+ 

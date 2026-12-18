@@ -106,7 +106,7 @@ endif
 
 LINUX_TARGET_HEADERS_DIR := src/linux-headers-target-$(SP_ARCH_TARGET)
 
-$(LINUX_TARGET_HEADERS_DIR): $(LINUX_TARGET_KERNEL_DIR)
+$(LINUX_TARGET_HEADERS_DIR): $(LINUX_TARGET_KERNEL_DIR) | $(LINUX_HOST_HEADERS_DIR)
 	mkdir -p $@
 	cd $(LINUX_TARGET_KERNEL_DIR); make headers_install ARCH=$(SP_ARCH_TARGET_LINUX) INSTALL_HDR_PATH=../$(notdir $(LINUX_TARGET_HEADERS_DIR))
 	cd $(LINUX_TARGET_KERNEL_DIR); make clean
@@ -314,7 +314,10 @@ endif
 
 download: $(LINUX_TARGET_HEADERS_DIR)
 
-out: download host target $(OUT_SYSROOT)/sysroot
+# The files copied by the export rules are produced together by the target build.
+out: download host target
+	mkdir -p $(OUT_SYSROOT)/usr/include $(OUT_SYSROOT)/usr/lib
+	$(MAKE) $(OUT_SYSROOT)/sysroot
 
 all: download host target
 

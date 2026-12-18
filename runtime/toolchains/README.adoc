@@ -216,6 +216,54 @@ updating that too, on a host with `gpg` installed:
 Verification failures are not build breakage to route around. A SHA-256 mismatch
 or a bad signature is the check doing its job; find out why before changing a pin.
 
+## Target dependency refresh (18 December 2026)
+
+[cols="1,2",options="header"]
+|===
+|Dependency |Version
+|XZ / Zstandard |5.8.5 / 1.6.0
+|libjpeg-turbo / HarfBuzz / SheenBidi |3.2.2 / 15.2.0 / 3.1.0
+|SQLite |3.55.0 (3550000)
+|curl |8.24.0
+|OpenSSL / GOST engine |3.5.10 LTS / 3.0.5
+|libffi / Expat |3.8.3 / 2.11.0
+|WAMR / SIMDe |2.4.6 / `6d38a121f22760860d2afa8dd9a41f1c84e3f9f2`
+|Vulkan SDK repositories |1.4.370.0
+|Mesa |26.3.2 for Embox, Tau and host lavapipe
+|CA bundle |cacert-2026-12-03.pem plus the three Russian Trusted CA certificates
+|===
+
+ICU4C and the MCST e2k libffi fork retain their previous pins. The new OpenSSL
+and Expat archives include the fixes carried as backports in November. The
+GOST engine uses its upstream fallback for the optional TLS tree control
+absent from stock OpenSSL. This does not add support for GOST TLS 1.3.
+
+Mesa uses a single source tree. Apply the Embox patches first, followed by
+the complete Tau series in `src.mk`. The old Tau patch 0008 is unnecessary
+because upstream lavapipe already uses the Vulkan ICD link arguments. PowerVR
+now needs the native `pdsc_precomp` executable alongside `pco_clc`.
+
+The fetch recipes use directory existence as their cache key. For an existing
+SDK, move the affected source directories aside before fetching the new pins.
+Build in clean intermediate and target directories. Keep the host compiler
+and vendor SDKs available during the rebuild.
+
+The clean build covered 29 target exports. These comprise four glibc and four
+musl architectures, three e2k modes, four Windows variants, four standalone
+Android ABIs and the four-ABI NDK bundle, seven Apple variants and both wasm
+widths. The build also produced the Embox lavapipe and Venus archives, all five
+Tau ICDs for aarch64 and x86_64, and native Linux lavapipe. For Embox Venus,
+the QEMU export was supplemented with `board/common/embox/drivers/virtio_gpu/xl_vgpu.h`
+from the local xenolith-os tree. The PowerVR manifest stays under the Tau Vulkan
+intermediate directory for explicit selection.
+
+The third-party harness passed 310 checks on Linux, 268 under Wine and 257
+on each wasm target under Node with `--no-sockets`. Both wasm runtime runs
+passed. The Windows ABI checks passed against the x86_64 and aarch64 SDK
+headers. The Tau WSI harness passed 54 checks. The Tau V3D and PanVK test
+modules were cross-compiled for both architectures. These checks do not cover
+GPU execution on Tau or Embox hardware.
+
 ## Target dependency refresh (16 November 2026)
 
 The regular Linux, Windows, Android, Apple and WebAssembly target dependencies

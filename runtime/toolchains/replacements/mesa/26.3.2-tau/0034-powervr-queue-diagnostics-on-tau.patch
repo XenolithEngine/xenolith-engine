@@ -1,0 +1,80 @@
+diff --git a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
+index 81bc0cf..d09f47a 100644
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -21,6 +21,7 @@
+  * SOFTWARE.
+  */
+ 
++#include <stdio.h>
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdint.h>
+@@ -1568,6 +1569,7 @@ VkResult pvr_arch_render_job_submit(struct pvr_render_ctx *ctx,
+                                            &device->pdevice->dev_info,
+                                            signal_sync_geom,
+                                            signal_sync_frag);
++   fprintf(stderr, "PowerVR job render ws done run_frag=%d result=%d\n", job->run_frag, result);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+@@ -1584,5 +1586,6 @@ VkResult pvr_arch_render_job_submit(struct pvr_render_ctx *ctx,
+       rt_dataset->need_frag = true;
+    }
+ 
++   fprintf(stderr, "PowerVR job render done\n");
+    return VK_SUCCESS;
+ }
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 8402881..1662aa7 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -29,6 +29,7 @@
+  * This file implements VkQueue, VkFence, and VkSemaphore
+  */
+ 
++#include <stdio.h>
+ #include "pvr_queue.h"
+ 
+ #include <assert.h>
+@@ -349,6 +350,7 @@ pvr_process_graphics_cmd_for_view(struct pvr_device *device,
+                                  queue->next_job_wait_sync[PVR_JOB_TYPE_FRAG],
+                                  geom_signal_sync,
+                                  frag_signal_sync);
++   fprintf(stderr, "PowerVR queue render submitted result=%d\n", result);
+ 
+    if (original_ctrl_stream_addr.addr > 0)
+       job->ctrl_stream_addr = original_ctrl_stream_addr;
+@@ -361,6 +363,7 @@ pvr_process_graphics_cmd_for_view(struct pvr_device *device,
+    if (job->run_frag)
+       pvr_update_job_syncs(device, queue, frag_signal_sync, PVR_JOB_TYPE_FRAG);
+ 
++   fprintf(stderr, "PowerVR queue render syncs done\n");
+    /* FIXME: DoShadowLoadOrStore() */
+ 
+    return VK_SUCCESS;
+@@ -499,6 +502,8 @@ pvr_process_event_cmd_barrier(struct pvr_device *device,
+                               struct pvr_queue *queue,
+                               struct pvr_sub_cmd_event_barrier *sub_cmd)
+ {
++   fprintf(stderr, "PowerVR queue barrier src=%x dst=%x\n",
++           sub_cmd->wait_for_stage_mask, sub_cmd->wait_at_stage_mask);
+    const uint32_t src_mask = sub_cmd->wait_for_stage_mask;
+    const uint32_t dst_mask = sub_cmd->wait_at_stage_mask;
+    struct vk_sync_wait wait_syncs[PVR_JOB_TYPE_MAX + 1];
+@@ -847,6 +852,7 @@ static VkResult pvr_process_cmd_buffer(struct pvr_device *device,
+          assert(sub_cmd->gfx.job.view_state.rt_datasets);
+          result =
+             pvr_process_graphics_cmd(device, queue, cmd_buffer, &sub_cmd->gfx);
++         fprintf(stderr, "PowerVR queue graphics done result=%d\n", result);
+          break;
+       }
+ 
+@@ -855,6 +861,7 @@ static VkResult pvr_process_cmd_buffer(struct pvr_device *device,
+          break;
+ 
+       case PVR_SUB_CMD_TYPE_TRANSFER: {
++         fprintf(stderr, "PowerVR queue transfer case\n");
+          const bool serialize_with_frag = sub_cmd->transfer.serialize_with_frag;
+ 
+          if (serialize_with_frag) {

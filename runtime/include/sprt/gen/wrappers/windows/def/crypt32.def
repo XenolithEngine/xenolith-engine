@@ -6,6 +6,8 @@ EXPORTS
 	CertFindCertificateInStore
 	CertGetIntendedKeyUsage
 	CertGetEnhancedKeyUsage
+	CertGetNameStringA
+	CertOpenStore
 	CertOpenSystemStoreA
 	CertOpenSystemStoreW
 	CertCloseStore

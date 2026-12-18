@@ -1,0 +1,45 @@
+diff --git a/src/imagination/vulkan/pvr_arch_job_transfer.c b/src/imagination/vulkan/pvr_arch_job_transfer.c
+index 767863a..9073a8b 100644
+--- a/src/imagination/vulkan/pvr_arch_job_transfer.c
++++ b/src/imagination/vulkan/pvr_arch_job_transfer.c
+@@ -4615,6 +4615,7 @@ static VkResult pvr_3d_clip_blit(struct pvr_transfer_ctx *ctx,
+                                  uint32_t pass_idx,
+                                  bool *finished_out)
+ {
++   fprintf(stderr, "PowerVR transfer clip pass=%u flags=%x\n", pass_idx, transfer_cmd->flags);
+    struct pvr_transfer_3d_state *state = &prep_data->state;
+    uint32_t texel_unwind_src = state->custom_mapping.texel_unwind_src;
+    struct pvr_transfer_cmd bg_cmd = { 0U };
+@@ -5625,6 +5626,8 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
+    state->dont_force_pbe = false;
+    state->pass_idx = pass_idx;
+ 
++   fprintf(stderr, "PowerVR transfer copy pass=%u sources=%u flags=%x\n",
++           pass_idx, transfer_cmd->source_count, transfer_cmd->flags);
+    pvr_transfer_set_filter(transfer_cmd, state);
+ 
+    if (transfer_cmd->source_count == 1U) {
+@@ -5684,6 +5687,7 @@ static VkResult pvr_3d_copy_blit(struct pvr_transfer_ctx *ctx,
+ 
+    if (pass_idx == 0U) {
+       pvr_get_custom_mapping(dev_info, active_cmd, 3U, &state->custom_mapping);
++     fprintf(stderr, "PowerVR transfer custom passes=%u\n", state->custom_mapping.pass_count);
+ 
+       if (state->custom_mapping.texel_extend_src > 1U)
+          state->custom_mapping.texel_extend_dst = 1U;
+@@ -6003,6 +6007,7 @@ static VkResult pvr_queue_transfer_inner(struct pvr_transfer_ctx *ctx,
+    uint32_t pass = 0U;
+    VkResult result;
+ 
++   fprintf(stderr, "PowerVR transfer inner begin flags=%x\n", transfer_cmd->flags);
+    /* Transfer queue might decide to do a blit in multiple passes. When the
+     * prepare doesn't set the finished flag this code will keep calling the
+     * prepare with increasing pass. If queued transfers are submitted from
+@@ -6033,6 +6038,7 @@ static VkResult pvr_queue_transfer_inner(struct pvr_transfer_ctx *ctx,
+       if (pass == 0U) {
+          if (!pvr_3d_validate_addr(transfer_cmd))
+             return vk_error(ctx->device, VK_ERROR_FEATURE_NOT_PRESENT);
++        fprintf(stderr, "PowerVR transfer address valid\n");
+       } else {
+          /* Transfer queue workarounds could use more than one pass with 3D
+           * path.

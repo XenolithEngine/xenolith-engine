@@ -1,0 +1,22 @@
+diff --git a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
+index fbb8d69..d0f7062 100644
+--- a/src/compiler/spirv/spirv_to_nir.c
++++ b/src/compiler/spirv/spirv_to_nir.c
+@@ -249,7 +249,7 @@ mesa_spirv_debug_init(void)
+    call_once(&initialized_debug_flag, initialize_mesa_spirv_debug);
+ }
+ 
+-#ifndef NDEBUG
++#if !defined(NDEBUG) || defined(__TAU__)
+ static enum nir_spirv_debug_level
+ vtn_default_log_level(void)
+ {
+@@ -284,7 +284,7 @@ vtn_log(struct vtn_builder *b, enum nir_spirv_debug_level level,
+                              level, spirv_offset, message);
+    }
+ 
+-#ifndef NDEBUG
++#if !defined(NDEBUG) || defined(__TAU__)
+    static enum nir_spirv_debug_level default_level =
+       NIR_SPIRV_DEBUG_LEVEL_INVALID;
+ 

@@ -1,0 +1,24 @@
+diff --git a/src/imagination/vulkan/pvr_transfer_frag_store.c b/src/imagination/vulkan/pvr_transfer_frag_store.c
+index d2119bb..45d87a8 100644
+--- a/src/imagination/vulkan/pvr_transfer_frag_store.c
++++ b/src/imagination/vulkan/pvr_transfer_frag_store.c
+@@ -263,6 +263,7 @@ static VkResult pvr_transfer_frag_store_entry_data_create(
+    if (result != VK_SUCCESS)
+       goto err_free_entry;
+ 
++   fprintf(stderr, "PowerVR shader doutu temps=%u\n", num_usc_temps);
+    dev_addr = entry_data->usc_upload->dev_addr;
+    dev_addr.addr -= device->heaps.usc_heap->base_addr.addr;
+ 
+@@ -272,8 +273,11 @@ static VkResult pvr_transfer_frag_store_entry_data_create(
+                        get_doutu_sample_rate(&device->pdevice->dev_info,
+                                              shader_props->full_rate),
+                        false);
++   fprintf(stderr, "PowerVR shader doutu ready\n");
+ 
+    pvr_pds_kick_usc(&kick_usc_pds_prog, NULL, 0U, false, PDS_GENERATE_SIZES);
++   fprintf(stderr, "PowerVR shader pds sizes data=%u code=%u\n",
++           kick_usc_pds_prog.data_size, kick_usc_pds_prog.code_size);
+ 
+    result = pvr_bo_alloc(device,
+                          device->heaps.pds_heap,

@@ -139,7 +139,7 @@ endif
 
 MODULE_RUNTIME_PRIVATE_CFLAGS := $(MODULE_RUNTIME_COMMON_CFLAGS) -Wno-unused-command-line-argument
 MODULE_RUNTIME_PRIVATE_CXXFLAGS := $(MODULE_RUNTIME_COMMON_CFLAGS) -Wno-unused-command-line-argument
-ifeq ($(TARGET_SYSTEM),Linux)
+ifneq ($(filter Linux Android,$(TARGET_SYSTEM)),)
 MODULE_RUNTIME_PRIVATE_CXXFLAGS += $(addprefix -idirafter ,$(TARGET_INCLUDE_DIR_LIBC))
 endif
 MODULE_RUNTIME_PRIVATE_CFLAGS += -nostdinc++

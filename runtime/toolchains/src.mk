@@ -95,9 +95,8 @@ LIBS = \
 	plasma-wayland-protocols \
 	libdrm
 
-# The Khronos repositories use the same SDK release. ValidationLayers has an
-# additional .1 SDK hotfix, pinned separately below.
-VULKAN_SDK_VER := 1.4.363.0
+# Keep all Khronos repositories on the same SDK release.
+VULKAN_SDK_VER := 1.4.370.0
 
 
 # https://www.zlib.net/ # revised: 16 nov 2026
@@ -119,30 +118,30 @@ bzip2_KEY    := bzip2
 $(SRC_ROOT)/bzip2: | prepare
 	$(call sp_fetch_tar,bzip2)
 
-# https://tukaani.org/xz/#_source_packages # revised: 25 sep 2026
+# https://tukaani.org/xz/#_source_packages # revised: 18 dec 2026
 # Security: 5.8.4 fixes GHSA-5qpq-xqfv-j9pg (High; CVE pending at the time of the bump) -
 #  an invalid memory write in the .lzma/.lz/auto/microlzma decoders when a stream is
 #  re-initialised after LZMA_MEM_ERROR. Affects every liblzma from 5.0.0 through 5.8.3.
-xz_URL    := https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz
-xz_SHA256 := 4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b
+xz_URL    := https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.xz
+xz_SHA256 := 753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2
 xz_SIG    := .sig
 xz_KEY    := xz
 
 $(SRC_ROOT)/xz: | prepare
 	$(call sp_fetch_tar,xz)
 
-# https://github.com/facebook/zstd/releases # revised: 25 sep 2026
-zstd_URL    := https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
-zstd_SHA256 := eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+# https://github.com/facebook/zstd/releases # revised: 18 dec 2026
+zstd_URL    := https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
+zstd_SHA256 := 2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
 zstd_SIG    := .sig
 zstd_KEY    := zstd
 
 $(SRC_ROOT)/zstd: | prepare
 	$(call sp_fetch_tar,zstd)
 
-# https://github.com/libjpeg-turbo/libjpeg-turbo/releases # revised: 16 nov 2026
-libjpeg-turbo_URL    := https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz
-libjpeg-turbo_SHA256 := c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f
+# https://github.com/libjpeg-turbo/libjpeg-turbo/releases # revised: 18 dec 2026
+libjpeg-turbo_URL    := https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz
+libjpeg-turbo_SHA256 := 6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a
 libjpeg-turbo_SIG    := .sig
 libjpeg-turbo_KEY    := libjpeg-turbo
 
@@ -242,12 +241,12 @@ ngtcp2_KEY    := tatsuhiro-t
 $(SRC_ROOT)/ngtcp2: | prepare
 	$(call sp_fetch_tar,ngtcp2)
 
-# https://curl.se/download.html # revised: 16 nov 2026
+# https://curl.se/download.html # revised: 18 dec 2026
 # Security: 8.23.0 fixes the October advisory, including CVE-2026-86414
 #  (proxy credentials), cookie/HSTS and connection-reuse issues. CVE-2026-92392
 #  requires HTTP/2; common/curl.mk disables nghttp2.
-curl_URL    := https://curl.se/download/curl-8.23.0.tar.xz
-curl_SHA256 := 8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5
+curl_URL    := https://curl.se/download/curl-8.24.0.tar.xz
+curl_SHA256 := fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
 curl_SIG    := .asc
 curl_KEY    := curl
 
@@ -268,83 +267,71 @@ freetype_KEY    := freetype
 $(SRC_ROOT)/freetype: | prepare
 	$(call sp_fetch_tar,freetype)
 
-# https://github.com/harfbuzz/harfbuzz/releases/ # revised: 16 nov 2026
+# https://github.com/harfbuzz/harfbuzz/releases/ # revised: 18 dec 2026
 # TODO: Move to git release
 # Supply chain: harfbuzz release assets are unsigned; pinned by SHA-256 only.
-harfbuzz_URL    := https://github.com/harfbuzz/harfbuzz/releases/download/15.1.0/harfbuzz-15.1.0.tar.xz
-harfbuzz_SHA256 := 0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d
+harfbuzz_URL    := https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
+harfbuzz_SHA256 := e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb
 
 $(SRC_ROOT)/harfbuzz: | prepare
 	$(call sp_fetch_tar,harfbuzz)
 	$(call sp_patch,harfbuzz,harfbuzz/0001-e2k128-allow-overriding-HB_NULL_POOL_SIZE.patch)
 
-# https://github.com/Tehreer/SheenBidi # revised: 25 sep 2026
-# Pinned to release tag v3.0.0 (Unicode 17.0); Apache-2.0, used bundled as the
+# https://github.com/Tehreer/SheenBidi # revised: 18 dec 2026
+# Pinned to release tag v3.1.0, Apache-2.0, used bundled as the
 # Unicode Bidirectional Algorithm resolver.
 sheenbidi_REPO   := https://github.com/Tehreer/SheenBidi.git
-sheenbidi_TAG    := v3.0.0
-sheenbidi_COMMIT := cfe430e7375a7845b679adae9d51dac6deaa8858
+sheenbidi_TAG    := v3.1.0
+sheenbidi_COMMIT := ad1e91b4fc0f70480bd817931c05699837b1b7fb
 sheenbidi_DEPTH  := 1
 
 $(SRC_ROOT)/sheenbidi: | prepare
 	$(call sp_fetch_clone,sheenbidi)
 
-# https://www.sqlite.org/download.html # revised: 16 nov 2026
+# https://www.sqlite.org/download.html # revised: 18 dec 2026
 # Weak supply chain validation: only sha3 provided upstream, so the SHA-256 pinned
 #  here is ours - computed once from a reviewed download and kept in git.
 # Security: CVE-2026-50812 / CVE-2026-50813 are both in the Session Extension; common/sqlite.mk
 #  compiles the amalgamation with no -D at all, so SQLITE_ENABLE_SESSION is off - N/A.
 # The versioned directory inside the zip (sqlite-amalgamation-NNNNNNN) is stripped by
 #  the fetcher, so the release number appears in one place only - the URL.
-sqlite_URL    := https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip
-sqlite_SHA256 := 0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9
+sqlite_URL    := https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip
+sqlite_SHA256 := c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782
 
 $(SRC_ROOT)/sqlite: | prepare
 	$(call sp_fetch_zip,sqlite)
 
 # Use 3.5 LTS until new LTS
-# https://openssl-library.org/source/index.html # revised: 16 nov 2026
-# Security: 3.5.9 includes the September fixes. The five public fixes from
-#  https://openssl-library.org/news/secadv/20261110.txt are backported below:
-#  CVE-2026-88822, CVE-2026-88823, CVE-2026-95691, CVE-2026-95692,
-#  CVE-2026-107496. Drop the series when 3.5.10 is released.
+# https://openssl-library.org/source/index.html # revised: 18 dec 2026
 # OpenSSL 4.0 removed ENGINE support, which openssl-gost-engine below depends on; the
 #  next LTS move needs the gost provider instead.
-openssl_URL    := https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
-openssl_SHA256 := 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+openssl_URL    := https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+openssl_SHA256 := 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 openssl_SIG    := .asc
 openssl_KEY    := openssl
 
 $(SRC_ROOT)/openssl: | prepare
 	$(call sp_fetch_tar,openssl)
-	$(call sp_patch,openssl,openssl/3.5.9-security/0001-CVE-2026-88822.patch)
-	$(call sp_patch,openssl,openssl/3.5.9-security/0002-CVE-2026-88823.patch)
-	$(call sp_patch,openssl,openssl/3.5.9-security/0003-CVE-2026-95691.patch)
-	$(call sp_patch,openssl,openssl/3.5.9-security/0004-CVE-2026-95692.patch)
-	$(call sp_patch,openssl,openssl/3.5.9-security/0005-CVE-2026-107496.patch)
 	$(call rule_cp,replacements/openssl/async_posix.c,$(SRC_ROOT)/openssl/crypto/async/arch/async_posix.c)
 	$(call rule_cp,replacements/openssl/49-xwin-clang.conf,$(SRC_ROOT)/openssl/Configurations)
 	$(call rule_cp,replacements/openssl/50-wasm-sprt-clang.conf,$(SRC_ROOT)/openssl/Configurations)
 	$(call rule_cp,replacements/openssl/51-embox-user-sprt-clang.conf,$(SRC_ROOT)/openssl/Configurations)
 
-# https://github.com/gost-engine/engine # revised: 25 sep 2026
+# https://github.com/gost-engine/engine # revised: 18 dec 2026
 openssl-gost-engine_REPO       := https://github.com/gost-engine/engine.git
-openssl-gost-engine_TAG        := v3.0.3
-openssl-gost-engine_COMMIT     := e0a500ab877ba72cb14026a24d462dd923b90ced
+openssl-gost-engine_TAG        := v3.0.5
+openssl-gost-engine_COMMIT     := 09fdd535fae018815651f34af6462fc280c3002e
 openssl-gost-engine_DEPTH      := 1
 openssl-gost-engine_SUBMODULES := 1
 
 $(SRC_ROOT)/openssl-gost-engine: | prepare
 	$(call sp_fetch_clone,openssl-gost-engine)
 
-# https://github.com/wasm-micro-runtime/wasm-micro-runtime # revised: 25 sep 2026
+# https://github.com/wasm-micro-runtime/wasm-micro-runtime # revised: 18 dec 2026
 # The project moved out of bytecodealliance; the old URL only redirects.
-# 2.4.5 is 2.4.4 plus the fixes for CVE-2026-54912/54913/54914. Memory-safety fixes
-#  made on main after 2.4.4 (fast-interp tail call, AOT frame bounds, RETHROW tag
-#  index) are not in any release yet.
 wasm-micro-runtime_REPO       := https://github.com/wasm-micro-runtime/wasm-micro-runtime.git
-wasm-micro-runtime_TAG        := WAMR-2.4.5
-wasm-micro-runtime_COMMIT     := 25bd7eb63e828e4bd242cc9b38d260b4b31c6605
+wasm-micro-runtime_TAG        := WAMR-2.4.6
+wasm-micro-runtime_COMMIT     := 0fa421193212b3fb45c7f59ec53662cc2851fcc7
 wasm-micro-runtime_DEPTH      := 1
 wasm-micro-runtime_SUBMODULES := 1
 
@@ -355,50 +342,50 @@ $(SRC_ROOT)/wasm-micro-runtime: | prepare
 # sign the tags, so each one carries the commit that tag pointed at when the SDK was
 # adopted; `make src-pins` re-resolves them all when VULKAN_SDK_VER moves.
 
-# https://github.com/KhronosGroup/Vulkan-Headers # revised: 16 nov 2026
+# https://github.com/KhronosGroup/Vulkan-Headers # revised: 18 dec 2026
 vulkan-headers_REPO       := https://github.com/KhronosGroup/Vulkan-Headers.git
 vulkan-headers_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
-vulkan-headers_COMMIT     := 6802bb4733b63ed5efd3adb308a6c885ef180ea1
+vulkan-headers_COMMIT     := ca4ece43971296ea761ab4d80425b2bdc142db71
 vulkan-headers_DEPTH      := 1
 vulkan-headers_SUBMODULES := 1
 
 $(SRC_ROOT)/vulkan-headers: | prepare
 	$(call sp_fetch_clone,vulkan-headers)
 
-# https://github.com/KhronosGroup/SPIRV-Headers # revised: 16 nov 2026
+# https://github.com/KhronosGroup/SPIRV-Headers # revised: 18 dec 2026
 spirv-headers_REPO       := https://github.com/KhronosGroup/SPIRV-Headers.git
 spirv-headers_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
-spirv-headers_COMMIT     := 496543121ce6419f23d6fa5d7194ba66c36212d2
+spirv-headers_COMMIT     := fb1379425b16e58dcbdda7be0f8604a7f5cdce78
 spirv-headers_DEPTH      := 1
 spirv-headers_SUBMODULES := 1
 
 $(SRC_ROOT)/spirv-headers: | prepare
 	$(call sp_fetch_clone,spirv-headers)
 
-# https://github.com/KhronosGroup/glslang # revised: 16 nov 2026
+# https://github.com/KhronosGroup/glslang # revised: 18 dec 2026
 glslang_REPO       := https://github.com/KhronosGroup/glslang.git
 glslang_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
-glslang_COMMIT     := e1b562a8bed273a02f30b59b66a5d499793cede5
+glslang_COMMIT     := d1af4663be4afac702c852479b233a93272165b9
 glslang_DEPTH      := 1
 glslang_SUBMODULES := 1
 
 $(SRC_ROOT)/glslang: | prepare
 	$(call sp_fetch_clone,glslang)
 
-# https://github.com/KhronosGroup/SPIRV-Tools # revised: 16 nov 2026
+# https://github.com/KhronosGroup/SPIRV-Tools # revised: 18 dec 2026
 spirv-tools_REPO       := https://github.com/KhronosGroup/SPIRV-Tools.git
 spirv-tools_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
-spirv-tools_COMMIT     := ef96ed763b43b59b33b31b362f09a02b729fa1c9
+spirv-tools_COMMIT     := 340b4c41f92610d914abbf3754ba2354856a580f
 spirv-tools_DEPTH      := 1
 spirv-tools_SUBMODULES := 1
 
 $(SRC_ROOT)/spirv-tools: | prepare
 	$(call sp_fetch_clone,spirv-tools)
 
-# https://github.com/KhronosGroup/Vulkan-Loader # revised: 16 nov 2026
+# https://github.com/KhronosGroup/Vulkan-Loader # revised: 18 dec 2026
 vulkan-loader_REPO       := https://github.com/KhronosGroup/Vulkan-Loader.git
 vulkan-loader_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
-vulkan-loader_COMMIT     := fa218055ff4948b159f31d43f800c808a13d51df
+vulkan-loader_COMMIT     := 664d675319b3b59671709f9af46563ac65a51e6b
 vulkan-loader_DEPTH      := 1
 vulkan-loader_SUBMODULES := 1
 
@@ -406,30 +393,30 @@ $(SRC_ROOT)/vulkan-loader: | prepare
 	$(call sp_fetch_clone,vulkan-loader)
 	$(call sp_patch,vulkan-loader,vulkan-loader/$(VULKAN_SDK_VER)-tau/0001-tau-a-unix-platform.patch)
 
-# https://github.com/KhronosGroup/Vulkan-ValidationLayers # revised: 16 nov 2026
+# https://github.com/KhronosGroup/Vulkan-ValidationLayers # revised: 18 dec 2026
 vulkan-validationlayers_REPO       := https://github.com/KhronosGroup/Vulkan-ValidationLayers.git
-vulkan-validationlayers_TAG        := vulkan-sdk-1.4.363.1
-vulkan-validationlayers_COMMIT     := 317cff060893783f96d4174f50491e6374eb3714
+vulkan-validationlayers_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
+vulkan-validationlayers_COMMIT     := 8f746234a8b4db6e0f1f2c24124b9135d7a4b81f
 vulkan-validationlayers_DEPTH      := 1
 vulkan-validationlayers_SUBMODULES := 1
 
 $(SRC_ROOT)/vulkan-validationlayers: | prepare
 	$(call sp_fetch_clone,vulkan-validationlayers)
 
-# https://github.com/KhronosGroup/Vulkan-Utility-Libraries # revised: 16 nov 2026
+# https://github.com/KhronosGroup/Vulkan-Utility-Libraries # revised: 18 dec 2026
 vulkan-utility_REPO       := https://github.com/KhronosGroup/Vulkan-Utility-Libraries.git
 vulkan-utility_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
-vulkan-utility_COMMIT     := 57f01541b3959f2528f769043396e882851a7e75
+vulkan-utility_COMMIT     := b4017aa3e6fed086b9147825265bd9e5616e5148
 vulkan-utility_DEPTH      := 1
 vulkan-utility_SUBMODULES := 1
 
 $(SRC_ROOT)/vulkan-utility: | prepare
 	$(call sp_fetch_clone,vulkan-utility)
 
-# https://github.com/KhronosGroup/Vulkan-Tools # revised: 16 nov 2026
+# https://github.com/KhronosGroup/Vulkan-Tools # revised: 18 dec 2026
 vulkan-tools_REPO       := https://github.com/KhronosGroup/Vulkan-Tools.git
 vulkan-tools_TAG        := vulkan-sdk-$(VULKAN_SDK_VER)
-vulkan-tools_COMMIT     := 6fe2055cf2fa921d52a4c6a31528cfc279a6977f
+vulkan-tools_COMMIT     := 3013c784b9227d953e405510c176fe6145c01da4
 vulkan-tools_DEPTH      := 1
 vulkan-tools_SUBMODULES := 1
 
@@ -466,11 +453,11 @@ icu4c_KEY    := icu4c
 $(SRC_ROOT)/icu4c: | prepare
 	$(call sp_fetch_tar,icu4c)
 
-# https://github.com/libffi/libffi/releases # revised: 16 nov 2026
+# https://github.com/libffi/libffi/releases # revised: 18 dec 2026
 # TODO: move to git releases
 # Supply chain: libffi release assets are unsigned; pinned by SHA-256 only.
-ffi_URL    := https://github.com/libffi/libffi/releases/download/v3.8.1/libffi-3.8.1.tar.gz
-ffi_SHA256 := 81e879c094cc5ec3186c48510c6385ac6b3e866192e8bc71a35245703757ee40
+ffi_URL    := https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz
+ffi_SHA256 := ec4eced49619165c5a18a66b00a0a501250e74eb1b0e7b6547c8beabf95a98e2
 
 $(SRC_ROOT)/ffi: | prepare
 	$(call sp_fetch_tar,ffi)
@@ -487,22 +474,14 @@ ffi-e2k_SHA256 := ee222c17d022520d40a17986b511acfe6cb67ef890e12a897a5d6f7bb4f129
 $(SRC_ROOT)/ffi-e2k: | prepare
 	$(call sp_fetch_tar,ffi-e2k)
 
-# https://github.com/libexpat/libexpat/releases # revised: 16 nov 2026
-# Security: 2.10.0 includes the 2.9 fixes (CVE-2026-102633/77214) and
-#  CVE-2026-113351, CVE-2026-115506, CVE-2026-117610, CVE-2026-118370.
-#  Backport CVE-2026-124317 from upstream PR #1492 (targeted at 2.11.0).
-#  CVE-2026-128241 is xmlwf-only; target-linux/expat.mk disables tools.
-#  This is not a claim that every upstream Expat issue is fixed; consult its
-#  release notes for the remaining known issues.
-expat_URL    := https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz
-expat_SHA256 := c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f
+# https://github.com/libexpat/libexpat/releases # revised: 18 dec 2026
+expat_URL    := https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz
+expat_SHA256 := 61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa
 expat_SIG    := .asc
 expat_KEY    := expat
 
 $(SRC_ROOT)/expat: | prepare
 	$(call sp_fetch_tar,expat)
-	$(call sp_patch,expat,expat/2.10.0-security/0001-unknown-to-utf16-control-flow.patch)
-	$(call sp_patch,expat,expat/2.10.0-security/0002-CVE-2026-124317-unknown-encoding-overread.patch)
 
 # Use upstream - releases bound with GCC
 # https://github.com/ianlancetaylor/libbacktrace.git # revised: 25 sep 2026
@@ -524,9 +503,9 @@ $(SRC_ROOT)/libbacktrace: | prepare
 	$(call sp_fetch_clone,libbacktrace)
 
 # Use upstream - releases are too old
-# https://github.com/simd-everywhere/simde.git # revised: 25 sep 2026
+# https://github.com/simd-everywhere/simde.git # revised: 18 dec 2026
 simde_REPO   := https://github.com/simd-everywhere/simde.git
-simde_COMMIT := a54d8e2663793334278af7b89f0328145daa27ac
+simde_COMMIT := 6d38a121f22760860d2afa8dd9a41f1c84e3f9f2
 
 $(SRC_ROOT)/simde: | prepare
 	$(call sp_fetch_clone,simde)
@@ -639,45 +618,101 @@ $(SRC_ROOT)/libdrm: | prepare
 # Venus, Vulkan on the host's GPU through virtio-gpu (docs/EMBOX-VENUS.md). Not in
 # LIBS, so `make download` does not fetch 80 MB for every other target; the Embox
 # target asks for it by name.
-# https://docs.mesa3d.org/relnotes/26.2.3.html # revised: 30 sep 2026
+# https://docs.mesa3d.org/relnotes/26.3.2.html # revised: 18 dec 2026
 # Supply chain: the tarball has a detached signature (.sig) by the release
 #  manager's key, which is not in keys/ yet; pinned by the SHA-256 the release
 #  notes publish.
-mesa_URL    := https://archive.mesa3d.org/mesa-26.2.3.tar.xz
-mesa_SHA256 := 1628058a8d2c0615975de5a15ab7bbb9638c50000b5bed9456ff423ea034a81f
+mesa_URL    := https://archive.mesa3d.org/mesa-26.3.2.tar.xz
+mesa_SHA256 := a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d
 
 $(SRC_ROOT)/mesa: | prepare
 	$(call sp_fetch_tar,mesa)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0001-util-embox-is-posix.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0002-c11-no-weak-mutexattr-on-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0003-meson-embox-probes-through-the-libc-layer.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0004-lavapipe-a-static-driver-for-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0005-no-bsd-ioccom-no-hud-signals-on-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0006-c11-thread-stacks-of-4-mib-on-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0007-gallivm-name-the-libcalls-for-mcjit-on-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0008-lavapipe-heap-size-fallback-no-memory-fd-on-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0009-wsi-vk-khr-display-over-fbdev-on-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0010-venus-a-renderer-over-the-embox-virtio-gpu-driver.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0011-venus-a-static-driver-for-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-embox/0012-venus-no-fds-no-drm-a-sw-device-for-wsi-on-embox.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0001-util-tau-is-posix.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0002-c11-no-weak-mutexattr-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0003-meson-tau-probes-through-the-libc-layer.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0004-no-bsd-ioccom-no-hud-signals-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0005-c11-thread-stacks-of-4-mib-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0006-lavapipe-no-memory-fd-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0007-gallivm-host-features-and-x18-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0008-lavapipe-exports-only-the-icd-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0009-wsi-display-over-dev-display-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0010-venus-a-renderer-over-dev-gpu-on-tau.patch)
-	$(call sp_patch,mesa,mesa/26.2.3-tau/0011-venus-no-fds-no-drm-a-sw-device-for-wsi-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0001-util-embox-is-posix.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0002-c11-no-weak-mutexattr-on-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0003-meson-embox-probes-through-the-libc-layer.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0004-lavapipe-a-static-driver-for-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0005-no-bsd-ioccom-no-hud-signals-on-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0006-c11-thread-stacks-of-4-mib-on-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0007-gallivm-name-the-libcalls-for-mcjit-on-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0008-lavapipe-heap-size-fallback-no-memory-fd-on-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0009-wsi-vk-khr-display-over-fbdev-on-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0010-venus-a-renderer-over-the-embox-virtio-gpu-driver.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0011-venus-a-static-driver-for-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-embox/0012-venus-no-fds-no-drm-a-sw-device-for-wsi-on-embox.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0001-util-tau-is-posix.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0002-c11-no-weak-mutexattr-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0003-meson-tau-probes-through-the-libc-layer.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0004-no-bsd-ioccom-no-hud-signals-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0005-c11-thread-stacks-of-4-mib-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0006-lavapipe-no-memory-fd-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0007-gallivm-host-features-and-x18-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0009-wsi-display-over-dev-display-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0010-venus-a-renderer-over-dev-gpu-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0011-venus-no-fds-no-drm-a-sw-device-for-wsi-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0012-venus-dma-buf-and-sync-file-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0013-wsi-planes-of-dev-display2-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0014-wsi-copy-through-revocation-aware-libtau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0015-venus-retire-rings-when-the-tau-session-is-lost.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0016-broadcom-v3dv-over-dev-gpu-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0017-broadcom-tau-scanout-allocation.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0018-tau-libdrm-stand-in-shared-by-the-drivers.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0019-panfrost-panvk-over-dev-gpu-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0020-powervr-ge8300-hwrt-and-tau-bda.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0021-powervr-device-discovery-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0022-powervr-bo-and-vm-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0023-powervr-uncached-bo-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0024-powervr-compute-context-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0025-powervr-compute-fence-probe-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0026-powervr-probe-direct-and-indirect-cdm-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0027-powervr-vulkan-sync-runtime-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0028-powervr-transfer-probe-through-tau-winsys.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0029-powervr-hwrt-and-render-probe-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0030-powervr-production-device-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0031-powervr-combined-render-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0032-powervr-device-runtime-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0033-powervr-sync-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0034-powervr-queue-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0035-powervr-transfer-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0036-powervr-sync-create-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0037-powervr-transfer-path-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0038-powervr-custom-mapping-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0039-powervr-transfer-core-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0040-powervr-shader-compile-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0041-powervr-doutu-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0042-powervr-bo-vm-diagnostics-on-tau.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0043-powervr-tau-wsi-diagnostics.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0044-powervr-tau-wsi-init-diagnostics.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0045-powervr-tau-vtn-direct-jumps.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0046-powervr-tau-spirv-errors.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0047-powervr-tau-pipeline-errors.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0048-powervr-tau-pipeline-progress.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0049-powervr-tau-verbose-diagnostics.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0050-powervr-tau-submit-errors.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0051-powervr-tau-submit-progress.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0052-powervr-tau-allocation-progress.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0053-powervr-tau-sync-progress.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0054-tau-wsi-presentation-progress.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0055-tau-submit-timeout.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0056-powervr-tau-quiet-submit.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0057-powervr-tau-submit-bo-lifetime.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0058-powervr-tau-bo-destroy-order.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0059-powervr-tau-scanout-dmabuf.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0060-tau-wsi-first-plane-present.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0061-powervr-tau-bound-submit-references.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0062-powervr-tau-isolate-shader-scratch.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0063-tau-wsi-scope-imports-to-display-session.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0064-powervr-ge8300-terminate-clip.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0065-powervr-tau-reuse-bo-suballocations.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0066-powervr-tau-threaded-submit-and-reuse-streams.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0067-powervr-tau-advertise-dmabuf-buffer-export.patch)
+	$(call sp_patch,mesa,mesa/26.3.2-tau/0068-powervr-tau-isolate-dmabuf-backing.patch)
 
 
 #
 # CA bundle
 #
 # Inject Russia Ministry of Digital Development certificates
-# https://curl.se/ca # revised: 16 nov 2026
+# https://curl.se/ca # revised: 18 dec 2026
 # https://www.gosuslugi.ru/crt # revised: 25 sep 2026
 #
 # curl.se serves a dated, immutable file, so its pin is stable until CERT_NAME
@@ -686,10 +721,10 @@ $(SRC_ROOT)/mesa: | prepare
 # SHA-256 mismatch here rather than as a silently changed trust store. When that
 # happens, look at the new certificate before updating the pin.
 
-CERT_NAME := cacert-2026-11-05.pem
+CERT_NAME := cacert-2026-12-03.pem
 
 cacert_URL    := https://curl.se/ca/$(CERT_NAME)
-cacert_SHA256 := 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285
+cacert_SHA256 := e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12
 
 ru-ca-root_URL    := https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt
 ru-ca-root_SHA256 := 936a43fea6e8e525bcc0f81acd9c3d21b4fc4b9b68acea7906d698005afc6504

@@ -1,0 +1,176 @@
+diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
+index 7ba4fb8..acba3e9 100644
+--- a/src/imagination/vulkan/pvr_device.c
++++ b/src/imagination/vulkan/pvr_device.c
+@@ -228,6 +228,11 @@ VkResult pvr_AllocateMemory(VkDevice _device,
+          fd_info = ext;
+          break;
+       case VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO:
++#ifdef __TAU__
++         if (((const VkExportMemoryAllocateInfo *)ext)->handleTypes &
++             VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
++            type = PVR_WINSYS_BO_TYPE_DISPLAY;
++#endif
+          break;
+       case VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO:
+          /* We don't have particular optimizations associated with memory
+@@ -248,6 +253,11 @@ VkResult pvr_AllocateMemory(VkDevice _device,
+          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+ 
++      if (!device->ws->ops->buffer_create_from_fd) {
++         result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++         goto err_vk_device_memory_destroy;
++      }
++
+       result = device->ws->ops->buffer_create_from_fd(device->ws,
+                                                       fd_info->fd,
+                                                       &mem->bo);
+@@ -344,6 +354,9 @@ VkResult pvr_GetMemoryFdKHR(VkDevice _device,
+       pGetFdInfo->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+       pGetFdInfo->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+ 
++   if (!device->ws->ops->buffer_get_fd)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
+    return device->ws->ops->buffer_get_fd(mem->bo, pFd);
+ }
+ 
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 96076ab..da5b9b4 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -3,10 +3,12 @@
+  */
+ 
+ #include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <time.h>
+-#include <sprt/c/cross/tau_sprt/sprt_tau.h>
++#include <sprt/c/cross/tau_sprt/gpufd.h>
+ 
+ #include "pvr_csb.h"
+ #include "csbgen/rogue/cdm.h"
+@@ -24,6 +26,7 @@ enum {
+    TAU_GPU_KIND_POWERVR = 4,
+    TAU_GPU_QUERY_PARAMS = 1,
+    TAU_GPU_BO_MAPPABLE = 1,
++   TAU_GPU_BO_SHAREABLE = 2,
+    TAU_GPU_BO_PVR_UNCACHED = 16,
+    TAU_GPU_VM_WRITE = 1,
+    TAU_PVR_BUFFER_DEVICE_ADDRESS = 1,
+@@ -115,6 +118,9 @@ struct pvr_tau_winsys {
+    __typeof__(&__sprt_tau_gpu_wait) wait;
+    __typeof__(&__sprt_tau_gpu_bo_create) bo_create;
+    __typeof__(&__sprt_tau_gpu_bo_destroy) bo_destroy;
++   __typeof__(&__sprt_tau_gpu_bo_export) bo_export;
++   __typeof__(&__sprt_tau_gpu_buf_release) buf_release;
++   __typeof__(&__sprt_dmabuf_fd) dmabuf_fd;
+    __typeof__(&__sprt_tau_gpu_pvr_vm_map) vm_map;
+    __typeof__(&__sprt_tau_gpu_pvr_vm_unmap) vm_unmap;
+ };
+@@ -125,7 +131,7 @@ struct pvr_tau_bo {
+    void *data;
+    unsigned handle;
+    unsigned refs;
+-   bool cpu_access;
++   unsigned flags;
+ };
+ 
+ static bool tau_alive(struct pvr_tau_winsys *tau)
+@@ -174,7 +180,8 @@ static VkResult tau_buffer_create(struct pvr_winsys *ws, uint64_t size,
+    PVR_TAU_LOG("PowerVR Tau BO request size=%llu\n", (unsigned long long)size);
+    const uint32_t supported = PVR_WINSYS_BO_FLAG_CPU_ACCESS |
+       ((tau->params.flags & TAU_PVR_UNCACHED_BO) ? PVR_WINSYS_BO_FLAG_GPU_UNCACHED : 0);
+-   if (type != PVR_WINSYS_BO_TYPE_GPU || (flags & ~supported))
++   if ((type != PVR_WINSYS_BO_TYPE_GPU && type != PVR_WINSYS_BO_TYPE_DISPLAY) ||
++       (flags & ~supported))
+       return VK_ERROR_FEATURE_NOT_PRESENT;
+    if (!size || size > ws->device_heap_size || !util_is_power_of_two_nonzero64(alignment))
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -184,12 +191,14 @@ static VkResult tau_buffer_create(struct pvr_winsys *ws, uint64_t size,
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+    size = ALIGN_POT(size, ws->page_size);
+-   bo->cpu_access = flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS;
+-   unsigned bo_flags = bo->cpu_access ? TAU_GPU_BO_MAPPABLE : 0;
++   if (flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS)
++      bo->flags |= TAU_GPU_BO_MAPPABLE;
+    if (flags & PVR_WINSYS_BO_FLAG_GPU_UNCACHED)
+-      bo_flags |= TAU_GPU_BO_PVR_UNCACHED;
++      bo->flags |= TAU_GPU_BO_PVR_UNCACHED;
++   if (type == PVR_WINSYS_BO_TYPE_DISPLAY)
++      bo->flags |= TAU_GPU_BO_SHAREABLE;
+    PVR_TAU_LOG("PowerVR Tau BO create begin size=%llu\n", (unsigned long long)size);
+-   VkResult result = tau_result(tau->bo_create(0, bo_flags, size, 0, 0, &bo->handle, &bo->data));
++   VkResult result = tau_result(tau->bo_create(0, bo->flags, size, 0, 0, &bo->handle, &bo->data));
+    PVR_TAU_LOG("PowerVR Tau BO create done handle=%u result=%d\n", bo->handle, result);
+    if (result != VK_SUCCESS) {
+       vk_free(ws->alloc, bo);
+@@ -226,13 +235,44 @@ static void tau_buffer_destroy(struct pvr_winsys_bo *base)
+    vk_free(base->ws->alloc, bo);
+ }
+ 
++static VkResult tau_buffer_get_fd(struct pvr_winsys_bo *base, int *fd)
++{
++   struct pvr_tau_winsys *tau = container_of(base->ws, struct pvr_tau_winsys, base);
++   struct pvr_tau_bo *bo = container_of(base, struct pvr_tau_bo, base);
++   if (!tau_alive(tau))
++      return VK_ERROR_DEVICE_LOST;
++   if (!(bo->flags & TAU_GPU_BO_SHAREABLE) || !tau->bo_export ||
++       !tau->buf_release || !tau->dmabuf_fd)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
++   const struct __sprt_tau_gpu_bo_desc desc = {
++      .bo = bo->handle,
++      .flags = bo->flags,
++      .size = base->size,
++      .data = bo->flags & TAU_GPU_BO_MAPPABLE ? bo->data : NULL,
++   };
++   struct __sprt_tau_gpu_buf *buf;
++   int status = tau->bo_export(&desc, &buf);
++   if (status)
++      return tau_result(status);
++
++   const int exported = tau->dmabuf_fd(buf, O_CLOEXEC);
++   if (exported < 0) {
++      const int error = errno;
++      tau->buf_release(buf);
++      return error == ENOMEM ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_ERROR_TOO_MANY_OBJECTS;
++   }
++   *fd = exported;
++   return VK_SUCCESS;
++}
++
+ static VkResult tau_buffer_map(struct pvr_winsys_bo *base, void *addr)
+ {
+    struct pvr_tau_winsys *tau = container_of(base->ws, struct pvr_tau_winsys, base);
+    struct pvr_tau_bo *bo = container_of(base, struct pvr_tau_bo, base);
+    if (!tau_alive(tau))
+       return VK_ERROR_DEVICE_LOST;
+-   if (!bo->cpu_access || base->map || (addr && addr != bo->data))
++   if (!(bo->flags & TAU_GPU_BO_MAPPABLE) || base->map || (addr && addr != bo->data))
+       return VK_ERROR_MEMORY_MAP_FAILED;
+    PVR_TAU_LOG("PowerVR Tau BO map handle=%u\n", bo->handle);
+    base->map = bo->data;
+@@ -1009,6 +1049,7 @@ static const struct pvr_winsys_ops tau_ops = {
+    .get_heaps_info = tau_get_heaps,
+    .buffer_create = tau_buffer_create,
+    .buffer_destroy = tau_buffer_destroy,
++   .buffer_get_fd = tau_buffer_get_fd,
+    .buffer_map = tau_buffer_map,
+    .buffer_unmap = tau_buffer_unmap,
+    .heap_alloc = tau_heap_alloc,
+@@ -1118,6 +1159,9 @@ VkResult pvr_winsys_create(const char *render_path,
+    ws->get_session = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_session");
+    ws->bo_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_create");
+    ws->bo_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_destroy");
++   ws->bo_export = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_export");
++   ws->buf_release = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_buf_release");
++   ws->dmabuf_fd = dlsym(RTLD_DEFAULT, "__sprt_dmabuf_fd");
+    ws->vm_map = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_map");
+    ws->vm_unmap = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_unmap");
+    if (!ws->close || !ws->ctx_create || !ws->ctx_destroy || !ws->submit_job || !ws->wait ||

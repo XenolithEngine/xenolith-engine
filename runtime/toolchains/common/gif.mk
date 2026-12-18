@@ -27,6 +27,8 @@ include ../common/configure.mk
 prepare:
 	$(call rule_rm,$(LIBNAME))
 	$(call rule_mkdir,$(LIBNAME))
+	$(call rule_mkdir,$(SP_INSTALL_PREFIX)/usr/include)
+	$(call rule_mkdir,$(SP_INSTALL_PREFIX)/usr/lib)
 
 SRCS := \
 	dgif_lib.c \
@@ -42,7 +44,7 @@ OBJS := $(SRCS:.c=.o)
 
 TARGET_CFLAGS := $(SP_CFLAGS) -D_FILE_OFFSET_BITS=64 -Wno-deprecated-declarations -std=gnu99 -Wall
 
-$(LIBNAME)/%.o: $(LIB_SRC_DIR)/$(LIBNAME)/%.c | prepare
+$(LIBNAME)/%.o: $(LIB_SRC_DIR)/$(LIBNAME)/%.c prepare
 	$(SP_CC) $(TARGET_CFLAGS) -c $< -o $@
 
 # Installed on every run, like the library itself: tar keeps upstream's mtimes, so

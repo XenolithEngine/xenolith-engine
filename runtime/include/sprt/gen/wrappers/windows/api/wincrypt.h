@@ -39,6 +39,8 @@ __SPRT_WIN_IMPORT __SPRT_WINAPI PCCERT_CONTEXT CertEnumCertificatesInStore(HCERT
 __SPRT_WIN_IMPORT __SPRT_WINAPI PCCERT_CONTEXT CertFindCertificateInStore(HCERTSTORE hCertStore, DWORD dwCertEncodingType, DWORD dwFindFlags, DWORD dwFindType, const void *pvFindPara, PCCERT_CONTEXT pPrevCertContext);
 __SPRT_WIN_IMPORT __SPRT_WINAPI BOOL CertGetIntendedKeyUsage(DWORD dwCertEncodingType, PCERT_INFO pCertInfo, BYTE *pbKeyUsage, DWORD cbKeyUsage);
 __SPRT_WIN_IMPORT __SPRT_WINAPI BOOL CertGetEnhancedKeyUsage(PCCERT_CONTEXT pCertContext, DWORD dwFlags, PCERT_ENHKEY_USAGE pUsage, DWORD *pcbUsage);
+__SPRT_WIN_IMPORT __SPRT_WINAPI DWORD CertGetNameStringA(PCCERT_CONTEXT pCertContext, DWORD dwType, DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, DWORD cchNameString);
+__SPRT_WIN_IMPORT __SPRT_WINAPI HCERTSTORE CertOpenStore(LPCSTR lpszStoreProvider, DWORD dwEncodingType, HCRYPTPROV_LEGACY hCryptProv, DWORD dwFlags, const void *pvPara);
 __SPRT_WIN_IMPORT __SPRT_WINAPI HCERTSTORE CertOpenSystemStoreA(HCRYPTPROV_LEGACY hProv, LPCSTR szSubsystemProtocol);
 __SPRT_WIN_IMPORT __SPRT_WINAPI HCERTSTORE CertOpenSystemStoreW(HCRYPTPROV_LEGACY hProv, LPCWSTR szSubsystemProtocol);
 __SPRT_WIN_IMPORT __SPRT_WINAPI BOOL CertCloseStore(HCERTSTORE hCertStore, DWORD dwFlags);

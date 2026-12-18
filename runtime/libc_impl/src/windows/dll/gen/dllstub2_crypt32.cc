@@ -53,6 +53,16 @@ __SPRT_WINAPI BOOL CertGetEnhancedKeyUsage(PCCERT_CONTEXT pCertContext, DWORD dw
 	return DLL_LOAD_AND_CALL(loader, crypt32, CertGetEnhancedKeyUsage, pCertContext, dwFlags, pUsage, pcbUsage);
 }
 
+__SPRT_WINAPI DWORD CertGetNameStringA(PCCERT_CONTEXT pCertContext, DWORD dwType, DWORD dwFlags, void *pvTypePara, LPSTR pszNameString, DWORD cchNameString) {
+	auto loader = sprt::DllLoader::get();
+	return DLL_LOAD_AND_CALL(loader, crypt32, CertGetNameStringA, pCertContext, dwType, dwFlags, pvTypePara, pszNameString, cchNameString);
+}
+
+__SPRT_WINAPI HCERTSTORE CertOpenStore(LPCSTR lpszStoreProvider, DWORD dwEncodingType, HCRYPTPROV_LEGACY hCryptProv, DWORD dwFlags, const void *pvPara) {
+	auto loader = sprt::DllLoader::get();
+	return DLL_LOAD_AND_CALL(loader, crypt32, CertOpenStore, lpszStoreProvider, dwEncodingType, hCryptProv, dwFlags, pvPara);
+}
+
 __SPRT_WINAPI HCERTSTORE CertOpenSystemStoreA(HCRYPTPROV_LEGACY hProv, LPCSTR szSubsystemProtocol) {
 	auto loader = sprt::DllLoader::get();
 	return DLL_LOAD_AND_CALL(loader, crypt32, CertOpenSystemStoreA, hProv, szSubsystemProtocol);

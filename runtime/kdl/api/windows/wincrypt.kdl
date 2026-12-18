@@ -59,7 +59,6 @@ dll crypt32 file="crypt32.dll" table=Crypt32Table {
     export CertGetCertificateChain
     export CertGetCertificateContextProperty
     export CertGetIssuerCertificateFromStore
-    export CertGetNameStringA
     export CertGetNameStringW
     export CertGetPublicKeyLength
     export CertGetStoreProperty
@@ -70,7 +69,6 @@ dll crypt32 file="crypt32.dll" table=Crypt32Table {
     export CertNameToStrA
     export CertNameToStrW
     export CertOIDToAlgId
-    export CertOpenStore
     export CertRDNValueToStrA
     export CertRDNValueToStrW
     export CertRegisterPhysicalStore
@@ -277,6 +275,21 @@ func CertGetEnhancedKeyUsage BOOL dll=crypt32 {
     dwFlags DWORD
     pUsage PCERT_ENHKEY_USAGE
     pcbUsage "DWORD *"
+}
+func CertGetNameStringA DWORD dll=crypt32 {
+    pCertContext PCCERT_CONTEXT
+    dwType DWORD
+    dwFlags DWORD
+    pvTypePara "void *"
+    pszNameString LPSTR
+    cchNameString DWORD
+}
+func CertOpenStore HCERTSTORE dll=crypt32 {
+    lpszStoreProvider LPCSTR
+    dwEncodingType DWORD
+    hCryptProv HCRYPTPROV_LEGACY
+    dwFlags DWORD
+    pvPara "const void *"
 }
 func CertOpenSystemStoreA HCERTSTORE dll=crypt32 {
     hProv HCRYPTPROV_LEGACY

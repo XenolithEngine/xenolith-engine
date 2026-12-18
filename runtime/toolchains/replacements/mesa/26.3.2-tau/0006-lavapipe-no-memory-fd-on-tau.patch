@@ -1,0 +1,17 @@
+Subject: [PATCH] gallium: no memory fd on Tau
+
+diff --git a/src/gallium/include/pipe/p_defines.h b/src/gallium/include/pipe/p_defines.h
+index 2378ede..366f487 100644
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -1493,8 +1493,8 @@ enum pipe_perf_counter_data_type
+ #define PIPE_UUID_SIZE 16
+ #define PIPE_LUID_SIZE 8
+ 
+-/* Embox: one process, nobody to hand an fd of memory to. */
+-#if DETECT_OS_POSIX && !DETECT_OS_EMBOX
++/* Embox: one process, nobody to hand an fd of memory to; Tau: no memfd. */
++#if DETECT_OS_POSIX && !DETECT_OS_EMBOX && !DETECT_OS_TAU
+ #define PIPE_MEMORY_FD
+ #endif
+ 

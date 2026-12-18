@@ -48,7 +48,7 @@ $(TARGET_AS): $(HOST_GCC_CC) $(BINUTILS_SRC_DIR) $(TARGET_SYSROOT)/sysroot
 	make -C build/target-binutils $(SP_NJOBS)
 	make -C build/target-binutils install
 
-$(TARGET_GLIBC): $(TARGET_AS) $(HOST_GCC_CC) $(TARGET_SYSROOT)/sysroot
+$(TARGET_CC): $(TARGET_AS) $(HOST_GCC_CC) $(TARGET_SYSROOT)/sysroot | $(GCC_SRC_DIR)
 	rm -rf build/target-gcc
 	mkdir -p build/target-gcc
 	cd build/target-gcc; PATH=$(abspath $(TARGET_SYSROOT)/bin):$$PATH $(abspath $(GCC_SRC_DIR))/configure \
@@ -72,6 +72,7 @@ $(TARGET_GLIBC): $(TARGET_AS) $(HOST_GCC_CC) $(TARGET_SYSROOT)/sysroot
 	make -C build/target-gcc install-gcc
 	make -C build/target-gcc install-target-libgcc
 
+$(TARGET_GLIBC): $(TARGET_CC) $(TARGET_SYSROOT)/sysroot | $(GLIBC_SRC_DIR)
 	rm -rf build/target-glibc
 	mkdir -p build/target-glibc
 	cd build/target-glibc; PATH=$(abspath $(TARGET_SYSROOT)/bin):$$PATH $(abspath $(GLIBC_SRC_DIR))/configure \

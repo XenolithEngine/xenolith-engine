@@ -58,7 +58,13 @@ GOST_CORE_SOURCE_FILES := gost_ameth.c \
 	gost_omac_acpkm.c \
 	gost_gost2015.c \
 	gost_params.c \
-	gost_keyexpimp.c
+	gost_keyexpimp.c \
+	gost_cipher.c \
+	gost_digest.c \
+	gost_digest_ctx.c \
+	gost_tls12_additional_kdftree.c \
+	gost_tls12_additional_kexpimp.c \
+	gost_tls12_additional_tlstree.c
 
 GOST_EC_SOURCE_FILES := gost_ec_keyx.c \
 	gost_ec_sign.c \
@@ -82,7 +88,15 @@ GOST_LIB_SOURCE_FILES := \
 	${GOST_EC_SOURCE_FILES} \
 	${GOST_OMAC_SOURCE_FILES}
 
-GOST_ENGINE_SOURCE_FILES := gost_eng.c $(GOST_LIB_SOURCE_FILES) $(GOST_ERR_SOURCE_FILES)
+GOST_ENGINE_SOURCE_FILES := gost_eng.c \
+	gost_eng_ameth.c \
+	gost_eng_digest.c \
+	gost_eng_digest_define.c \
+	gost_eng_cipher.c \
+	gost_eng_cmd.c \
+	gost_cipher_ctx_evp.c \
+	gost_eng_pmeth.c \
+	$(GOST_LIB_SOURCE_FILES) $(GOST_ERR_SOURCE_FILES)
 
 SRCS := $(sort $(GOST_ENGINE_SOURCE_FILES))
 
@@ -90,8 +104,9 @@ HEADERS = gost-engine.h e_gost_err.h
 
 OBJS := $(SRCS:.c=.o)
 
+# Stock OpenSSL lacks the optional TLS tree control. Keep the upstream fallback warning visible.
 TARGET_CFLAGS := $(SP_CFLAGS) -DBUILDING_ENGINE_AS_LIBRARY -DL_ENDIAN \
-	-Werror -Wall -Wno-unused-parameter -Wno-unused-function -Wno-missing-braces -Wno-deprecated-declarations
+	-Werror -Wno-error=cpp -Wall -Wno-unused-parameter -Wno-unused-function -Wno-missing-braces -Wno-deprecated-declarations
 
 # -Qunused-arguments понимает только clang; под lcc (e2k, все режимы) опция
 # неизвестна.
@@ -103,7 +118,7 @@ ifeq ($(SP_ARCH),x86_64)
 TARGET_CFLAGS += -DHAVE_ADDCARRY_U64
 endif
 
-$(LIBNAME)/%.o: $(LIB_SRC_DIR)/$(LIBNAME)/%.c | prepare
+$(LIBNAME)/%.o: $(LIB_SRC_DIR)/$(LIBNAME)/%.c prepare
 	$(SP_CC) $(TARGET_CFLAGS) -c $< -o $@
 
 $(SP_INSTALL_PREFIX)/usr/include/%.h: $(LIB_SRC_DIR)/$(LIBNAME)/%.h | prepare

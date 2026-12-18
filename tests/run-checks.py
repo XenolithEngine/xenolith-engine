@@ -169,7 +169,7 @@ OWES = [
     ("xenolith/tools/uigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check"]),
     ("utils/xluigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check"]),
     ("tests/uigen", ["uigen-parse-check", "uigen-render-check", "uigen-controls-check", "uigen-navigation-check"]),
-    ("runtime/toolchains/replacements/mesa/26.2.3-tau", ["tauwsitest"]),
+    ("runtime/toolchains/replacements/mesa/26.3.2-tau", ["tauwsitest"]),
     ("tests/tau-wsi", ["tauwsitest"]),
     ("stappler/webserver", ["webservertest"]),
     ("tests/webserver", ["webservertest"]),

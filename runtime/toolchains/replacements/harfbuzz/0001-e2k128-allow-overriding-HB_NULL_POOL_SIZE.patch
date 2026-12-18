@@ -25,4 +25,4 @@ Drop this patch when upstream restores the guard.
 +#endif
  
  template <typename T, typename>
- struct _hb_has_min_size : hb_false_type {};
+ struct _hb_has_min_size : std::false_type {};

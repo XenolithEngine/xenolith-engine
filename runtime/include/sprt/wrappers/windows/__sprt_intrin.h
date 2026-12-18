@@ -29,6 +29,8 @@ THE SOFTWARE.
 
 // Interlocked / exception intrinsics available on every Windows architecture
 __SPRT_C_FUNC long _InterlockedOr(long volatile *_Value, long _Mask);
+__SPRT_C_FUNC long _InterlockedIncrement(long volatile *_Addend);
+__SPRT_C_FUNC long _InterlockedDecrement(long volatile *_Addend);
 __SPRT_C_FUNC long _InterlockedExchangeAdd(long volatile *_Addend, long _Value);
 __SPRT_C_FUNC void *_InterlockedExchangePointer(void *volatile *_Target, void *_Value);
 __SPRT_C_FUNC long _InterlockedCompareExchange(long volatile *_Destination, long _Exchange,
@@ -42,6 +44,8 @@ __SPRT_C_FUNC void *_exception_info(void);
 __SPRT_C_FUNC int _abnormal_termination(void);
 
 #pragma intrinsic(_InterlockedOr)
+#pragma intrinsic(_InterlockedIncrement)
+#pragma intrinsic(_InterlockedDecrement)
 #pragma intrinsic(_InterlockedExchangeAdd)
 #pragma intrinsic(_InterlockedExchangePointer)
 #pragma intrinsic(_InterlockedCompareExchange)
@@ -246,6 +250,8 @@ __SPRT_C_FUNC SPRT_FORCEINLINE __int64 _InterlockedAdd64(__int64 volatile *targe
 #endif
 
 #define InterlockedOr _InterlockedOr
+#define InterlockedIncrement _InterlockedIncrement
+#define InterlockedDecrement _InterlockedDecrement
 #define InterlockedExchange64 _InterlockedExchange64
 #define InterlockedOr64 _InterlockedOr64
 #define InterlockedExchangeAdd _InterlockedExchangeAdd

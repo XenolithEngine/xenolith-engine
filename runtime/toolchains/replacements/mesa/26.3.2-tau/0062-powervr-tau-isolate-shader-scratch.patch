@@ -1,0 +1,72 @@
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 2cb5ea7..3aabb1d 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -988,6 +988,12 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+                             device->heaps.general_heap,
+                             device,
+                             PVR_SUBALLOCATOR_GENERAL_SIZE);
++#ifdef __TAU__
++   pvr_bo_suballocator_init(&device->suballoc_shader_scratch,
++                            device->heaps.general_heap,
++                            device,
++                            PVR_SUBALLOCATOR_GENERAL_SIZE);
++#endif
+    pvr_bo_suballocator_init(&device->suballoc_pds,
+                             device->heaps.pds_heap,
+                             device,
+@@ -1165,6 +1171,9 @@ err_dec_device_count:
+    pvr_bo_suballocator_fini(&device->suballoc_usc);
+    pvr_bo_suballocator_fini(&device->suballoc_transfer);
+    pvr_bo_suballocator_fini(&device->suballoc_pds);
++#ifdef __TAU__
++   pvr_bo_suballocator_fini(&device->suballoc_shader_scratch);
++#endif
+    pvr_bo_suballocator_fini(&device->suballoc_general);
+ 
+    pvr_bo_store_destroy(device);
+@@ -1228,6 +1237,9 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+    pvr_bo_suballocator_fini(&device->suballoc_usc);
+    pvr_bo_suballocator_fini(&device->suballoc_transfer);
+    pvr_bo_suballocator_fini(&device->suballoc_pds);
++#ifdef __TAU__
++   pvr_bo_suballocator_fini(&device->suballoc_shader_scratch);
++#endif
+    pvr_bo_suballocator_fini(&device->suballoc_general);
+    pvr_bo_store_destroy(device);
+    pvr_winsys_destroy(device->ws);
+diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
+index acba3e9..de6409d 100644
+--- a/src/imagination/vulkan/pvr_device.c
++++ b/src/imagination/vulkan/pvr_device.c
+@@ -809,9 +809,14 @@ VkResult pvr_gpu_upload(struct pvr_device *device,
+ 
+    assert(size > 0);
+ 
+-   if (heap == device->heaps.general_heap)
++   if (heap == device->heaps.general_heap) {
+       allocator = &device->suballoc_general;
+-   else if (heap == device->heaps.pds_heap)
++#ifdef __TAU__
++      /* Short-lived shader scratch shares slabs with other command scratch. */
++      if (!data)
++         allocator = &device->suballoc_shader_scratch;
++#endif
++   } else if (heap == device->heaps.pds_heap)
+       allocator = &device->suballoc_pds;
+    else if (heap == device->heaps.transfer_frag_heap)
+       allocator = &device->suballoc_transfer;
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index 5b9e96d..846c930 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -85,6 +85,9 @@ struct pvr_device {
+    struct pvr_compute_query_shader copy_results_shader;
+ 
+    struct pvr_suballocator suballoc_general;
++#ifdef __TAU__
++   struct pvr_suballocator suballoc_shader_scratch;
++#endif
+    struct pvr_suballocator suballoc_pds;
+    struct pvr_suballocator suballoc_transfer;
+    struct pvr_suballocator suballoc_usc;

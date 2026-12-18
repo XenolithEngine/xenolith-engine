@@ -1,0 +1,783 @@
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 3aabb1d..a21ad4a 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -1200,6 +1200,9 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+    /* Cleanup GPU tracing infrastructure */
+    pvr_device_utrace_finish(device);
+ 
++#ifdef __TAU__
++   pvr_arch_queues_destroy(device);
++#endif
+    simple_mtx_lock(&device->rs_mtx);
+    list_for_each_entry_safe (struct pvr_render_state,
+                              rstate,
+@@ -1217,7 +1220,9 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+    pvr_arch_border_color_table_finish(device);
+    pvr_robustness_buffer_finish(device);
+    pvr_spm_finish_scratch_buffer_store(device);
++#ifndef __TAU__
+    pvr_arch_queues_destroy(device);
++#endif
+    pvr_device_finish_tile_buffer_state(device);
+    pvr_arch_device_finish_spm_load_state(device);
+    pvr_device_finish_graphics_static_clear_state(device);
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 860d24e..589cbfa 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -215,6 +215,9 @@ err_queues_finish:
+ 
+ static void pvr_queue_finish(struct pvr_queue *queue)
+ {
++#ifdef __TAU__
++   vk_queue_finish(&queue->vk);
++#endif
+    for (uint32_t i = 0; i < ARRAY_SIZE(queue->next_job_wait_sync); i++) {
+       if (queue->next_job_wait_sync[i])
+          vk_sync_destroy(&queue->device->vk, queue->next_job_wait_sync[i]);
+@@ -232,7 +235,9 @@ static void pvr_queue_finish(struct pvr_queue *queue)
+    pvr_arch_compute_ctx_destroy(queue->compute_ctx);
+    pvr_arch_transfer_ctx_destroy(queue->transfer_ctx);
+ 
++#ifndef __TAU__
+    vk_queue_finish(&queue->vk);
++#endif
+ }
+ 
+ void pvr_arch_queues_destroy(struct pvr_device *device)
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 83abbae..58f6cb2 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -105,6 +105,7 @@ struct pvr_tau_winsys {
+    struct pvr_winsys_vma *general_vma, *pds_vma, *usc_vma;
+    struct list_head bos;
+    pthread_mutex_t bos_lock;
++   pthread_mutex_t submit_lock;
+    int refs;
+    unsigned long long session;
+    int failed;
+@@ -445,6 +446,9 @@ void pvr_winsys_destroy(struct pvr_winsys *ws)
+       pvr_winsys_helper_free_static_memory(tau->general_vma, tau->pds_vma, tau->usc_vma);
+    for (unsigned i = 0; i < tau->heap_count; ++i)
+       pvr_winsys_helper_winsys_heap_finish(&tau->heaps[i]);
++   if (p_atomic_read(&tau->failed) && tau->get_session() == tau->session)
++      tau->close();
++   pthread_mutex_destroy(&tau->submit_lock);
+    pthread_mutex_destroy(&tau->bos_lock);
+    vk_free(ws->alloc, tau);
+ }
+@@ -485,7 +489,6 @@ static void tau_destroy_object(struct pvr_winsys *ws, unsigned type, unsigned ob
+    if (status) {
+       PVR_TAU_LOG("PowerVR Tau object destroy failed: %d\n", status);
+       p_atomic_set(&tau->failed, 1);
+-      tau->close();
+    }
+ }
+ 
+@@ -578,7 +581,15 @@ static void tau_dataset_destroy(struct pvr_winsys_rt_dataset *base)
+    vk_free(base->ws->alloc, dataset);
+ }
+ 
++enum { max_submit_refs = 512 };
++struct tau_submit_snapshot {
++   struct __sprt_tau_gpu_ref refs[max_submit_refs];
++   struct pvr_tau_bo *pinned[max_submit_refs];
++};
++
+ struct pvr_tau_context {
++   struct tau_submit_snapshot *snapshot;
++   struct pvr_winsys_bo *stream;
+    unsigned handle;
+    struct __sprt_tau_gpu_point last;
+ };
+@@ -627,8 +638,7 @@ static VkResult tau_compute_ctx_create(struct pvr_winsys *ws,
+                                        sizeof(stream), 0, &ctx->context.handle));
+    tau_buffer_destroy(base);
+    if (!tau_alive(tau)) {
+-      if (tau->get_session() == tau->session)
+-         tau->close();
++      p_atomic_set(&tau->failed, 1);
+       result = VK_ERROR_DEVICE_LOST;
+    }
+    if (result != VK_SUCCESS)
+@@ -647,6 +657,10 @@ static void tau_context_destroy(struct pvr_winsys *ws, struct pvr_tau_context *c
+ {
+    struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
+ 
++   if (ctx->stream)
++      tau_buffer_destroy(ctx->stream);
++   vk_free(ws->alloc, ctx->snapshot);
++
+    int status = 0;
+    for (unsigned attempt = 0; attempt < 4 && tau_alive(tau); ++attempt) {
+       status = tau->ctx_destroy(ctx->handle);
+@@ -659,7 +673,6 @@ static void tau_context_destroy(struct pvr_winsys *ws, struct pvr_tau_context *c
+       PVR_TAU_LOG("PowerVR Tau context %u destroy failed: %d alive=%d\n",
+               ctx->handle, status, tau_alive(tau));
+       p_atomic_set(&tau->failed, 1);
+-      tau->close();
+    }
+ }
+ 
+@@ -702,16 +715,31 @@ static void tau_transfer_ctx_destroy(struct pvr_winsys_transfer_ctx *base)
+    vk_free(base->ws->alloc, ctx);
+ }
+ 
+-static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *ctx,
+-                                unsigned kind, const void *data, unsigned size, unsigned flags,
+-                                const struct pvr_tau_submit_ref *buffers, unsigned count,
+-                                const struct __sprt_tau_gpu_point *dependency,
+-                                const struct pvr_winsys_render_submit_info *render)
++struct tau_submit_item {
++   unsigned kind;
++   const void *data;
++   unsigned size;
++   unsigned flags;
++   const struct pvr_winsys_render_submit_info *render;
++};
++
++static const struct pvr_winsys_fragment_state *
++tau_submit_fragment(const struct tau_submit_item *item)
++{
++   if (!item->render || item->kind == TAU_SUBMIT_PVR_GEOMETRY)
++      return NULL;
++   return item->kind == TAU_SUBMIT_PVR_PARTIAL ?
++          &item->render->fragment_pr : &item->render->fragment;
++}
++
++static VkResult tau_submit_batch(struct pvr_winsys *ws, struct pvr_tau_context *ctx,
++                                 const struct tau_submit_item *items, unsigned item_count,
++                                 const struct pvr_tau_submit_ref *buffers, unsigned count,
++                                 const struct __sprt_tau_gpu_point *dependency)
+ {
+    struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
+    if (!tau_alive(tau))
+       return VK_ERROR_DEVICE_LOST;
+-   PVR_TAU_LOG("PowerVR Tau submit enter kind=%u\n", kind);
+ 
+    for (unsigned i = 0; i < count; ++i) {
+       const struct pvr_winsys_vma *vma = buffers[i].vma;
+@@ -719,19 +747,34 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+          return VK_ERROR_INITIALIZATION_FAILED;
+    }
+ 
+-   enum { max_refs = 512 };
+-   struct {
+-      struct __sprt_tau_gpu_ref refs[max_refs];
+-      struct pvr_tau_bo *pinned[max_refs];
+-   } *snapshot = vk_alloc(ws->alloc, sizeof(*snapshot), 8, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+-   if (!snapshot)
+-      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   unsigned stream_size = 0;
++   for (unsigned i = 0; i < item_count; ++i) {
++      const struct pvr_winsys_fragment_state *fragment = tau_submit_fragment(&items[i]);
++      stream_size += ALIGN_POT(items[i].size + (fragment ? fragment->fw_stream_len : 0), 8);
++   }
++   if (!ctx->snapshot) {
++      ctx->snapshot = vk_alloc(ws->alloc, sizeof(*ctx->snapshot), 8,
++                               VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++      if (!ctx->snapshot)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   if (!ctx->stream || ctx->stream->size < stream_size) {
++      struct pvr_winsys_bo *stream;
++      VkResult result = tau_buffer_create(ws, stream_size, 8, PVR_WINSYS_BO_TYPE_GPU,
++                                          PVR_WINSYS_BO_FLAG_CPU_ACCESS, &stream);
++      if (result != VK_SUCCESS)
++         return result;
++      if (ctx->stream)
++         tau_buffer_destroy(ctx->stream);
++      ctx->stream = stream;
++   }
++   struct tau_submit_snapshot *snapshot = ctx->snapshot;
+ 
+    unsigned ref_count = 0;
+    bool overflow = false;
+    pthread_mutex_lock(&tau->bos_lock);
+    list_for_each_entry (struct pvr_tau_bo, bo, &tau->bos, link) {
+-      if (ref_count == max_refs) {
++      if (ref_count == max_submit_refs) {
+          overflow = true;
+          break;
+       }
+@@ -747,67 +790,91 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+       goto release_snapshot;
+    }
+ 
+-   const bool partial = kind == TAU_SUBMIT_PVR_PARTIAL;
+-   const struct pvr_winsys_fragment_state *fragment = render ? (partial ? &render->fragment_pr : &render->fragment) : NULL;
+-   const unsigned fragment_size = fragment && kind != TAU_SUBMIT_PVR_GEOMETRY ? fragment->fw_stream_len : 0;
+-   struct pvr_winsys_bo *stream;
+-   PVR_TAU_LOG("PowerVR Tau submit allocate kind=%u\n", kind);
+-   result = tau_buffer_create(ws, size + fragment_size, 8, PVR_WINSYS_BO_TYPE_GPU,
+-                              PVR_WINSYS_BO_FLAG_CPU_ACCESS, &stream);
+-   PVR_TAU_LOG("PowerVR Tau submit allocated kind=%u result=%d\n", kind, result);
+-   if (result != VK_SUCCESS)
++   struct pvr_tau_bo *bo = container_of(ctx->stream, struct pvr_tau_bo, base);
++   unsigned offset = 0;
++   // Both queues share the firmware scratch space and pending render state.
++   pthread_mutex_lock(&tau->submit_lock);
++   if (!tau_alive(tau)) {
++      pthread_mutex_unlock(&tau->submit_lock);
++      result = VK_ERROR_DEVICE_LOST;
+       goto release_snapshot;
+-
+-   struct pvr_tau_bo *bo = container_of(stream, struct pvr_tau_bo, base);
+-   memcpy(bo->data, data, size);
+-   struct tau_pvr_job job = {
+-      .stream = { bo->handle, 0, size },
+-      .flags = flags,
+-   };
+-   if (render) {
+-      const struct pvr_tau_dataset *dataset =
+-         container_of(render->rt_dataset, struct pvr_tau_dataset, base);
+-      memcpy((uint8_t *)bo->data + size, fragment->fw_stream, fragment_size);
+-      job.fragment = (struct tau_pvr_bo_slice){ bo->handle, size, fragment_size };
+-      job.fragment_flags = fragment->flags.use_single_core |
+-                           (partial ? 64 : 0);
+-      job.hwrt = dataset->object;
+-      job.hwrt_index = render->rt_data_idx;
+    }
+-   struct __sprt_tau_gpu_point point = { .ctx = ctx->handle, .ring = 0 };
+    if (!dependency && ctx->last.value)
+       dependency = &ctx->last;
+-   int status = tau->submit_job(ctx->handle, 0, kind, &job, sizeof(job), snapshot->refs, ref_count,
+-                                dependency, dependency ? 1 : 0, &point.value);
+-   if (status)
+-      fprintf(stderr, "PowerVR Tau submit refused kind=%u status=%d\n", kind, status);
+-   if (!status) {
+-      if (kind != TAU_SUBMIT_PVR_GEOMETRY) {
+-         status = tau->wait(&point, 1, 0, 30000000000ULL);
+-         if (status)
+-            fprintf(stderr, "PowerVR Tau submit wait kind=%u status=%d\n", kind, status);
++   struct __sprt_tau_gpu_point last = { .ctx = ctx->handle, .ring = 0 };
++   int status = 0;
++   for (unsigned i = 0; i < item_count; ++i) {
++      const struct tau_submit_item *item = &items[i];
++      const struct pvr_winsys_fragment_state *fragment = tau_submit_fragment(item);
++      const unsigned frag_size = fragment ? fragment->fw_stream_len : 0;
++      memcpy((uint8_t *)bo->data + offset, item->data, item->size);
++      struct tau_pvr_job job = {
++         .stream = { bo->handle, offset, item->size },
++         .flags = item->flags,
++      };
++      if (item->render) {
++         const struct pvr_tau_dataset *dataset =
++            container_of(item->render->rt_dataset, struct pvr_tau_dataset, base);
++         job.hwrt = dataset->object;
++         job.hwrt_index = item->render->rt_data_idx;
++      }
++      if (fragment) {
++         const unsigned frag_offset = offset + item->size;
++         memcpy((uint8_t *)bo->data + frag_offset, fragment->fw_stream, frag_size);
++         job.fragment = (struct tau_pvr_bo_slice){ bo->handle, frag_offset, frag_size };
++         job.fragment_flags = fragment->flags.use_single_core |
++                              (item->kind == TAU_SUBMIT_PVR_PARTIAL ? 64 : 0);
++      }
++      unsigned long long next_value;
++      status = tau->submit_job(ctx->handle, 0, item->kind, &job, sizeof(job),
++                               snapshot->refs, ref_count,
++                               dependency, dependency ? 1 : 0, &next_value);
++      if (status) {
++         fprintf(stderr, "PowerVR Tau submit refused kind=%u status=%d\n", item->kind, status);
++         break;
+       }
+-      if (!status) {
+-         ctx->last = point;
+-         if (kind != TAU_SUBMIT_PVR_GEOMETRY)
+-            PVR_TAU_LOG("PowerVR Tau submit complete kind=%u\n", kind);
++      last.value = next_value;
++      dependency = &last;
++      offset += ALIGN_POT(item->size + frag_size, 8);
++   }
++
++   // The FIFO completes earlier packets before signaling the last point.
++   if (last.value) {
++      const int waited = tau->wait(&last, 1, 0, 30000000000ULL);
++      if (waited) {
++         fprintf(stderr, "PowerVR Tau submit wait status=%d\n", waited);
++         p_atomic_set(&tau->failed, 1);
++         status = waited;
++      } else {
++         ctx->last = last;
++         if (status && item_count > 1) {
++            // Firmware may hold half of a render pair until session teardown.
++            p_atomic_set(&tau->failed, 1);
++            status = -__SPRT_TAU_EIO;
++         }
+       }
+    }
+ 
+    result = tau_result(status);
+-   if (result == VK_ERROR_DEVICE_LOST && tau->get_session() == tau->session) {
++   if (result == VK_ERROR_DEVICE_LOST)
+       p_atomic_set(&tau->failed, 1);
+-      tau->close();
+-   }
+-   tau_buffer_destroy(stream);
++   pthread_mutex_unlock(&tau->submit_lock);
+ release_snapshot:
+    for (unsigned i = 0; i < ref_count; ++i)
+       tau_buffer_destroy(&snapshot->pinned[i]->base);
+-   vk_free(ws->alloc, snapshot);
+-   PVR_TAU_LOG("PowerVR Tau submit return kind=%u result=%d\n", kind, result);
+    return result;
+ }
+ 
++static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *ctx,
++                                unsigned kind, const void *data, unsigned size, unsigned flags,
++                                const struct pvr_tau_submit_ref *buffers, unsigned count,
++                                const struct __sprt_tau_gpu_point *dependency,
++                                const struct pvr_winsys_render_submit_info *render)
++{
++   const struct tau_submit_item item = { kind, data, size, flags, render };
++   return tau_submit_batch(ws, ctx, &item, 1, buffers, count, dependency);
++}
++
+ VkResult pvr_tau_compute_submit_sync(struct pvr_winsys_compute_ctx *base,
+                                      const struct pvr_winsys_compute_submit_info *info,
+                                      const struct pvr_tau_submit_ref *buffers,
+@@ -993,23 +1060,27 @@ static VkResult tau_render_submit(const struct pvr_winsys_render_ctx *base,
+                           (info->geometry.flags.is_last_geometry ? 2 : 0) |
+                           (info->geometry.flags.use_single_core ? 4 : 0);
+    VkResult result = tau_wait_sync(info->geometry.wait);
+-   if (result == VK_SUCCESS)
+-      result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_GEOMETRY,
+-                               info->geometry.fw_stream, info->geometry.fw_stream_len,
+-                               flags, NULL, 0, NULL, (struct pvr_winsys_render_submit_info *)info);
+-   if (result == VK_SUCCESS && signal_geom && !info->fragment_pr.fw_stream_len && !info->has_fragment_job)
+-      result = vk_sync_signal(NULL, signal_geom, 0);
+-   if (result == VK_SUCCESS && info->fragment_pr.fw_stream_len)
+-      result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_PARTIAL,
+-                               info->geometry.fw_stream, info->geometry.fw_stream_len,
+-                               flags, NULL, 0, NULL, (struct pvr_winsys_render_submit_info *)info);
+-   if (result == VK_SUCCESS && info->has_fragment_job) {
++   if (result == VK_SUCCESS && info->has_fragment_job)
+       result = tau_wait_sync(info->fragment.wait);
+-      if (result == VK_SUCCESS)
+-         result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_FRAGMENT,
+-                                  info->geometry.fw_stream, info->geometry.fw_stream_len,
+-                                  flags, NULL, 0, NULL, (struct pvr_winsys_render_submit_info *)info);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const struct tau_submit_item geometry = {
++      TAU_SUBMIT_PVR_GEOMETRY, info->geometry.fw_stream, info->geometry.fw_stream_len, flags, info,
++   };
++   struct tau_submit_item items[3] = { geometry };
++   unsigned count = 1;
++   if (info->fragment_pr.fw_stream_len) {
++      items[count] = geometry;
++      items[count++].kind = TAU_SUBMIT_PVR_PARTIAL;
++   }
++   if (info->has_fragment_job) {
++      items[count] = geometry;
++      items[count++].kind = TAU_SUBMIT_PVR_FRAGMENT;
+    }
++   result = tau_submit_batch(base->ws, &ctx->context, items, count, NULL, 0, NULL);
++   if (result == VK_SUCCESS && signal_geom && count == 1)
++      result = vk_sync_signal(NULL, signal_geom, 0);
+    if (result == VK_SUCCESS && signal_geom && (info->fragment_pr.fw_stream_len || info->has_fragment_job))
+       result = vk_sync_signal(NULL, signal_geom, 0);
+    if (result == VK_SUCCESS && signal_frag)
+@@ -1146,6 +1217,12 @@ VkResult pvr_winsys_create(const char *render_path,
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+ 
++   if (pthread_mutex_init(&ws->submit_lock, NULL)) {
++      pthread_mutex_destroy(&ws->bos_lock);
++      vk_free(alloc, ws);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
+    ws->close = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_close");
+    ws->ctx_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_ctx_create");
+    ws->ctx_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_ctx_destroy");
+@@ -1164,6 +1241,7 @@ VkResult pvr_winsys_create(const char *render_path,
+    if (!ws->close || !ws->ctx_create || !ws->ctx_destroy || !ws->submit_job || !ws->wait ||
+        !ws->get_session || !ws->bo_create || !ws->bo_destroy || !ws->vm_map ||
+        !ws->vm_unmap || !(ws->session = ws->get_session())) {
++      pthread_mutex_destroy(&ws->submit_lock);
+       pthread_mutex_destroy(&ws->bos_lock);
+       vk_free(alloc, ws);
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+@@ -1171,7 +1249,10 @@ VkResult pvr_winsys_create(const char *render_path,
+    ws->params = params;
+    ws->base = (struct pvr_winsys){
+       .native_buffer_device_address = params.flags & TAU_PVR_BUFFER_DEVICE_ADDRESS,
+-      .features.private_pm_resources = true,
++      .features = {
++         .private_pm_resources = true,
++         .supports_threaded_submit = true,
++      },
+       .device_heap_size = heap_size,
+       .page_size = params.page_size,
+       .log2_page_size = 12,
+diff --git a/src/imagination/vulkan/winsys/pvr_tau_sync.c b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+index fdecd25..d323969 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau_sync.c
++++ b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+@@ -1,50 +1,106 @@
+ /* SPDX-License-Identifier: MIT */
+-#include <stdio.h>
++#include <stdlib.h>
++
+ #include "pvr_winsys.h"
+-#include "../pvr_tau_log.h"
+ #include "util/cnd_monotonic.h"
++#include "util/os_time.h"
+ #include "util/timespec.h"
++#include "util/u_atomic.h"
++#include "vk_device.h"
++#include "vk_queue.h"
+ #include "vk_sync.h"
+ 
+-struct pvr_tau_sync {
+-   struct vk_sync base;
++struct tau_sync_payload {
+    mtx_t lock;
+    struct u_cnd_monotonic changed;
++   int refs;
+    bool signaled;
++   bool pending;
++};
++
++struct pvr_tau_sync {
++   struct vk_sync base;
++   mtx_t lock;
++   struct tau_sync_payload *payload;
++   struct vk_device *device;
++   bool queue_alias;
+ };
+ 
++static struct tau_sync_payload *payload_create(bool signaled)
++{
++   struct tau_sync_payload *payload = malloc(sizeof(*payload));
++   if (!payload)
++      return NULL;
++   if (mtx_init(&payload->lock, mtx_plain) != thrd_success)
++      goto fail;
++   if (u_cnd_monotonic_init(&payload->changed) != thrd_success) {
++      mtx_destroy(&payload->lock);
++      goto fail;
++   }
++   payload->refs = 1;
++   payload->signaled = payload->pending = signaled;
++   return payload;
++
++fail:
++   free(payload);
++   return NULL;
++}
++
++static void payload_unref(struct tau_sync_payload *payload)
++{
++   if (p_atomic_dec_zero(&payload->refs)) {
++      u_cnd_monotonic_destroy(&payload->changed);
++      mtx_destroy(&payload->lock);
++      free(payload);
++   }
++}
++
++static struct tau_sync_payload *payload_ref(struct pvr_tau_sync *sync)
++{
++   mtx_lock(&sync->lock);
++   struct tau_sync_payload *payload = sync->payload;
++   p_atomic_inc(&payload->refs);
++   mtx_unlock(&sync->lock);
++   return payload;
++}
++
+ static VkResult tau_sync_init(struct vk_device *device, struct vk_sync *base, uint64_t initial)
+ {
+-   PVR_TAU_LOG("PowerVR Tau sync init=%p\n", (void *)base);
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+    if (mtx_init(&sync->lock, mtx_plain) != thrd_success)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+-   if (u_cnd_monotonic_init(&sync->changed) != thrd_success) {
++   sync->payload = payload_create(initial != 0);
++   if (!sync->payload) {
+       mtx_destroy(&sync->lock);
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+-   sync->signaled = initial != 0;
+-   PVR_TAU_LOG("PowerVR Tau sync initialized=%p\n", (void *)base);
++   sync->device = device;
++   sync->queue_alias = false;
+    return VK_SUCCESS;
+ }
+ 
+ static void tau_sync_finish(struct vk_device *device, struct vk_sync *base)
+ {
+-   PVR_TAU_LOG("PowerVR Tau sync destroy=%p\n", (void *)base);
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+-   u_cnd_monotonic_destroy(&sync->changed);
++   payload_unref(sync->payload);
+    mtx_destroy(&sync->lock);
+-   PVR_TAU_LOG("PowerVR Tau sync destroyed=%p\n", (void *)base);
++}
++
++static void payload_publish(struct tau_sync_payload *payload, bool signaled)
++{
++   mtx_lock(&payload->lock);
++   payload->pending = true;
++   payload->signaled |= signaled;
++   u_cnd_monotonic_broadcast(&payload->changed);
++   mtx_unlock(&payload->lock);
+ }
+ 
+ static VkResult tau_sync_signal(struct vk_device *device, struct vk_sync *base, uint64_t value)
+ {
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+-   mtx_lock(&sync->lock);
+-   sync->signaled = true;
+-   u_cnd_monotonic_broadcast(&sync->changed);
+-   mtx_unlock(&sync->lock);
+-   PVR_TAU_LOG("PowerVR Tau sync signaled=%p\n", (void *)base);
++   struct tau_sync_payload *payload = payload_ref(sync);
++   payload_publish(payload, true);
++   payload_unref(payload);
+    return VK_SUCCESS;
+ }
+ 
+@@ -52,15 +108,24 @@ static VkResult tau_sync_reset(struct vk_device *device, struct vk_sync *base)
+ {
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+    mtx_lock(&sync->lock);
+-   sync->signaled = false;
++   struct tau_sync_payload *old = sync->payload;
++   if (p_atomic_read(&old->refs) == 1) {
++      old->pending = old->signaled = false;
++      mtx_unlock(&sync->lock);
++      return VK_SUCCESS;
++   }
++   struct tau_sync_payload *replacement = payload_create(false);
++   if (replacement)
++      sync->payload = replacement;
+    mtx_unlock(&sync->lock);
+-   PVR_TAU_LOG("PowerVR Tau sync reset=%p\n", (void *)base);
++   if (!replacement)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   payload_unref(old);
+    return VK_SUCCESS;
+ }
+ 
+ static VkResult tau_sync_move(struct vk_device *device, struct vk_sync *dst, struct vk_sync *src)
+ {
+-   PVR_TAU_LOG("PowerVR Tau sync move=%p to=%p\n", (void *)src, (void *)dst);
+    if (dst == src)
+       return VK_SUCCESS;
+    struct pvr_tau_sync *out = container_of(dst, struct pvr_tau_sync, base);
+@@ -69,13 +134,21 @@ static VkResult tau_sync_move(struct vk_device *device, struct vk_sync *dst, str
+    struct pvr_tau_sync *second = first == out ? in : out;
+    mtx_lock(&first->lock);
+    mtx_lock(&second->lock);
+-   out->signaled = in->signaled;
+-   in->signaled = false;
+-   if (out->signaled)
+-      u_cnd_monotonic_broadcast(&out->changed);
++   struct tau_sync_payload *old = out->payload;
++   struct tau_sync_payload *blank = old;
++   if (p_atomic_read(&old->refs) != 1)
++      blank = payload_create(false);
++   if (blank) {
++      blank->pending = blank->signaled = false;
++      out->payload = in->payload;
++      in->payload = blank;
++   }
+    mtx_unlock(&second->lock);
+    mtx_unlock(&first->lock);
+-   PVR_TAU_LOG("PowerVR Tau sync moved=%p to=%p\n", (void *)src, (void *)dst);
++   if (!blank)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   if (blank != old)
++      payload_unref(old);
+    return VK_SUCCESS;
+ }
+ 
+@@ -83,24 +156,73 @@ static VkResult tau_sync_wait(struct vk_device *device, struct vk_sync *base, ui
+                               enum vk_sync_wait_flags flags, uint64_t deadline)
+ {
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+-   const bool forever = deadline == UINT64_MAX;
+-   struct timespec time;
+-   if (!forever)
+-      timespec_from_nsec(&time, deadline);
++   struct tau_sync_payload *payload = payload_ref(sync);
++   if (!device)
++      device = sync->device;
++   mtx_lock(&payload->lock);
++   VkResult result = VK_SUCCESS;
++   while (!(flags & VK_SYNC_WAIT_PENDING ? payload->pending : payload->signaled)) {
++      if (device && vk_device_is_lost_no_report(device)) {
++         result = VK_ERROR_DEVICE_LOST;
++         break;
++      }
++      uint64_t now = os_time_get_nano();
++      if (now >= deadline) {
++         result = VK_TIMEOUT;
++         break;
++      }
++      // Device loss may leave this payload permanently unsignaled.
++      struct timespec until;
++      timespec_from_nsec(&until, MIN2(deadline, now + 10000000));
++      if (u_cnd_monotonic_timedwait(&payload->changed, &payload->lock, &until) == thrd_error) {
++         result = VK_ERROR_UNKNOWN;
++         break;
++      }
++   }
++   mtx_unlock(&payload->lock);
++   payload_unref(payload);
++   return result;
++}
+ 
+-   mtx_lock(&sync->lock);
+-   PVR_TAU_LOG("PowerVR Tau sync wait=%p signaled=%d\n", (void *)base, sync->signaled);
+-   /* A synchronous submit publishes its point only after the GPU fence. */
+-   int status = thrd_success;
+-   while (!sync->signaled && status == thrd_success)
+-      status = forever ? u_cnd_monotonic_wait(&sync->changed, &sync->lock) :
+-                         u_cnd_monotonic_timedwait(&sync->changed, &sync->lock, &time);
+-   const bool signaled = sync->signaled;
+-   mtx_unlock(&sync->lock);
+-   PVR_TAU_LOG("PowerVR Tau sync waited=%p signaled=%d status=%d\n", (void *)base, signaled, status);
+-   if (signaled)
+-      return VK_SUCCESS;
+-   return status == thrd_timedout ? VK_TIMEOUT : VK_ERROR_UNKNOWN;
++VkResult vk_tau_queue_capture_signals(struct vk_device *, struct vk_queue_submit *);
++void vk_tau_queue_release_signals(struct vk_device *, struct vk_queue_submit *);
++
++VkResult
++vk_tau_queue_capture_signals(struct vk_device *device, struct vk_queue_submit *submit)
++{
++   for (uint32_t i = 0; i < submit->signal_count; i++) {
++      struct vk_sync *signal = submit->signals[i].sync;
++      if (signal->type->init != tau_sync_init)
++         continue;
++
++      struct vk_sync *temp;
++      VkResult result = vk_sync_create(device, signal->type, 0, 0, &temp);
++      if (result != VK_SUCCESS)
++         return result;
++      struct pvr_tau_sync *alias = container_of(temp, struct pvr_tau_sync, base);
++      payload_unref(alias->payload);
++      alias->payload = payload_ref(container_of(signal, struct pvr_tau_sync, base));
++      alias->queue_alias = true;
++      submit->signals[i].sync = temp;
++   }
++
++   for (uint32_t i = 0; i < submit->signal_count; i++) {
++      struct vk_sync *signal = submit->signals[i].sync;
++      if (signal->type->init == tau_sync_init)
++         payload_publish(container_of(signal, struct pvr_tau_sync, base)->payload, false);
++   }
++   return VK_SUCCESS;
++}
++
++void
++vk_tau_queue_release_signals(struct vk_device *device, struct vk_queue_submit *submit)
++{
++   for (uint32_t i = 0; i < submit->signal_count; i++) {
++      struct vk_sync *signal = submit->signals[i].sync;
++      if (signal && signal->type->init == tau_sync_init &&
++          container_of(signal, struct pvr_tau_sync, base)->queue_alias)
++         vk_sync_destroy(device, signal);
++   }
+ }
+ 
+ const struct vk_sync_type pvr_tau_binary_sync_type = {
+diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
+index 244395d..52a78e6 100644
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -42,6 +42,13 @@
+ #include "vk_sync_timeline.h"
+ #include "vk_util.h"
+ 
++#ifdef __TAU__
++VkResult vk_tau_queue_capture_signals(struct vk_device *, struct vk_queue_submit *)
++   __attribute__((weak));
++void vk_tau_queue_release_signals(struct vk_device *, struct vk_queue_submit *)
++   __attribute__((weak));
++#endif
++
+ static VkResult
+ vk_queue_start_submit_thread(struct vk_queue *queue);
+ 
+@@ -204,6 +211,10 @@ static void
+ vk_queue_submit_cleanup(struct vk_queue *queue,
+                         struct vk_queue_submit *submit)
+ {
++#ifdef __TAU__
++   if (vk_tau_queue_release_signals)
++      vk_tau_queue_release_signals(queue->base.device, submit);
++#endif
+    for (uint32_t i = 0; i < submit->wait_count; i++) {
+       if (submit->_wait_temps[i] != NULL)
+          vk_sync_destroy(queue->base.device, submit->_wait_temps[i]);
+@@ -761,14 +772,13 @@ vk_queue_submit_thread_func(void *_data)
+       result = vk_sync_wait_many(queue->base.device,
+                                  submit->wait_count, submit->waits,
+                                  VK_SYNC_WAIT_PENDING, UINT64_MAX);
++      if (likely(result == VK_SUCCESS))
++         result = vk_queue_submit_final(queue, submit);
+       if (unlikely(result != VK_SUCCESS)) {
+-         vk_queue_set_lost(queue, "Wait for time points failed");
+-         return 1;
+-      }
+-
+-      result = vk_queue_submit_final(queue, submit);
+-      if (unlikely(result != VK_SUCCESS)) {
+-         vk_queue_set_lost(queue, "queue::driver_submit failed");
++         mtx_lock(&queue->submit.mutex);
++         vk_queue_set_lost(queue, "Submit worker failed: %d", result);
++         cnd_broadcast(&queue->submit.pop);
++         mtx_unlock(&queue->submit.mutex);
+          return 1;
+       }
+ 
+@@ -825,7 +835,8 @@ vk_queue_stop_submit_thread(struct vk_queue *queue)
+ 
+    thrd_join(queue->submit.thread, NULL);
+ 
+-   assert(list_is_empty(&queue->submit.submits));
++   assert(list_is_empty(&queue->submit.submits) ||
++          vk_device_is_lost_no_report(queue->base.device));
+    queue->submit.mode = VK_QUEUE_SUBMIT_MODE_IMMEDIATE;
+ }
+ 
+@@ -1144,7 +1155,15 @@ vk_queue_submit(struct vk_queue *queue,
+       result = vk_queue_submit_move_binary_waits_to_temps(device, submit, true);
+       if (unlikely(result != VK_SUCCESS))
+          goto fail;
+-
++#ifdef __TAU__
++      if (vk_tau_queue_capture_signals) {
++         result = vk_tau_queue_capture_signals(device, submit);
++         if (unlikely(result != VK_SUCCESS)) {
++            result = vk_queue_set_lost(queue, "Failed to capture submitted signals");
++            goto fail;
++         }
++      }
++#endif
+       vk_queue_push_submit(queue, submit);
+ 
+       return VK_SUCCESS;
+@@ -1212,6 +1231,15 @@ vk_queue_signal_sync(struct vk_queue *queue,
+       return vk_device_flush(queue->base.device);
+ 
+    case VK_QUEUE_SUBMIT_MODE_THREADED:
++#ifdef __TAU__
++      if (vk_tau_queue_capture_signals) {
++         result = vk_tau_queue_capture_signals(queue->base.device, submit);
++         if (unlikely(result != VK_SUCCESS)) {
++            vk_queue_submit_destroy(queue, submit);
++            return result;
++         }
++      }
++#endif
+       vk_queue_push_submit(queue, submit);
+       return VK_SUCCESS;
+ 

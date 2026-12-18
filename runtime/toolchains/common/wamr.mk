@@ -173,7 +173,7 @@ $(SP_INSTALL_PREFIX)/usr/lib/$(call mklibname,iwasm-release): $(lastword $(MAKEF
 	$(call rule_cp,$(LIBNAME)/$(call mklibname,iwasm),$(SP_INSTALL_PREFIX)/usr/lib/$(call mklibname,iwasm-release))
 	$(call rule_rm,$(LIBNAME))
 
-$(SP_INSTALL_PREFIX)/usr/lib/$(call mklibname,iwasm-debug): $(lastword $(MAKEFILE_LIST))
+$(SP_INSTALL_PREFIX)/usr/lib/$(call mklibname,iwasm-debug): $(lastword $(MAKEFILE_LIST)) | $(SP_INSTALL_PREFIX)/usr/lib/$(call mklibname,iwasm-release)
 	$(call rule_rm,$(LIBNAME))
 	$(call rule_mkdir,$(LIBNAME))
 	cd $(LIBNAME); cmake -G "Ninja" $(CONFIGURE_DEBUG) $(LIB_SRC_DIR)/$(LIBNAME)

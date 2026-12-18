@@ -16,6 +16,8 @@ SPRT_FN(CertEnumCertificatesInStore);
 SPRT_FN(CertFindCertificateInStore);
 SPRT_FN(CertGetIntendedKeyUsage);
 SPRT_FN(CertGetEnhancedKeyUsage);
+SPRT_FN(CertGetNameStringA);
+SPRT_FN(CertOpenStore);
 SPRT_FN(CertOpenSystemStoreA);
 SPRT_FN(CertOpenSystemStoreW);
 SPRT_FN(CertCloseStore);

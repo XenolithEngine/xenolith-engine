@@ -1,0 +1,50 @@
+diff --git a/src/vulkan/wsi/wsi_common_tau.c b/src/vulkan/wsi/wsi_common_tau.c
+index 9ea3353..40f1f27 100644
+--- a/src/vulkan/wsi/wsi_common_tau.c
++++ b/src/vulkan/wsi/wsi_common_tau.c
+@@ -742,6 +742,7 @@ wsi_tau_swapchain_acquire_next_image(struct wsi_swapchain *wsi_chain,
+ {
+    struct wsi_tau_swapchain *chain = (struct wsi_tau_swapchain *)wsi_chain;
+    struct wsi_tau_screen *screen = chain->screen;
++   fprintf(stderr, "Tau WSI: acquire next image\n");
+    struct timespec deadline, delta;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    timespec_from_nsec(&delta, info->timeout == UINT64_MAX ? 0 : info->timeout);
+@@ -805,9 +806,11 @@ wsi_tau_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
+    const struct wsi_device *wsi = chain->base.wsi;
+ 
+    assert(image_index < chain->base.image_count);
++   fprintf(stderr, "Tau WSI: present image=%u\n", image_index);
+    /* the common code waits for the blit of a software rasterizer only */
+    if (!wsi->sw)
+       wsi->WaitForFences(chain->base.device, 1, &chain->base.fences[image_index], true, ~0ull);
++   fprintf(stderr, "Tau WSI: present fence passed image=%u\n", image_index);
+    mtx_lock(&screen->mutex);
+    VkResult result = wsi_tau_check(screen, chain->generation, chain->serial);
+    if (result != VK_SUCCESS)
+@@ -880,6 +883,7 @@ done:
+    chain->images[image_index].acquired = false;
+    cnd_broadcast(&screen->available);
+    mtx_unlock(&screen->mutex);
++   fprintf(stderr, "Tau WSI: present done image=%u result=%d\n", image_index, result);
+    return result;
+ }
+ 
+@@ -972,6 +976,9 @@ wsi_tau_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    VkResult result;
+ 
+    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR);
++   fprintf(stderr, "Tau WSI: create swapchain %ux%u images=%u planes=%u\n",
++           pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height,
++           pCreateInfo->minImageCount, tau_screen.planes);
+ 
+    mtx_lock(&tau_screen.mutex);
+    bool connected = wsi_tau_connect(&tau_screen, !wsi_device->sw);
+@@ -1051,6 +1058,7 @@ wsi_tau_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    cnd_broadcast(&tau_screen.available);
+    mtx_unlock(&tau_screen.mutex);
+    *swapchain_out = &chain->base;
++   fprintf(stderr, "Tau WSI: swapchain ready\n");
+    return VK_SUCCESS;
+ 
+ fail_destroy_images:

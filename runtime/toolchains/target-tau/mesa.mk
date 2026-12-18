@@ -113,7 +113,7 @@ $(MESA_CROSS): mesa.mk
 
 # The manifest names the library by its soname: dlopen finds it among the module's libraries.
 all: $(MESA_CROSS)
-	printf '#define MESA_TAU_BUILD_ID "%s"\n' "$$(cat $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch mesa.mk lavapipe-options.mk $(MESA_CROSS) | sha256sum | cut -d' ' -f1)" > $(SP_INSTALL_PREFIX)/tau-mesa-build-id.h
+	printf '#define MESA_TAU_BUILD_ID "%s"\n' "$$(cat $(MAKE_ROOT)../replacements/mesa/26.3.2-tau/*.patch mesa.mk lavapipe-options.mk $(MESA_CROSS) | sha256sum | cut -d' ' -f1)" > $(SP_INSTALL_PREFIX)/tau-mesa-build-id.h
 	$(MESA_ENV) meson setup --wipe $(MESA_BUILD) $(MESA_SRC) --cross-file $(MESA_CROSS) \
 		--prefix /usr --libdir lib $(MESA_VARIANT_OPTIONS) \
 		|| $(MESA_ENV) meson setup $(MESA_BUILD) $(MESA_SRC) --cross-file $(MESA_CROSS) \

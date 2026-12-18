@@ -26,7 +26,7 @@ MESA_SRC ?= $(LIB_SRC_DIR)/mesa
 MESA_HOST_VARIANT ?= panfrost
 ifeq ($(MESA_HOST_VARIANT),powervr)
 MESA_HOST_BUILD := $(MESA_HOST)/build-powervr
-MESA_HOST_TOOLS := src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/imagination/pco/uscgen/pco_clc
+MESA_HOST_TOOLS := src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/imagination/pco/uscgen/pco_clc src/imagination/pdsc/pdsc_precomp
 MESA_HOST_DRIVERS := -Dgallium-drivers= -Dtools=imagination -Dvulkan-drivers=imagination
 else
 MESA_HOST_BUILD := $(MESA_HOST)/build

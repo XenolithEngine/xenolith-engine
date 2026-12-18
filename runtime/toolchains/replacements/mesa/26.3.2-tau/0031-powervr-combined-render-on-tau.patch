@@ -1,0 +1,32 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 3cf4fbc..5ef43c7 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -692,7 +692,8 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+    int status = tau->submit_job(ctx->handle, 0, kind, &job, sizeof(job), refs, ref_count,
+                                 dependency, dependency ? 1 : 0, &point.value);
+    if (!status) {
+-      status = tau->wait(&point, 1, 0, 3000000000ULL);
++      if (kind != TAU_SUBMIT_PVR_GEOMETRY)
++         status = tau->wait(&point, 1, 0, 3000000000ULL);
+       if (!status)
+          ctx->last = point;
+    }
+@@ -894,7 +895,7 @@ static VkResult tau_render_submit(const struct pvr_winsys_render_ctx *base,
+       result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_GEOMETRY,
+                                info->geometry.fw_stream, info->geometry.fw_stream_len,
+                                flags, NULL, 0, NULL, (struct pvr_winsys_render_submit_info *)info);
+-   if (result == VK_SUCCESS && signal_geom)
++   if (result == VK_SUCCESS && signal_geom && !info->fragment_pr.fw_stream_len && !info->has_fragment_job)
+       result = vk_sync_signal(NULL, signal_geom, 0);
+    if (result == VK_SUCCESS && info->fragment_pr.fw_stream_len)
+       result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_PARTIAL,
+@@ -907,6 +908,8 @@ static VkResult tau_render_submit(const struct pvr_winsys_render_ctx *base,
+                                   info->geometry.fw_stream, info->geometry.fw_stream_len,
+                                   flags, NULL, 0, NULL, (struct pvr_winsys_render_submit_info *)info);
+    }
++   if (result == VK_SUCCESS && signal_geom && (info->fragment_pr.fw_stream_len || info->has_fragment_job))
++      result = vk_sync_signal(NULL, signal_geom, 0);
+    if (result == VK_SUCCESS && signal_frag)
+       result = vk_sync_signal(NULL, signal_frag, 0);
+    return result;

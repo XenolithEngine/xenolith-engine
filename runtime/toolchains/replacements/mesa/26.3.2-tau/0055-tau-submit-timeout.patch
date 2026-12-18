@@ -1,0 +1,13 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index b5c3f41..73561ad 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -730,7 +730,7 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+       fprintf(stderr, "PowerVR Tau submit refused kind=%u status=%d\n", kind, status);
+    if (!status) {
+       if (kind != TAU_SUBMIT_PVR_GEOMETRY) {
+-         status = tau->wait(&point, 1, 0, 3000000000ULL);
++         status = tau->wait(&point, 1, 0, 30000000000ULL);
+          if (status)
+             fprintf(stderr, "PowerVR Tau submit wait kind=%u status=%d\n", kind, status);
+       }

@@ -1,0 +1,49 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 4a9019d..779688a 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -186,7 +186,9 @@ static VkResult tau_buffer_create(struct pvr_winsys *ws, uint64_t size,
+    unsigned bo_flags = bo->cpu_access ? TAU_GPU_BO_MAPPABLE : 0;
+    if (flags & PVR_WINSYS_BO_FLAG_GPU_UNCACHED)
+       bo_flags |= TAU_GPU_BO_PVR_UNCACHED;
++   fprintf(stderr, "PowerVR Tau BO create begin size=%llu\n", (unsigned long long)size);
+    VkResult result = tau_result(tau->bo_create(0, bo_flags, size, 0, 0, &bo->handle, &bo->data));
++   fprintf(stderr, "PowerVR Tau BO create done handle=%u result=%d\n", bo->handle, result);
+    if (result != VK_SUCCESS) {
+       vk_free(ws->alloc, bo);
+       return result;
+@@ -228,6 +230,7 @@ static VkResult tau_buffer_map(struct pvr_winsys_bo *base, void *addr)
+       return VK_ERROR_DEVICE_LOST;
+    if (!bo->cpu_access || base->map || (addr && addr != bo->data))
+       return VK_ERROR_MEMORY_MAP_FAILED;
++   fprintf(stderr, "PowerVR Tau BO map handle=%u\n", bo->handle);
+    base->map = bo->data;
+    return VK_SUCCESS;
+ }
+@@ -257,6 +260,7 @@ static VkResult tau_alloc_vma(struct pvr_winsys_heap *heap, pvr_dev_addr_t fixed
+ 
+    size = ALIGN_POT(size, heap->page_size);
+    alignment = MAX2(alignment, heap->page_size);
++   fprintf(stderr, "PowerVR Tau heap alloc begin size=%llu\n", (unsigned long long)size);
+    pthread_mutex_lock(&heap->lock);
+    uint64_t address;
+    if (fixed.addr) {
+@@ -266,6 +270,7 @@ static VkResult tau_alloc_vma(struct pvr_winsys_heap *heap, pvr_dev_addr_t fixed
+       address = util_vma_heap_alloc(&heap->vma_heap, size, alignment);
+    }
+    pthread_mutex_unlock(&heap->lock);
++   fprintf(stderr, "PowerVR Tau heap alloc done address=%llx\n", (unsigned long long)address);
+    if (!address) {
+       vk_free(heap->ws->alloc, vma);
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -306,8 +311,10 @@ static VkResult tau_vma_map(struct pvr_winsys_vma *vma, struct pvr_winsys_bo *ba
+    if (rounded > vma->size)
+       return VK_ERROR_MEMORY_MAP_FAILED;
+ 
++   fprintf(stderr, "PowerVR Tau VM map begin bo=%u\n", bo->handle);
+    int status = tau->vm_map(bo->handle, TAU_GPU_VM_WRITE, offset - head,
+                             vma->dev_addr.addr, rounded);
++   fprintf(stderr, "PowerVR Tau VM map done bo=%u result=%d\n", bo->handle, status);
+    if (status)
+       fprintf(stderr, "PowerVR Tau VM map bo=%u offset=%llu va=%llx size=%llu: %d\n",
+               bo->handle, offset - head, vma->dev_addr.addr, rounded, status);

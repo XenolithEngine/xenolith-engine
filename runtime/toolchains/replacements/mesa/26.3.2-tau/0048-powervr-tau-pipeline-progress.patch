@@ -1,0 +1,27 @@
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index b0c04fe..396a23f 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -3286,9 +3286,12 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       }
+ 
+       pco_process_ir(pco_ctx, *pco);
++      fprintf(stderr, "PowerVR PCO process done stage=%u\n", stage);
+       pco_encode_ir(pco_ctx, *pco);
++      fprintf(stderr, "PowerVR PCO encode done stage=%u\n", stage);
+    }
+ 
++   fprintf(stderr, "PowerVR vertex state save\n");
+    pvr_vertex_state_save(gfx_pipeline, *vs);
+ 
+    if (pCreateInfo->flags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR ||
+@@ -3334,7 +3337,9 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       goto err_free_vertex_bo;
+ 
+    if (*fs) {
++      fprintf(stderr, "PowerVR fragment state save\n");
+       pvr_fragment_state_save(gfx_pipeline, *fs);
++      fprintf(stderr, "PowerVR fragment state done\n");
+       fragment_state->is_passthrough = build_fs_passthrough;
+ 
+       if (pCreateInfo->flags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR ||

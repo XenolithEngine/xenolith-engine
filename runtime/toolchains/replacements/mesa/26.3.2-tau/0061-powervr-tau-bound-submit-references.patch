@@ -1,0 +1,102 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index da5b9b4..83abbae 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -719,47 +719,44 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+          return VK_ERROR_INITIALIZATION_FAILED;
+    }
+ 
+-   unsigned ref_count = 0;
+-   pthread_mutex_lock(&tau->bos_lock);
+-   list_for_each_entry (struct pvr_tau_bo, bo, &tau->bos, link)
+-      ++ref_count;
+-   pthread_mutex_unlock(&tau->bos_lock);
+-   if (!ref_count || ref_count > UINT16_MAX)
+-      return VK_ERROR_INITIALIZATION_FAILED;
+-   struct __sprt_tau_gpu_ref *refs =
+-      vk_alloc(ws->alloc, ref_count * sizeof(*refs), 8, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+-   if (!refs)
+-      return VK_ERROR_OUT_OF_HOST_MEMORY;
+-   struct pvr_tau_bo **pinned =
+-      vk_alloc(ws->alloc, ref_count * sizeof(*pinned), 8, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+-   if (!pinned) {
+-      vk_free(ws->alloc, refs);
++   enum { max_refs = 512 };
++   struct {
++      struct __sprt_tau_gpu_ref refs[max_refs];
++      struct pvr_tau_bo *pinned[max_refs];
++   } *snapshot = vk_alloc(ws->alloc, sizeof(*snapshot), 8, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
++   if (!snapshot)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+-   }
+-   unsigned index = 0;
++
++   unsigned ref_count = 0;
++   bool overflow = false;
+    pthread_mutex_lock(&tau->bos_lock);
+    list_for_each_entry (struct pvr_tau_bo, bo, &tau->bos, link) {
+-      refs[index] = (struct __sprt_tau_gpu_ref){ bo->handle, TAU_GPU_VM_WRITE };
+-      pinned[index++] = bo;
++      if (ref_count == max_refs) {
++         overflow = true;
++         break;
++      }
++      snapshot->refs[ref_count] = (struct __sprt_tau_gpu_ref){ bo->handle, TAU_GPU_VM_WRITE };
++      snapshot->pinned[ref_count++] = bo;
+       p_atomic_inc(&bo->refs);
+    }
+    pthread_mutex_unlock(&tau->bos_lock);
+ 
++   VkResult result;
++   if (overflow || !ref_count) {
++      result = overflow ? VK_ERROR_TOO_MANY_OBJECTS : VK_ERROR_INITIALIZATION_FAILED;
++      goto release_snapshot;
++   }
++
+    const bool partial = kind == TAU_SUBMIT_PVR_PARTIAL;
+    const struct pvr_winsys_fragment_state *fragment = render ? (partial ? &render->fragment_pr : &render->fragment) : NULL;
+    const unsigned fragment_size = fragment && kind != TAU_SUBMIT_PVR_GEOMETRY ? fragment->fw_stream_len : 0;
+    struct pvr_winsys_bo *stream;
+    PVR_TAU_LOG("PowerVR Tau submit allocate kind=%u\n", kind);
+-   VkResult result = tau_buffer_create(ws, size + fragment_size, 8, PVR_WINSYS_BO_TYPE_GPU,
+-                                       PVR_WINSYS_BO_FLAG_CPU_ACCESS, &stream);
++   result = tau_buffer_create(ws, size + fragment_size, 8, PVR_WINSYS_BO_TYPE_GPU,
++                              PVR_WINSYS_BO_FLAG_CPU_ACCESS, &stream);
+    PVR_TAU_LOG("PowerVR Tau submit allocated kind=%u result=%d\n", kind, result);
+-   if (result != VK_SUCCESS) {
+-      for (unsigned i = 0; i < ref_count; ++i)
+-         tau_buffer_destroy(&pinned[i]->base);
+-      vk_free(ws->alloc, pinned);
+-      vk_free(ws->alloc, refs);
+-      return result;
+-   }
++   if (result != VK_SUCCESS)
++      goto release_snapshot;
+ 
+    struct pvr_tau_bo *bo = container_of(stream, struct pvr_tau_bo, base);
+    memcpy(bo->data, data, size);
+@@ -780,7 +777,7 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+    struct __sprt_tau_gpu_point point = { .ctx = ctx->handle, .ring = 0 };
+    if (!dependency && ctx->last.value)
+       dependency = &ctx->last;
+-   int status = tau->submit_job(ctx->handle, 0, kind, &job, sizeof(job), refs, ref_count,
++   int status = tau->submit_job(ctx->handle, 0, kind, &job, sizeof(job), snapshot->refs, ref_count,
+                                 dependency, dependency ? 1 : 0, &point.value);
+    if (status)
+       fprintf(stderr, "PowerVR Tau submit refused kind=%u status=%d\n", kind, status);
+@@ -802,11 +799,11 @@ static VkResult tau_submit_sync(struct pvr_winsys *ws, struct pvr_tau_context *c
+       p_atomic_set(&tau->failed, 1);
+       tau->close();
+    }
+-   for (unsigned i = 0; i < ref_count; ++i)
+-      tau_buffer_destroy(&pinned[i]->base);
+-   vk_free(ws->alloc, pinned);
+    tau_buffer_destroy(stream);
+-   vk_free(ws->alloc, refs);
++release_snapshot:
++   for (unsigned i = 0; i < ref_count; ++i)
++      tau_buffer_destroy(&snapshot->pinned[i]->base);
++   vk_free(ws->alloc, snapshot);
+    PVR_TAU_LOG("PowerVR Tau submit return kind=%u result=%d\n", kind, result);
+    return result;
+ }
