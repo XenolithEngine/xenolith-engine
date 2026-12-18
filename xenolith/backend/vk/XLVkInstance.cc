@@ -608,7 +608,7 @@ void Instance::printDevicesInfo(const CallbackStream &out, bool initOnly) const 
 void Instance::getDeviceFeatures(const VkPhysicalDevice &device, DeviceInfo::Features &features,
 		const DeviceInfo::OptVec &flags, uint32_t api) const {
 	void *next = nullptr;
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	if (flags.test(toInt(OptionalDeviceExtension::Portability))) {
 		features.devicePortability.pNext = next;
 		next = &features.devicePortability;
@@ -696,7 +696,7 @@ void Instance::getDeviceFeatures(const VkPhysicalDevice &device, DeviceInfo::Fea
 void Instance::getDeviceProperties(const VkPhysicalDevice &device,
 		DeviceInfo::Properties &properties, const DeviceInfo::OptVec &flags, uint32_t api) const {
 	void *next = nullptr;
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	if (flags.test(toInt(OptionalDeviceExtension::Portability))) {
 		properties.devicePortability.pNext = next;
 		next = &properties.devicePortability;

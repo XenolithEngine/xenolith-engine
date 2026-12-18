@@ -606,7 +606,7 @@ bool Device::hasExternalDmaBuf() const {
 }
 
 bool Device::isPortabilityMode() const {
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	return _info.features.devicePortability.sType
 			== VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR;
 #else
@@ -906,7 +906,7 @@ bool Device::setup(const Instance *instance, VkPhysicalDevice p, const Propertie
 	VkDeviceCreateInfo deviceCreateInfo = {};
 	deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	void *next = nullptr;
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	if (_enabledFeatures.optionals.test(toInt(OptionalDeviceExtension::Portability))) {
 		_enabledFeatures.devicePortability.pNext = next;
 		next = &_enabledFeatures.devicePortability;

@@ -615,6 +615,8 @@ void ParticleDemoLayout::checkRoundtrip() {
 	system->setAnimFrameCurve(
 			Rc<CurveBuffer>::create(uint32_t(4), interpolation::Type::Linear, SpanView<float>()));
 
+	system->setRibbon({true, true, 0.25f});
+	system->setRibbonWidthCurve(system->getAnimFrameCurve());
 	auto encoded = system->encode();
 	auto decoded = Rc<basic2d::ParticleSystem>::create(encoded);
 	auto reencoded = decoded->encode();
@@ -628,7 +630,7 @@ void ParticleDemoLayout::checkRoundtrip() {
 	expected.setDouble(0.5, "explosiveness");
 	auto applied = decoded->encode();
 
-	if (encoded == reencoded && expected == applied) {
+	if (encoded.hasValue("ribbon") && encoded == reencoded && expected == applied) {
 		log::source().info("ParticleExample", "roundtrip ok");
 	} else {
 		log::source().warn("ParticleExample", "roundtrip FAILED:\n", data::EncodeFormat::Pretty,
@@ -1193,7 +1195,7 @@ void ParticleDemoLayout::registerCommands() {
 		return encodeStats();
 	});
 
-	addCommand("render", "Set emitter draw state: {distortion, blend: 0..3, mask: 0..3}",
+	addCommand("render", "Set emitter draw state: {distortion, post, host, publish, blend: 0..3, mask: 0..3}",
 			[this](const Value &args) {
 		auto blend = args.getInteger("blend");
 		auto mask = args.getInteger("mask");
@@ -1204,10 +1206,25 @@ void ParticleDemoLayout::registerCommands() {
 		}
 		Value emitters(Value::Type::ARRAY);
 		for (auto slot : getTargets(args)) {
+			slot->node->setPost(args.getBool("post"));
+			slot->system->setHostDriven(args.getBool("host"));
+			if (slot->system->isHostDriven() && args.hasValue("publish")) {
+				auto count = slot->system->getCount();
+				Vector<basic2d::ParticleData> particles;
+				particles.resize(uint32_t(sprt::clamp(args.getInteger("publish"), int64_t(0),
+						int64_t(count))));
+				for (auto &particle : particles) {
+					particle.fullLifetime = 100;
+					particle.currentLifetime = 37;
+				}
+				slot->system->publishHostState(particles, 0, 1, 1);
+			}
 			slot->node->setDistortion(args.getBool("distortion"));
 			slot->node->setBlendMode(basic2d::ParticleBlendMode(blend));
 			slot->node->setQuadMask(basic2d::ParticleQuadMask(mask), 0.25f, 0.1f);
 			Value state;
+			state.setBool(slot->node->isPost(), "post");
+			state.setBool(slot->system->isHostDriven(), "host");
 			state.setBool(slot->node->isDistortion(), "distortion");
 			state.setInteger(toInt(slot->node->getBlendMode()), "blend");
 			state.setInteger(toInt(slot->node->getQuadMask()), "mask");

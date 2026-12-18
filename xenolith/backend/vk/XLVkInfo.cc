@@ -85,7 +85,7 @@ DeviceInfo::Features DeviceInfo::Features::getOptional() {
 	ret.optionals.set(toInt(OptionalDeviceExtension::ExternalMemoryDmaBuf));
 
 
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	ret.devicePortability.constantAlphaColorBlendFactors = VK_TRUE;
 	ret.devicePortability.events = VK_TRUE;
 	ret.devicePortability.imageViewFormatSwizzle = VK_TRUE;
@@ -118,7 +118,7 @@ bool DeviceInfo::Features::canEnable(const Features &features, uint32_t version)
 #define SP_VK_BOOL_ARRAY(source, field, type) \
 		SpanView<VkBool32>(&source.field, (sizeof(type) - offsetof(type, field)) / sizeof(VkBool32))
 
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	if (!doCheck(SP_VK_BOOL_ARRAY(devicePortability, constantAlphaColorBlendFactors,
 						 VkPhysicalDevicePortabilitySubsetFeaturesKHR),
 				SP_VK_BOOL_ARRAY(features.devicePortability, constantAlphaColorBlendFactors,
@@ -202,7 +202,7 @@ void DeviceInfo::Features::enableFromFeatures(const Features &features) {
 #define SP_VK_BOOL_ARRAY(source, field, type) \
 		SpanView<VkBool32>(&source.field, (sizeof(type) - offsetof(type, field)) / sizeof(VkBool32))
 
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	doCheck(SP_VK_BOOL_ARRAY(devicePortability, constantAlphaColorBlendFactors,
 					VkPhysicalDevicePortabilitySubsetFeaturesKHR),
 			SP_VK_BOOL_ARRAY(features.devicePortability, constantAlphaColorBlendFactors,
@@ -264,7 +264,7 @@ void DeviceInfo::Features::disableFromFeatures(const Features &features) {
 #define SP_VK_BOOL_ARRAY(source, field, type) \
 		SpanView<VkBool32>(&source.field, (sizeof(type) - offsetof(type, field)) / sizeof(VkBool32))
 
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	doCheck(SP_VK_BOOL_ARRAY(devicePortability, constantAlphaColorBlendFactors,
 					VkPhysicalDevicePortabilitySubsetFeaturesKHR),
 			SP_VK_BOOL_ARRAY(features.devicePortability, constantAlphaColorBlendFactors,
@@ -532,7 +532,7 @@ void DeviceInfo::Features::clear() {
 #define SP_VK_BOOL_ARRAY(source, field, type) \
 		SpanView<VkBool32>(&source.field, (sizeof(type) - offsetof(type, field)) / sizeof(VkBool32))
 
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 	doClear(SP_VK_BOOL_ARRAY(devicePortability, constantAlphaColorBlendFactors,
 			VkPhysicalDevicePortabilitySubsetFeaturesKHR));
 #endif

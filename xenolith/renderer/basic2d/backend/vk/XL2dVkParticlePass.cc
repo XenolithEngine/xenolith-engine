@@ -218,14 +218,15 @@ void ParticlePersistentData::update(DeviceMemoryPool *pool, FrameContextHandle2d
 		} else {
 			auto &e = eIt->second;
 			const bool restart =
-					e.systemId != s->systemId || e.restartGeneration != s->restartGeneration;
+					e.systemId != s->systemId || e.restartGeneration != s->restartGeneration
+					|| e.systemData->hostDriven != s->hostDriven;
 
 			if (e.count != s->data.count) {
 				auto particles =
 						allocate(pool, s_particleBufferUsage, sizeof(ParticleData) * s->data.count);
 
 				auto persist = sprt::min(sprt::min(e.count, s->data.count), e.initStart);
-				if (restart) {
+				if (restart || s->hostDriven) {
 					persist = 0;
 				}
 
@@ -281,7 +282,39 @@ void ParticlePersistentData::update(DeviceMemoryPool *pool, FrameContextHandle2d
 		e.systemData = s;
 
 		FrameEmitter frame;
-		frame.uploads = e.needsEmitterUpload || e.initStart < e.count;
+
+		// The host-driven schedule, Vfx-3: the host's own scheduler owns the step, so the pass
+		// reads no clock and pays no steps - the update dispatch runs in its nframes-zero
+		// shape, aging nothing and rewriting the vertex seats from the particles the host
+		// published. The host's cycle/genframe seat the draw the way the pass's own words
+		// would: the newest word the lifetime slot rotation and the strip walk read answers
+		// the frame the host stands at, not the zero a never-advanced clock would hold. The
+		// particle buffer rides its own generation - the publish's, never paramsGeneration -
+		// so a frame's staging is the particles' bytes alone
+		bool stageHost = false;
+		if (s->hostDriven) {
+			e.frame = s->hostGenframe;
+			e.cycle = s->hostCycle;
+			glsl::particleAdvanceFrame(e.frame, e.cycle, glsl::particleCycleFrames(s->data), 0);
+
+			if (e.initStart < e.count || e.particlesGeneration != s->particlesGeneration) {
+				ParticlePersistentData_addStaging(pool, staging, e.particles,
+						sizeof(ParticleData) * s->data.count, 0,
+						[&](uint8_t *ptr, VkDeviceSize size) {
+					if (s->hostParticles.size() >= e.count) {
+						::__sprt_memcpy(ptr, s->hostParticles.data(), size);
+					} else {
+						// Until a complete snapshot arrives all particles are dead.
+						::__sprt_memset(ptr, 0, size);
+					}
+				});
+				e.particlesGeneration = s->particlesGeneration;
+				e.initStart = e.count;
+				stageHost = true;
+			}
+		}
+
+		frame.uploads = e.needsEmitterUpload || e.initStart < e.count || stageHost;
 
 		writeUploads(pool, e, info.second, staging);
 
@@ -302,11 +335,16 @@ void ParticlePersistentData::update(DeviceMemoryPool *pool, FrameContextHandle2d
 		frame.seed = e.phaseSeed;
 		frame.vertexOffset = vertexOffset;
 
-		// a frame built before the latest one (a screenshot, another window) simulates nothing
-		frame.nframes = glsl::particleAdvanceClock(e.clock, ctx->clock, s->data.frameInterval,
-				info.second.maxFramesPerCall);
+		if (s->hostDriven) {
+			// no clock, no steps: the host paid them, and the publish says how many
+			frame.nframes = 0;
+		} else {
+			// a frame built before the latest one (a screenshot, another window) simulates nothing
+			frame.nframes = glsl::particleAdvanceClock(e.clock, ctx->clock, s->data.frameInterval,
+					info.second.maxFramesPerCall);
 
-		glsl::particleAdvanceFrame(e.frame, e.cycle, framesInGen, frame.nframes);
+			glsl::particleAdvanceFrame(e.frame, e.cycle, framesInGen, frame.nframes);
+		}
 
 		frame.sequence = _frameSequence;
 		frame.restartGeneration = e.restartGeneration;
@@ -345,7 +383,10 @@ void ParticlePersistentData::writeUploads(DeviceMemoryPool *pool, EmitterData &e
 		e.needsEmitterUpload = false;
 	}
 
-	if (e.initStart < e.count) {
+	// A host-driven emitter's buffer is the host's own state: the rng seeding below would
+	// stage a fresh buffer the host's publish overwrites in the same frame, so the host
+	// upload is the only initialization this emitter pays
+	if (!s->hostDriven && e.initStart < e.count) {
 		auto first = e.initStart;
 		auto n = e.count - first;
 		glsl::pcg16_state_t firstRng;
@@ -373,6 +414,9 @@ void ParticlePersistentData::invalidate(SpanView<FrameEmitter> emitters) {
 		if (eIt != _emitters.end() && eIt->second.particles == it.particles) {
 			eIt->second.needsEmitterUpload = true;
 			eIt->second.initStart = 0;
+			// a host-driven frame's lost particle staging replays the same way: 0 is the
+			// never-staged generation the next frame stages against
+			eIt->second.particlesGeneration = 0;
 		}
 	}
 }
@@ -658,6 +702,7 @@ void ParticlePass::recordCommandBuffer(const core::SubpassData &subpass, core::F
 			target->transformRotation = sprt::atan2(m[1], m[0]);
 			target->transformScale = sprt::sqrt(sprt::fabs(m[0] * m[5] - m[4] * m[1]));
 			target->nodeVelocity = e.renderInfo->nodeVelocity;
+			target->maskShape = e.renderInfo->maskShape;
 
 			auto &rect = e.renderInfo->textureRect;
 			target->textureRect =
@@ -706,11 +751,16 @@ void ParticlePass::recordCommandBuffer(const core::SubpassData &subpass, core::F
 	// particle owns reads the next particle's standing state, and one dispatch's invocations
 	// cannot order their writes for one another, so a barrier between the two dispatches seats
 	// what the update wrote before the strip reads it. Only an emitter whose words seat a
-	// strip takes the second dispatch - an emitter without the key pays nothing, and its
+	// strip - the plain strip's width word, or the profile ribbon's own word the `ribbon`
+	// object carries, Vfx-1: the band's joins read the neighbour particles the same barrier
+	// seats - takes the second dispatch. An emitter without either pays nothing, and its
 	// quads stand as the update drew them
+	auto stripEmitter = [](const ParticleSystemData *s) {
+		return glsl::particleNeedsStripPass(s->data);
+	};
 	bool anyStrip = false;
 	for (auto &e : emitters) {
-		anyStrip = anyStrip || e.systemData->data.stripWidth > 0.0f;
+		anyStrip = anyStrip || stripEmitter(e.systemData.get());
 	}
 	if (anyStrip) {
 		buf.cmdGlobalBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -721,7 +771,7 @@ void ParticlePass::recordCommandBuffer(const core::SubpassData &subpass, core::F
 		pcb.stripPass = 1;
 		emitterIndex = 0;
 		for (auto &e : emitters) {
-			if (e.systemData->data.stripWidth > 0.0f) {
+			if (stripEmitter(e.systemData.get())) {
 				pcb.emitterIndex = emitterIndex;
 
 				buf.cmdPushConstants(VK_SHADER_STAGE_COMPUTE_BIT, 0,
@@ -733,6 +783,7 @@ void ParticlePass::recordCommandBuffer(const core::SubpassData &subpass, core::F
 	}
 
 	recordFeedback(queue, buf, memPool, emitters, feedbackRecords);
+
 }
 
 void ParticlePass::recordFeedback(core::FrameQueue &queue, vk::CommandBuffer &buf,
@@ -786,7 +837,9 @@ void ParticlePass::recordFeedback(core::FrameQueue &queue, vk::CommandBuffer &bu
 		feedback.cycle = e.nextCycle;
 		feedback.cycleFrame = e.nextGenframe;
 		feedback.framesInGen = e.framesInGen;
-		feedback.nframes = e.nframes;
+		// A host-driven frame simulated no steps of its own: the steps the host's scheduler
+		// paid are the publish's own word, the answer the report owes its reader
+		feedback.nframes = e.systemData->hostDriven ? e.systemData->hostNframes : e.nframes;
 
 		// Read on the loop thread once the frame's commands have run; the buffers live in the
 		// frame's pool, which has to outlive them

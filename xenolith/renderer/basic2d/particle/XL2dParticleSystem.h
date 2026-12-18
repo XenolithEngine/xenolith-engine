@@ -55,6 +55,15 @@ enum class ParticleSystemFlags : uint32_t {
 	// ately absent from the flag word list below - no document carries it; the host sets the bit
 	// on its own copy of the words
 	ParentBound = 1 << 5,
+	// Force mask UVs for every ring in this system. Individual masks travel with the frame.
+	BuiltinMask = 1 << 6,
+	// The profile ribbon's own three words, Vfx-1, the `ribbon` object's buffer state: the
+	// seat itself, the mode's trail word and the join's miter word. Set by apply() beside
+	// the object's own words, deliberately absent from the flag word list below - the
+	// document carries `ribbon`, the bits the buffer state the pass and the seats read
+	Ribbon = 1 << 7,
+	RibbonTrail = 1 << 8,
+	RibbonMiter = 1 << 9,
 };
 
 SP_DEFINE_ENUM_AS_MASK(ParticleSystemFlags)
@@ -84,6 +93,21 @@ struct ParticleRing {
 	float fadeTo = 0.0f;
 };
 
+// Vfx-1's profile ribbon, the improved geometry the `ribbon` object chooses for the strip
+// slot: the plain strip's birth-order walk or the trail history the trailWidth word feeds,
+// drawn as one band whose width and color the curves sample over the band's own normalized
+// length - never the lifetime - whose edges the softness fades across, and whose turns the
+// join answers, the miter floored by its own limit, the bevel the default. The scalar words
+// ride this struct; the two curves ride their own setters the ring's curves do - the object
+// seats the words and clears the curves, the curve keys inside the file's object land on the
+// copy. A width curve is the word that cannot be missing: without one the band draws no
+// width, so encode() carries the key only when both stand
+struct ParticleRibbon {
+	bool trail = false; // the mode: false - the strip, the birth order; true - the trail
+	bool miter = false; // the join: false - the bevel, the default; true - the miter
+	float softness = 0.0f; // the edge fade across the band, in half-width fractions; 0 - hard
+};
+
 // Immutable once handed to the renderer: ParticleSystem copies it before the next change.
 struct SP_PUBLIC ParticleSystemData : public Ref {
 	ParticleEmitterData data;
@@ -111,6 +135,13 @@ struct SP_PUBLIC ParticleSystemData : public Ref {
 	// rotation page keys over the life, the radians the file carries verbatim, the angular
 	// velocity the birth chose standing beside it
 	Rc<CurveBuffer> angleCurve;
+	// The ribbon's two profile curves, Vfx-1: the width and the color the `ribbon` object
+	// keys over the band's own normalized length - the strip's birth order or the trail's
+	// oldest-to-current walk, never the lifetime. The width's Float curve is the band's
+	// dp, the color's vec4 multiplies the tint; both seat past the angle curve, the buffer
+	// growing at its end the same way
+	Rc<CurveBuffer> ribbonWidthCurve;
+	Rc<CurveBuffer> ribbonColorCurve;
 	Vector<Vec2> emissionPoints;
 
 	// The numbers of the birth shape data.emissionType names, in the shader's read order:
@@ -134,6 +165,23 @@ struct SP_PUBLIC ParticleSystemData : public Ref {
 
 	// As set by the user; data.sizeValue and data.sizeNormal are derived from it
 	Size2 particleSize;
+
+	// The host-driven schedule's own seat, Vfx-3: when hostDriven stands, the pass stops
+	// advancing this system's clock - the host's own scheduler owns the step - and the
+	// particles the host published are the standing state the update dispatch rewrites the
+	// vertex seats from (its nframes-zero shape, which ages nothing and draws what stands).
+	// The particles ride their own generation: a publish moves it alone, paramsGeneration and
+	// the system-data upload it gates stand where the last parameter change left them, so a
+	// per-frame publish is never a per-frame system-data re-upload. The cycle/genframe pair is
+	// the host scheduler's own frame - the pass seats the draw's newest word from it, so the
+	// lifetime slot rotation and the strip walk read the frame the host stands at - and
+	// hostNframes is the steps the publish paid, the feedback's own answer
+	bool hostDriven = false;
+	uint64_t particlesGeneration = 0;
+	Vector<ParticleData> hostParticles;
+	uint32_t hostCycle = 0;
+	uint32_t hostGenframe = 0;
+	uint32_t hostNframes = 0;
 
 	ParticleSystemData() { ::__sprt_memset(&data, 0, sizeof(ParticleEmitterData)); }
 
@@ -252,8 +300,25 @@ struct ParticleSystemRenderInfo {
 	// under this mode's own factors. Zero draws the span the common way
 	uint32_t distortion = 0;
 
+	// The distortion's own pixel scale, Horizon-2's H3: the reach the shift fragment reads from
+	// the mask push's free tail - the color's half-range mapped onto this many frame pixels,
+	// both directions. Sixteen is the constant the shader carried before the word existed, the
+	// reach every distortion document drew; a word below one clamps to it, and the scale rides
+	// the render info beside the switch the way the bloom's numbers ride the post switch - a
+	// draw word, never a sim one
+	float distortionScale = 16.0f;
+
 	// The blend mode the composite draw picks its pipeline by, a ParticleBlendMode value
 	uint32_t blendMode = 0;
+
+	// The HDR post switch, Vfx-2: non-zero moves the emitter's draw out of the scene subpass
+	// into the world's own floating-point target, which the bloom chain and the tonemap
+	// composite return to the frame. Zero draws the span the common way. Every emitter of one
+	// document carries the same document-level words, so the pass treats the switch as a
+	// frame-level one: any emitter with it moves the whole world into the target
+	uint32_t post = 0;
+	float bloomThreshold = 1.0f;
+	float bloomStrength = 1.0f;
 
 	// The node's velocity over the last frame - its origin displacement divided by the system's
 	// own dt, never a wall clock read - a newborn inherits its inheritVelocity share of; zero
@@ -423,6 +488,29 @@ public:
 	void setStripWidth(float);
 	float getStripWidth() const;
 
+	// The profile ribbon, Vfx-1: the improved geometry the `ribbon` object chooses for the
+	// strip slot - the plain strip's birth-order walk or the trail history the trailWidth
+	// word feeds, one band whose width and color curves sample over the band's own
+	// normalized length, whose edges the softness fades across and whose turns the join
+	// answers. The whole object every patch carries: the words seat and the two curves
+	// clear, the curve keys landing on the copy past the seat, the ring's own rule. A
+	// width curve is the word that cannot be missing - encode() writes the key only when
+	// the seat and one stand - and the key's file beside `strip` is the one draw slot's
+	// own clash the document refuses
+	void setRibbon(const ParticleRibbon &);
+	void clearRibbon();
+	ParticleRibbon getRibbon() const;
+
+	// The ribbon's two profile curves, each over the band's own normalized length: the
+	// width's Float curve the dp the stations take, the color's vec4 curve the multiply
+	// the tint carries. Null removes it; a curve of another type seats nothing. The
+	// curves are draw words like the ring's own: no particle field or step reads them,
+	// and setRibbon's whole-object seat clears both
+	bool setRibbonWidthCurve(CurveBuffer *);
+	CurveBuffer *getRibbonWidthCurve() const;
+	bool setRibbonColorCurve(CurveBuffer *);
+	CurveBuffer *getRibbonColorCurve() const;
+
 	void setCount(uint32_t);
 	uint32_t getCount() const;
 
@@ -579,6 +667,22 @@ public:
 	// fresh system carries, and encode() writes the field only when it is not that default
 	void setWarm(float);
 	float getWarm() const;
+
+	// The host-driven schedule, Vfx-3: hostDriven hands the step to the host - the pass stops
+	// advancing this system's clock and draws the particles the host publishes instead of the
+	// ones its own schedule would have seated. The mode is a parameter change, a rebuild's own
+	// word; the per-frame publish below is not. The words the document carries never name it:
+	// the mode is the host's own decision, the way the parent-bound bit is the sim's
+	void setHostDriven(bool value);
+	bool isHostDriven() const;
+
+	// One publish of the host's standing state: the particles, the host scheduler's own
+	// cycle/genframe pair, and the steps this publish paid. Copy-on-write like every setter,
+	// so a frame the renderer still reads keeps its own object, but the particles ride their
+	// own generation - paramsGeneration stands, and the pass re-uploads the particle buffer
+	// alone
+	void publishHostState(SpanView<ParticleData>, uint32_t cycle, uint32_t genframe,
+			uint32_t nframes);
 
 	uint64_t getParamsGeneration() const;
 	uint64_t getRestartGeneration() const;

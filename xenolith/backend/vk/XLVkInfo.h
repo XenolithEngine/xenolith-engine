@@ -83,7 +83,7 @@ struct SP_PUBLIC DeviceInfo {
 		static Features getRequired();
 		static Features getOptional();
 
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 		VkPhysicalDevicePortabilitySubsetFeaturesKHR devicePortability = {
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR, nullptr};
 #endif
@@ -136,7 +136,7 @@ struct SP_PUBLIC DeviceInfo {
 	};
 
 	struct Properties {
-#ifdef VK_ENABLE_BETA_EXTENSIONS
+#ifdef VK_KHR_portability_subset
 		VkPhysicalDevicePortabilitySubsetPropertiesKHR devicePortability = {
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_PROPERTIES_KHR, nullptr};
 #endif

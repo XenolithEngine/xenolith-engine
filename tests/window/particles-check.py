@@ -443,6 +443,7 @@ def distortion_run(binary):
             app.close()
         output.seek(0)
         baseline = output.read()
+        check("ribbon serialization roundtrip", "roundtrip ok" in baseline)
         baseline_errors = {line for line in baseline.splitlines()
                 if "Validation Error" in line or "Vk-Validation-Error" in line}
         if os.environ.get("XL_PARTICLE_VALIDATION_LOG"):
@@ -456,13 +457,23 @@ def distortion_run(binary):
             app.invoke("emitters", n=2, shared=False)
             app.invoke("preset", name="explosion")
             app.invoke("set", count=4, lifetime={"min": 10.0, "max": 10.0})
-            for distortion in (False, True):
+            for args, lifetime in (({}, 0), ({"publish": 4}, 37), ({"publish": 1}, 0),
+                                   ({"publish": 4}, 37)):
+                app.invoke("render", host=True, **args)
+                app.session.call("frame", count=3)
+                particles = app.invoke("snapshot", n=4).get("particles", [])
+                check(f"host-driven snapshot {args} has lifetime {lifetime}",
+                        len(particles) == 4 and all(p["currentLifetime"] == lifetime
+                                for p in particles))
+            app.invoke("render", host=False)
+            restart_and_wait(app, 10)
+            for distortion, post in ((False, False), (True, False), (False, True), (True, True)):
                 for blend in range(4):
                     for mask in range(4):
-                        result = app.invoke("render", distortion=distortion, blend=blend, mask=mask)
+                        result = app.invoke("render", distortion=distortion, post=post, blend=blend, mask=mask)
                         states = result.get("emitters", [])
-                        check(f"particles: distortion {distortion}, blend {blend}, mask {mask}",
-                                len(states) == 2 and all(s["distortion"] == distortion
+                        check(f"particles: distortion {distortion}, post {post}, blend {blend}, mask {mask}",
+                                len(states) == 2 and all(s["post"] == post and s["distortion"] == distortion
                                         and s["blend"] == blend and s["mask"] == mask
                                         for s in states))
                         app.session.call("frame", count=3)

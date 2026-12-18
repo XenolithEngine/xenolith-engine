@@ -790,13 +790,12 @@ void Loop::releaseFramebuffer(Rc<core::Framebuffer> &&fb) {
 auto Loop::acquireImage(const ImageAttachment *a, const AttachmentHandle *h,
 		const core::ImageInfoData &i) -> Rc<ImageStorage> {
 	core::ImageInfoData info(i);
-	if (a->isTransient()) {
-		if ((info.usage
-					& (core::ImageUsage::ColorAttachment | core::ImageUsage::DepthStencilAttachment
-							| core::ImageUsage::InputAttachment))
-				!= core::ImageUsage::None) {
-			info.usage |= core::ImageUsage::TransientAttachment;
-		}
+	// Vulkan allows transient storage only for attachment-only usage (VUID-00963).
+	constexpr auto attachments = core::ImageUsage::ColorAttachment
+			| core::ImageUsage::DepthStencilAttachment | core::ImageUsage::InputAttachment;
+	if (a->isTransient() && (info.usage & attachments) != core::ImageUsage::None
+			&& (info.usage & ~attachments) == core::ImageUsage::None) {
+		info.usage |= core::ImageUsage::TransientAttachment;
 	}
 
 	auto views = a->getImageViews(info);
