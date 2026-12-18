@@ -50,6 +50,7 @@ SPIRV_HEADERS := $(P)/include/spirv/unified1/spirv.h
 
 # Host tools of the panfrost variant, one build for every target arch.
 MESA_HOST := $(abspath $(SP_INSTALL_PREFIX)/../host-mesa-tools)
+MESA_POWERVR_HOST := $(MESA_HOST)/powervr
 
 all: $(VK_HEADERS) $(SPIRV_HEADERS) $(P)/lib/libvulkan.so.1 $(P)/lib/libvulkan_lvp.so $(P)/lib/libvulkan_virtio.so $(P)/lib/libvulkan_broadcom.so $(P)/lib/libvulkan_panfrost.so
 
@@ -80,4 +81,13 @@ $(MESA_HOST)/bin/panfrost_compile: mesa-host.mk $(wildcard $(MAKE_ROOT)../replac
 $(P)/lib/libvulkan_panfrost.so: mesa.mk lavapipe-options.mk $(wildcard $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch) $(VK_HEADERS) $(SPIRV_HEADERS) $(MESA_HOST)/bin/panfrost_compile
 	$(MAKE) -f $< $(FORWARD_VARS) MESA_VARIANT=panfrost MESA_HOST=$(MESA_HOST)
 
-.PHONY: all
+$(MESA_POWERVR_HOST)/bin/pco_clc: mesa-host.mk $(wildcard $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch)
+	mkdir -p $(MESA_POWERVR_HOST)
+	flock $(MESA_POWERVR_HOST)/.build.lock $(MAKE) -f $< LIB_SRC_DIR=$(LIB_SRC_DIR) MAKE_ROOT=$(MAKE_ROOT) MESA_HOST_VARIANT=powervr MESA_HOST=$(MESA_POWERVR_HOST)
+
+$(P)/lib/libvulkan_powervr_mesa.so: mesa.mk lavapipe-options.mk $(wildcard $(MAKE_ROOT)../replacements/mesa/26.2.3-tau/*.patch) $(VK_HEADERS) $(SPIRV_HEADERS) $(MESA_POWERVR_HOST)/bin/pco_clc
+	$(MAKE) -f $< $(FORWARD_VARS) MESA_VARIANT=powervr MESA_HOST=$(MESA_POWERVR_HOST)
+
+powervr: $(P)/lib/libvulkan_powervr_mesa.so
+
+.PHONY: all powervr

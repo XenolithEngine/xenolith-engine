@@ -1,0 +1,230 @@
+--- a/src/imagination/vulkan/pvr_bo.h
++++ b/src/imagination/vulkan/pvr_bo.h
+@@ -70,12 +70,17 @@
+    /* Mutex to protect access to all of the members below this point */
+    simple_mtx_t mtx;
+
++#ifdef __TAU__
++   struct list_head slabs;
++   struct pvr_suballoc_slab *empty;
++#else
+    /* Current buffer object where sub-allocations are made from */
+    struct pvr_bo *bo;
+    /* Previous buffer that can be used when a new buffer object is needed */
+    struct pvr_bo *bo_cached;
+    /* Track from where to start the next sub-allocation */
+    uint32_t next_offset;
++#endif
+ };
+
+ struct pvr_suballoc_bo {
+@@ -88,6 +93,9 @@
+    struct list_head link;
+
+    struct pvr_suballocator *allocator;
++#ifdef __TAU__
++   struct pvr_suballoc_slab *slab;
++#endif
+    struct pvr_bo *bo;
+    pvr_dev_addr_t dev_addr;
+    uint64_t offset;
+--- a/src/imagination/vulkan/pvr_bo.c
++++ b/src/imagination/vulkan/pvr_bo.c
+@@ -50,6 +50,7 @@
+ #include "util/rb_tree.h"
+ #include "util/simple_mtx.h"
+ #include "util/u_debug.h"
++#include "util/vma.h"
+ #include "vk_alloc.h"
+ #include "vk_log.h"
+
+@@ -492,6 +493,91 @@
+    pvr_bo_free_bo(device, pvr_bo);
+ }
+
++static inline struct pvr_bo *pvr_bo_get_ref(struct pvr_bo *bo)
++{
++   p_atomic_inc(&bo->ref_count);
++
++   return bo;
++}
++
++#ifdef __TAU__
++struct pvr_suballoc_slab {
++   struct list_head link;
++   struct pvr_bo *bo;
++   struct util_vma_heap ranges;
++};
++
++static void pvr_suballoc_slab_destroy(struct pvr_suballocator *allocator,
++                                      struct pvr_suballoc_slab *slab)
++{
++   list_del(&slab->link);
++   util_vma_heap_finish(&slab->ranges);
++   pvr_bo_free(allocator->device, slab->bo);
++   vk_free(&allocator->device->vk.alloc, slab);
++}
++
++static VkResult pvr_suballoc_reserve(struct pvr_suballocator *allocator,
++                                     struct pvr_suballoc_bo *allocation,
++                                     uint32_t size,
++                                     uint32_t align)
++{
++   struct pvr_suballoc_slab *slab;
++   uint64_t address = 0;
++
++   list_for_each_entry (struct pvr_suballoc_slab, candidate, &allocator->slabs, link) {
++      if (size > candidate->ranges.free_size)
++         continue;
++      address = util_vma_heap_alloc(&candidate->ranges, size, align);
++      if (address) {
++         slab = candidate;
++         break;
++      }
++   }
++
++   if (!address) {
++      slab = vk_zalloc(&allocator->device->vk.alloc,
++                       sizeof(*slab),
++                       8,
++                       VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++      if (!slab)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++      uint32_t slab_size = MAX2(size, allocator->default_size);
++      VkResult result = pvr_bo_alloc(allocator->device,
++                                    allocator->heap,
++                                    slab_size,
++                                    align,
++                                    PVR_BO_ALLOC_FLAG_CPU_MAPPED,
++                                    &slab->bo);
++      if (result != VK_SUCCESS) {
++         vk_free(&allocator->device->vk.alloc, slab);
++         return result;
++      }
++
++      util_vma_heap_init(&slab->ranges, slab->bo->vma->dev_addr.addr,
++                         slab->bo->bo->size);
++      slab->ranges.alloc_high = false;
++      list_addtail(&slab->link, &allocator->slabs);
++      address = util_vma_heap_alloc(&slab->ranges, size, align);
++      if (!address) {
++         pvr_suballoc_slab_destroy(allocator, slab);
++         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++      }
++   }
++
++   if (allocator->empty == slab)
++      allocator->empty = NULL;
++
++   allocation->allocator = allocator;
++   allocation->slab = slab;
++   allocation->bo = pvr_bo_get_ref(slab->bo);
++   allocation->dev_addr = PVR_DEV_ADDR(address);
++   allocation->offset = address - slab->bo->vma->dev_addr.addr;
++   allocation->size = size;
++   return VK_SUCCESS;
++}
++#endif
++
+ /**
+  * \brief Interface to initialize a pvr_suballocator.
+  *
+@@ -513,6 +599,9 @@
+       .heap = heap,
+    };
+
++#ifdef __TAU__
++   list_inithead(&allocator->slabs);
++#endif
+    simple_mtx_init(&allocator->mtx, mtx_plain);
+ }
+
+@@ -525,18 +614,17 @@
+  */
+ void pvr_bo_suballocator_fini(struct pvr_suballocator *allocator)
+ {
++#ifdef __TAU__
++   list_for_each_entry_safe (struct pvr_suballoc_slab, slab, &allocator->slabs, link)
++      pvr_suballoc_slab_destroy(allocator, slab);
++#else
+    pvr_bo_free(allocator->device, allocator->bo);
+    pvr_bo_free(allocator->device, allocator->bo_cached);
++#endif
+
+    simple_mtx_destroy(&allocator->mtx);
+ }
+
+-static inline struct pvr_bo *pvr_bo_get_ref(struct pvr_bo *bo)
+-{
+-   p_atomic_inc(&bo->ref_count);
+-
+-   return bo;
+-}
+
+ /**
+  * \brief Interface to sub-allocate buffer objects.
+@@ -562,7 +650,10 @@
+       &allocator->device->pdevice->dev_info;
+    const uint32_t cache_line_size = pvr_get_slc_cache_line_size(dev_info);
+    struct pvr_suballoc_bo *suballoc_bo;
+-   uint32_t alloc_size, aligned_size;
++#ifndef __TAU__
++   uint32_t alloc_size;
++#endif
++   uint32_t aligned_size;
+    VkResult result;
+
+    suballoc_bo = vk_alloc(&allocator->device->vk.alloc,
+@@ -582,6 +673,15 @@
+
+    simple_mtx_lock(&allocator->mtx);
+
++#ifdef __TAU__
++   result = pvr_suballoc_reserve(allocator, suballoc_bo,
++                                MAX2(aligned_size, cache_line_size), align);
++   if (result != VK_SUCCESS) {
++      simple_mtx_unlock(&allocator->mtx);
++      vk_free(&allocator->device->vk.alloc, suballoc_bo);
++      return result;
++   }
++#else
+    if (allocator->bo) {
+       uint32_t aligned_offset = ALIGN_POT(allocator->next_offset, align);
+
+@@ -642,6 +742,7 @@
+    suballoc_bo->size = aligned_size;
+
+    allocator->next_offset = aligned_size;
++#endif
+
+    if (zero_on_alloc)
+       memset(pvr_bo_suballoc_get_map_addr(suballoc_bo), 0, aligned_size);
+@@ -666,6 +767,19 @@
+
+    simple_mtx_lock(&suballoc_bo->allocator->mtx);
+
++#ifdef __TAU__
++   struct pvr_suballocator *allocator = suballoc_bo->allocator;
++   struct pvr_suballoc_slab *slab = suballoc_bo->slab;
++   util_vma_heap_free(&slab->ranges, suballoc_bo->dev_addr.addr, suballoc_bo->size);
++   pvr_bo_free(allocator->device, suballoc_bo->bo);
++   if (slab->ranges.free_size == slab->bo->bo->size) {
++      /* Keep one empty slab for the next allocation. */
++      if (allocator->empty)
++         pvr_suballoc_slab_destroy(allocator, slab);
++      else
++         allocator->empty = slab;
++   }
++#else
+    if (p_atomic_read(&suballoc_bo->bo->ref_count) == 1 &&
+        !suballoc_bo->allocator->bo_cached) {
+       suballoc_bo->allocator->bo_cached = suballoc_bo->bo;
+@@ -673,6 +787,7 @@
+       pvr_bo_free(suballoc_bo->allocator->device, suballoc_bo->bo);
+    }
+
++#endif
+    simple_mtx_unlock(&suballoc_bo->allocator->mtx);
+
+    vk_free(&suballoc_bo->allocator->device->vk.alloc, suballoc_bo);

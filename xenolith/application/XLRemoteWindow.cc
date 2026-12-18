@@ -203,6 +203,7 @@ void RemoteWindow::acquireFrame(uint64_t frameId, const core::FrameConstraints &
 				msg.addValue(sp::move(frameData));
 			}
 			if (trace) {
+				if (!trace->sent) { trace->sent = sp::platform::nanoclock(ClockType::Monotonic); }
 				msg.addValue(remote::serializeInputTrace(*trace));
 			}
 			conn->sendCborMessage(remote::Domain::Window, toInt(remote::WindowCode::FrameInput),
@@ -598,8 +599,8 @@ void RemoteWindow::handleInputEvents(Vector<core::InputEventData> &&events) {
 			_state = event.window.state;
 		}
 	}
-	// The server asks for a frame after every batch it forwards (AppWindow::handleInputEvents).
-	_frameRequested = true;
+	// Automatic input frames are requested by the window that forwards the batch.
+	_frameRequested |= _automaticInputFrames;
 	if (_client) {
 		_client->handleInputEvents(0, sp::move(events));
 	}

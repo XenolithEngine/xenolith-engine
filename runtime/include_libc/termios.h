@@ -60,7 +60,7 @@ THE SOFTWARE.
 #include <sprt/c/bits/__sprt_def.h>
 #include <sprt/gen/c/cross/__sprt_sysid.h> // pid_t
 
-#if SPRT_WASM || SPRT_WINDOWS || SPRT_EMBOX_USER || SPRT_TAU
+#if SPRT_WASM || SPRT_WINDOWS || SPRT_EMBOX_USER || SPRT_TAU || (SPRT_LINUX && defined(__x86_64__))
 
 typedef unsigned char cc_t;
 typedef unsigned int speed_t;
@@ -187,25 +187,32 @@ struct termios {
 #define TCIOFF 2
 #define TCION  3
 
+#if SPRT_LINUX
+#define __SPRT_TERMIOS_API __SPRT_VISIBLE
+#else
+#define __SPRT_TERMIOS_API SPRT_API
+#endif
+
 __SPRT_BEGIN_DECL
 
-SPRT_API int tcgetattr(int __fd, struct termios *__tio);
-SPRT_API int tcsetattr(int __fd, int __optional_actions, const struct termios *__tio);
-SPRT_API int tcsendbreak(int __fd, int __duration);
-SPRT_API int tcdrain(int __fd);
-SPRT_API int tcflush(int __fd, int __queue_selector);
-SPRT_API int tcflow(int __fd, int __action);
+__SPRT_TERMIOS_API int tcgetattr(int __fd, struct termios *__tio);
+__SPRT_TERMIOS_API int tcsetattr(int __fd, int __optional_actions, const struct termios *__tio);
+__SPRT_TERMIOS_API int tcsendbreak(int __fd, int __duration);
+__SPRT_TERMIOS_API int tcdrain(int __fd);
+__SPRT_TERMIOS_API int tcflush(int __fd, int __queue_selector);
+__SPRT_TERMIOS_API int tcflow(int __fd, int __action);
 
-SPRT_API speed_t cfgetospeed(const struct termios *__tio);
-SPRT_API speed_t cfgetispeed(const struct termios *__tio);
-SPRT_API int cfsetospeed(struct termios *__tio, speed_t __speed);
-SPRT_API int cfsetispeed(struct termios *__tio, speed_t __speed);
-SPRT_API int cfsetspeed(struct termios *__tio, speed_t __speed);
-SPRT_API void cfmakeraw(struct termios *__tio);
+__SPRT_TERMIOS_API speed_t cfgetospeed(const struct termios *__tio);
+__SPRT_TERMIOS_API speed_t cfgetispeed(const struct termios *__tio);
+__SPRT_TERMIOS_API int cfsetospeed(struct termios *__tio, speed_t __speed);
+__SPRT_TERMIOS_API int cfsetispeed(struct termios *__tio, speed_t __speed);
+__SPRT_TERMIOS_API int cfsetspeed(struct termios *__tio, speed_t __speed);
+__SPRT_TERMIOS_API void cfmakeraw(struct termios *__tio);
 
-SPRT_API __SPRT_ID(pid_t) tcgetsid(int __fd);
+__SPRT_TERMIOS_API __SPRT_ID(pid_t) tcgetsid(int __fd);
 
 __SPRT_END_DECL
+#undef __SPRT_TERMIOS_API
 
 #endif // SPRT_WASM || SPRT_WINDOWS || SPRT_EMBOX_USER || SPRT_TAU
 

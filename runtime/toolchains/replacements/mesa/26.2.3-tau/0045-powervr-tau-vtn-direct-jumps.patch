@@ -1,0 +1,13 @@
+--- a/src/compiler/spirv/vtn_private.h
++++ b/src/compiler/spirv/vtn_private.h
+@@ -34,6 +34,10 @@
+ #if defined(__MINGW32__) && !defined(_UCRT)
+   #define vtn_setjmp __builtin_setjmp
+   #define vtn_longjmp __builtin_longjmp
++#elif defined(__TAU__)
++  extern void tau_vtn_longjmp(void *, int) __asm__("longjmp") __attribute__((noreturn));
++  #define vtn_setjmp setjmp
++  #define vtn_longjmp(Buf, Ret) tau_vtn_longjmp((Buf)->__native, Ret)
+ #else
+   #define vtn_setjmp setjmp
+   #define vtn_longjmp longjmp

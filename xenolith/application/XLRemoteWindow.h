@@ -65,6 +65,7 @@ public:
 	virtual void attachRenderQueue(const Rc<core::Queue> &) override;
 
 	virtual void setReadyForNextFrame() override;
+	void setAutomaticInputFrames(bool value) { _automaticInputFrames = value; }
 	virtual void setPreferredFrameInterval(uint64_t intervalUs) override;
 	virtual core::FrameTimingInfo getFrameTiming() const override;
 
@@ -133,6 +134,16 @@ public:
 	virtual void updateLayers(sprt::window::Vector<sprt::window::WindowLayer> &&) override;
 
 	uint64_t getServerId() const { return _id; }
+	bool allowsQueuedImageUpdates(core::DynamicImage *image) const;
+	bool handlesVideoRedraw(core::DynamicImage *image) const;
+	core::ExternalFrameResult acquireExternalFrame(Rc<core::ExternalFrameLease> &,
+			remote::TransportWaitAddress * = nullptr);
+	// Sample the notification before taking an offer so a pending request can arm a wait.
+	core::ExternalFrameResult drawExternalFrame(
+			const Callback<core::ExternalFrameAction(const core::ExternalFrame &)> &,
+			remote::TransportWaitAddress * = nullptr);
+
+	void setVideoInputTrace(core::DynamicImage *, Rc<core::InputTraceBatch> &&);
 
 	SpanView<RemoteQueueInfo> getQueues() const { return _queues; }
 
@@ -147,8 +158,12 @@ public:
 protected:
 	struct ImageState : Ref {
 		Rc<core::DynamicImage> image;
+		Rc<core::InputTraceBatch> trace;
 		uint64_t id = 0;
 		bool busy = false;
+		bool streaming = false;
+		bool redraw = false;
+		unsigned updates = 0;
 	};
 	Map<core::DynamicImage *, Rc<ImageState>> _images;
 	uint64_t _id = 0;
@@ -180,6 +195,7 @@ protected:
 
 	// A ReadyForNextFrame is unanswered: no AcquireFrame and no FrameDeclined since it was sent.
 	bool _frameRequested = false;
+	bool _automaticInputFrames = true;
 
 	uint64_t _textHintsSerial = 0;
 	core::TextInputHints _textHints;

@@ -41,6 +41,9 @@ THE SOFTWARE.
 
 #define ElfW(type) Elf64_##type
 
+#if SPRT_LINUX
+#include <elf.h>
+#else
 #define PT_NULL 0
 #define PT_LOAD 1
 #define PT_DYNAMIC 2
@@ -51,14 +54,16 @@ THE SOFTWARE.
 #define PT_GNU_EH_FRAME 0x6474e550
 #define PT_GNU_RELRO 0x6474e552
 
-__SPRT_BEGIN_DECL
-
 typedef __SPRT_ID(uint64_t) Elf64_Addr;
 typedef __SPRT_ID(uint64_t) Elf64_Off;
 typedef __SPRT_ID(uint16_t) Elf64_Half;
 typedef __SPRT_ID(uint32_t) Elf64_Word;
 typedef __SPRT_ID(uint64_t) Elf64_Xword;
 typedef __SPRT_ID(Elf64_Phdr) Elf64_Phdr;
+
+#endif
+
+__SPRT_BEGIN_DECL
 
 #define dl_phdr_info __SPRT_ID(dl_phdr_info)
 

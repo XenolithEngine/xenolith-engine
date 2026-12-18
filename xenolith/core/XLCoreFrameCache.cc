@@ -38,7 +38,12 @@ void FrameCache::invalidate() {
 	_framebuffers.clear();
 	_imageViews.clear();
 	_renderPasses.clear();
+	_attachments.clear();
 	_images.clear();
+
+	// Retired views can retain the loop even after the active cache is empty.
+	_autorelease.clear();
+	_freezed = false;
 }
 
 Rc<Framebuffer> FrameCache::acquireFramebuffer(const QueuePassData *data,

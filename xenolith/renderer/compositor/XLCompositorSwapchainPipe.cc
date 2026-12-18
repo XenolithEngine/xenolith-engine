@@ -29,6 +29,7 @@
 #include "XLCoreFrameRequest.h"
 #include "XLCoreFrameRequestProxy.h"
 #include "XLCorePresentationFrame.h"
+#include "XLCoreComposeTrace.h"
 
 #if MODULE_XENOLITH_RENDERER_COMPOSITOR_SOFT
 #include "XLCompositorSoftPass.h"
@@ -52,30 +53,62 @@ bool PipeRenderClient::init(SwapchainDisplayPipe *pipe, Rc<core::Queue> &&queue)
 	return true;
 }
 
-void PipeRenderClient::invalidate() { _pipe = nullptr; }
+void PipeRenderClient::invalidate() {
+	_nextInput = nullptr;
+	_pipe = nullptr;
+}
 
-void PipeRenderClient::acquireFrame(uint64_t, NotNull<core::FrameRequestProxy> proxy,
-		Function<void(bool)> &&cb) {
-	auto pipe = _pipe;
-	if (!pipe) {
-		// The queue is never selected, so the frame drops itself.
-		cb(false);
-		return;
-	}
-
-	auto &snapshot = pipe->getSnapshot();
-
+Rc<PlaneSetInput> PipeRenderClient::collectPlanes() const {
+	const auto begin = core::composeClock();
+	auto &snapshot = _pipe->getSnapshot();
 	auto input = Rc<PlaneSetInput>::alloc();
 	input->background = snapshot->background;
 	input->snapshot = snapshot->serial;
+	input->collectBegin = begin;
+	input->planes.reserve(snapshot->planes.size());
 	for (auto &it : snapshot->planes) {
-		// Before its first frame a plane shows nothing, and the background shows through.
 		if (auto frame = it.plane->getSource()->getLatest()) {
 			input->planes.emplace_back(PlaneInput{sp::move(frame), it.state.src, it.state.dst,
 				it.state.alpha, it.state.blend, it.plane->getId(), it.plane->getSource()});
 		}
 	}
+	input->collectEnd = begin ? core::composeClock() : 0;
+	return input;
+}
 
+Rc<PlaneSetInput> PipeRenderClient::prepareNextFrame() { return _nextInput = collectPlanes(); }
+
+void PipeRenderClient::requestPreparedFrame(AppWindow &window) {
+	auto input = sp::move(_nextInput);
+	if (!input || input->snapshot != _pipe->getSnapshot()->serial) {
+		input = collectPlanes();
+	}
+	const auto extent = _pipe->getExtent();
+	window.setPreparedFrame([self = Rc<PipeRenderClient>(this), app = Rc<ServerAppThread>(_pipe->getApplication()),
+			input = sp::move(input), extent](core::PresentationFrame &frame) mutable {
+		const auto &size = frame.getFrameConstraints().extent;
+		if (size.width != extent.width || size.height != extent.height) { return false; }
+		const auto order = frame.getFrameOrder();
+		auto request = frame.getRequest();
+		request->setQueue(self->_queue);
+		if (!request->addInput(self->_planeSet, Rc<PlaneSetInput>(input))) { return false; }
+		core::composeMark(order, core::ComposeMark::Input);
+		app->performOnAppThread([self, order, input = sp::move(input)] {
+			if (self->_pipe) { self->_pipe->handleHostFrameAcquired(order, *input); }
+		}, self);
+		return true;
+	});
+}
+
+void PipeRenderClient::acquireFrame(uint64_t, NotNull<core::FrameRequestProxy> proxy,
+		Function<void(bool)> &&cb) {
+	auto pipe = _pipe;
+	if (!pipe) {
+		cb(false);
+		return;
+	}
+
+	auto input = collectPlanes();
 	proxy->selectQueue(_queue);
 
 	// The window always wraps its request in a LocalFrameRequestProxy. Inputs are added on the gapi
@@ -86,8 +119,11 @@ void PipeRenderClient::acquireFrame(uint64_t, NotNull<core::FrameRequestProxy> p
 		pipe->handleHostFrameAcquired(presentation->getFrameOrder(), *input);
 	}
 	if (auto loop = pipe->getApplication()->getGlLoop()) {
-		loop->performOnThread([request, attachment = _planeSet, input]() mutable {
+		loop->performOnThread([request, attachment = _planeSet, input = sp::move(input)]() mutable {
 			request->addInput(attachment, sp::move(input));
+			if (auto frame = request->getPresentationFrame()) {
+				core::composeMark(frame->getFrameOrder(), core::ComposeMark::Input);
+			}
 		}, this);
 	}
 
@@ -147,6 +183,7 @@ Status SwapchainDisplayPipe::attach(Function<void(Status)> &&cb) {
 #if MODULE_XENOLITH_RENDERER_COMPOSITOR_SOFT
 	if (!built && loop->getInstance()->getApi() == core::InstanceApi::Software) {
 		built = soft::CompositorPass::makeRenderQueue(builder, info);
+		caps.scaling = true;
 	}
 #endif
 
@@ -223,6 +260,15 @@ Extent2 SwapchainDisplayPipe::getExtent() const {
 	return Extent2(extent.width, extent.height);
 }
 
-void SwapchainDisplayPipe::requestHostFrame() { _host->setReadyForNextFrame(); }
+void SwapchainDisplayPipe::requestHostFrame() {
+#if SPRT_TAU
+	if (_client && (_client->hasPreparedFrame()
+			|| (tau_wm_compose_prepared && tau_wm_compose_prepared()))) {
+		_client->requestPreparedFrame(*_host);
+		return;
+	}
+#endif
+	_host->setReadyForNextFrame();
+}
 
 } // namespace stappler::xenolith::compositor

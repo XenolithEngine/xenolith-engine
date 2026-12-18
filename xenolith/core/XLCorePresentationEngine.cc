@@ -33,6 +33,10 @@
 #include <sprt/runtime/dispatch/looper.h>
 #include <sprt/runtime/dispatch/handle.h>
 
+#if SPRT_TAU
+extern "C" void tau_wm_compose_present(uint64_t order, bool begin) __attribute__((weak));
+#endif
+
 #define XL_COREPRESENT_DEBUG 0
 #ifndef XL_VKAPI_LOG
 #define XL_VKAPI_LOG(...)
@@ -440,15 +444,14 @@ void PresentationEngine::presentWithQueue(DeviceQueue *queue, NotNull<Presentati
 			request ? request->getDamageState().get() : nullptr,
 			Extent2(_constraints.extent.width, _constraints.extent.height), damage);
 
-	if (auto own = request ? request->getPresentDamage() : nullptr) {
+	const auto own = request ? request->getPresentDamage() : nullptr;
+	if (own) {
 		partial = !own->full && own->base != 0 && own->base == _ownDamageSerial
 				&& _ownDamageSwapchain == _swapchain->getSerial();
 		damage.clear();
 		if (partial) {
 			damage = own->rects;
 		}
-		_ownDamageSwapchain = _swapchain->getSerial();
-		_ownDamageSerial = own->serial;
 	}
 
 	bool unchanged = partial && damage.empty();
@@ -475,10 +478,24 @@ void PresentationEngine::presentWithQueue(DeviceQueue *queue, NotNull<Presentati
 
 	core::PresentInfo presentInfo{presentWindow, partial ? makeSpanView(damage) : SpanView<URect>(),
 		request ? request->getContentClock() : 0, unchanged,
-		frame->hasFlag(PresentationFrame::Remote), request ? request->getInputTrace() : nullptr};
+		frame->hasFlag(PresentationFrame::Remote), request ? request->getInputTrace() : nullptr,
+		request ? request->getVideoSerial() : 0};
 
 	auto clock = sp::platform::clock(ClockType::Monotonic);
+#if SPRT_TAU
+	const bool traceCompose = tau_wm_compose_present && request && request->getQueue()->getName() == "Compositor";
+	if (traceCompose) { tau_wm_compose_present(frame->getFrameOrder(), true); }
+#endif
 	auto res = _swapchain->present(queue, image, presentInfo);
+#if SPRT_TAU
+	if (traceCompose) { tau_wm_compose_present(frame->getFrameOrder(), false); }
+#endif
+	if (own && (res == Status::Ok || res == Status::Suboptimal)) {
+		_ownDamageSwapchain = _swapchain->getSerial();
+		_ownDamageSerial = own->serial;
+	} else {
+		_ownDamageSerial = 0;
+	}
 #if XL_FRAME_ACCOUNT
 	// Closes the timeline here, not in the backend swapchain, so the mark is the same point on
 	// every backend.
@@ -790,20 +807,24 @@ void PresentationEngine::scheduleFrameDeadline(NotNull<PresentationFrame> frame)
 		return; // no deadline by default
 	}
 	auto now = sp::platform::clock(ClockType::Monotonic);
-	auto timeout = (deadline > now) ? (deadline - now) : 0;
+	// The looper requires a positive delay. Defer an expired request to avoid
+	// invalidating the frame inside its submission.
+	auto timeout = (deadline > now) ? (deadline - now) : 1;
 
 	auto handle = _loop->getLooper()->schedule(TimeInterval::microseconds(timeout),
 			[this, frame = Rc<PresentationFrame>(frame)](sprt::dispatch::Handle *, bool success) {
-		// erase before invalidate so the resulting handleFrameInvalidated finds nothing to cancel
-		_frameDeadlines.erase(frame.get());
 		if (success) {
+			// Invalidation re-enters cancelFrameDeadline.
+			_frameDeadlines.erase(frame.get());
 			log::source().warn("core::PresentationEngine", "Frame ", frame->getFrameOrder(),
 					" deadline reached; cancelling (stuck waiting for input/dependencies)");
 			frame->invalidate();
 		}
 	}, this);
 
-	_frameDeadlines.emplace(frame.get(), sp::move(handle));
+	if (handle) {
+		_frameDeadlines.emplace(frame.get(), sp::move(handle));
+	}
 }
 
 void PresentationEngine::cancelFrameDeadline(NotNull<PresentationFrame> frame) {

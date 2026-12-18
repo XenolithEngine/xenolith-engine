@@ -11,7 +11,7 @@ Stage `basic` (M8, M9), soft or Vulkan backend:
    host frames + 1) nor the vblank rate, and the paused plane draws nothing; screenshots of the
    animated plane all arrive while the host keeps composing (on Vulkan a screenshot takes the
    plane's frame alone, so the compositor waits for it);
-4. caps: a plane scaled on commit is refused and nothing changes; a plane at alpha 0.5 blends
+4. caps: scaling samples the source, a zero width is refused, and alpha 0.5 blends
    over the background;
 5. pause and resume: a paused plane is minimized, draws nothing and shows the background;
    resumed, it draws again and the host shows it;
@@ -298,10 +298,21 @@ def run_basic(server_bin, client_bin, gapi):
 
         # 4. caps
         r = s.invoke("wm-plane", plane=top["id"], dst=[0, 0, 400, 300])
+        check("caps: a scaled plane is accepted", r.get("ok") is True, r)
+        host_frame(s)
+        scaled = host_shot(s)
+        source = plane_shot(s, top["window"])
+        check("caps: half-size output samples every other source pixel",
+                scaled is not None and source is not None and all(
+                    abs(a - b) <= 1 for y in range(0, 300, 7) for x in range(0, 400, 7)
+                    for a, b in zip(scaled.getpixel((x, y)), source.getpixel((2*x, 2*y)))))
+        r = s.invoke("wm-plane", plane=top["id"], dst=[0, 0, 0, 300])
         after = plane_by_app(state(s), "app2")
-        check("caps: a scaled plane is refused", r.get("ok") is False, r)
-        check("caps: a refused commit changes nothing", after.get("dst") == [0, 0, 800, 600],
+        check("caps: a zero-width plane is refused", r.get("ok") is False, r)
+        check("caps: a refused commit changes nothing", after.get("dst") == [0, 0, 400, 300],
                 after.get("dst"))
+        r = s.invoke("wm-plane", plane=top["id"], dst=[0, 0, 800, 600])
+        check("caps: full size is restored", r.get("ok") is True, r)
 
         host_frame(s)
         opaque = host_shot(s)

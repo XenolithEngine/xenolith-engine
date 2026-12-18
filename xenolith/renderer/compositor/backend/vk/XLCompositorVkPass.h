@@ -24,7 +24,7 @@
 #ifndef XENOLITH_RENDERER_COMPOSITOR_BACKEND_VK_XLCOMPOSITORVKPASS_H_
 #define XENOLITH_RENDERER_COMPOSITOR_BACKEND_VK_XLCOMPOSITORVKPASS_H_
 
-#include "XLCompositorQueue.h"
+#include "XLCompositorDamage.h"
 #include "XLCompositorPipe.h"
 
 #if MODULE_XENOLITH_RENDERER_COMPOSITOR_VK
@@ -84,11 +84,15 @@ protected:
 	struct Plane {
 		Rc<core::PlaneFrame> frame;
 		Rc<core::ImageView> view;
-		// A frame whose image is not Sampled (a display scans it out as it is) is sampled from a
+		// A scanout image or an image without Sampled usage is copied into a
 		// copy, made by the pass before it draws.
 		Rc<xvk::Image> shadow;
+		uint64_t uploadSerial = 0;
+		bool shadowCopied = false;
 		URect dst; // clipped to the output
 		UVec2 srcOrigin;
+		UVec4 scale;
+		IVec2 origin;
 		float alpha = 1.0f;
 		PlaneBlend blend = PlaneBlend::Opaque;
 	};
@@ -96,6 +100,7 @@ protected:
 	virtual Vector<const core::CommandBuffer *> doPrepareCommands(core::FrameHandle &) override;
 	virtual void doComplete(core::FrameQueue &, Function<void(bool)> &&, bool) override;
 
+	void preparePartialRedraw(core::FrameQueue &) override;
 	bool prepareLocked(core::FrameQueue &);
 	void collectPlanes(const PlaneSetInput &, const Extent2 &output);
 
@@ -104,6 +109,9 @@ protected:
 	Function<void(bool)> _onLocked;
 	Color4F _background = Color4F::BLACK;
 	Extent2 _extent;
+	Vector<URect> _offscreenDamage;
+	uint64_t _damageSwapchain = 0;
+	uint32_t _damageSlot = 0;
 	uint32_t _pendingLocks = 0;
 	bool _lockDeferred = false;
 	bool _finalized = false;
@@ -111,7 +119,7 @@ protected:
 
 class SP_PUBLIC CompositorPass : public core::QueuePassTyped<CompositorPassHandle, xvk::QueuePass> {
 public:
-	static constexpr uint32_t MaxPlanes = 8;
+	static constexpr uint32_t MaxPlanes = 16;
 
 	static bool makeRenderQueue(core::Queue::Builder &, const CompositorQueueInfo &);
 	static PlaneCaps getCaps();
@@ -123,6 +131,8 @@ public:
 
 	const core::AttachmentData *getOutput() const { return _output; }
 	const core::AttachmentData *getPlaneSet() const { return _planeSet; }
+	bool isOffscreen() const { return _offscreen; }
+	CompositorDamage &getDamage() { return _damage; }
 
 	// Nearest, clamped: the planes are copied 1:1. Made on the first frame, on the loop thread.
 	const Rc<core::Sampler> &acquireSampler(xvk::Device &);
@@ -133,6 +143,8 @@ protected:
 	const core::AttachmentData *_output = nullptr;
 	const core::AttachmentData *_planeSet = nullptr;
 	Rc<core::Sampler> _sampler;
+	CompositorDamage _damage;
+	bool _offscreen = false;
 };
 
 } // namespace stappler::xenolith::compositor::vk

@@ -24,6 +24,7 @@ STAGE0_ZLIB := $(STAGE0_SYSROOT)/lib/z.lib
 STAGE0_LIBXML2 := $(STAGE0_SYSROOT)/lib/libxml2s.lib
 STAGE0_CLANG_CC := $(STAGE0_SYSROOT)/bin/clang.exe
 STAGE0_CLANG_CXX := $(STAGE0_SYSROOT)/bin/clang++.exe
+STAGE0_OBJDUMP := $(STAGE0_SYSROOT)/bin/llvm-objdump.exe
 STAGE0_MAKE_EXE := $(STAGE0_SYSROOT)/bin/make.exe
 STAGE0_GLSLANG := $(STAGE0_SYSROOT)/bin/glslang.exe
 
@@ -235,7 +236,7 @@ STAGE0_BUILD_LIBXML2 := cmake -G "Ninja" \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_INSTALL_PREFIX=$(abspath $(STAGE0_SYSROOT))
 
-$(STAGE0_LIBXML2): $(ZLIB_DIR) $(STAGE0_HOST_TOOLCHAIN_CMAKE)
+$(STAGE0_LIBXML2): $(LIBXML2_DIR) $(STAGE0_HOST_TOOLCHAIN_CMAKE)
 	@echo "Build STAGE0_LIBXML2 $(STAGE0_LIBXML2)"
 	$(call rule_rm,build/libxml2)
 	$(STAGE0_BUILD_LIBXML2)
@@ -330,7 +331,7 @@ STAGE0_BUILD_CC := cmake \
 	-DCMAKE_CXX_STANDARD=20 \
 	-DCMAKE_INSTALL_PREFIX=$(abspath $(STAGE0_SYSROOT))
 
-$(STAGE0_CLANG_CC): $(STAGE0_HOSTCXX_TOOLCHAIN_CMAKE)
+$(STAGE0_CLANG_CC): $(STAGE0_HOSTCXX_TOOLCHAIN_CMAKE) $(STAGE0_ZLIB) $(STAGE0_LIBXML2)
 	@echo "Build STAGE0_CLANG_CC $(STAGE0_CLANG_CC)"
 	-chmod -R u+rwX build/llvm_stage0 2>/dev/null
 	$(call rule_rm,build/llvm_stage0)
@@ -342,6 +343,12 @@ ifeq ($(STAGE0_TESTS),1)
 endif
 	cmake --install build/llvm_stage0
 	touch $(STAGE0_CLANG_CC)
+
+$(STAGE0_OBJDUMP): $(STAGE0_CLANG_CC)
+	cmake --build build/llvm_stage0 --target llvm-objdump
+	cmake --install build/llvm_stage0 --component llvm-objdump
+	test -s $@
+	touch $@
 
 #
 # Vulkan/SPIR-V

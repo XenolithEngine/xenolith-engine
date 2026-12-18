@@ -78,7 +78,7 @@ OUT_SYSROOT := ../$(SP_ARCH_CLANG)
 
 include stage0.mk
 
-$(OUT_SYSROOT)/release: $(MAKE_SRC_EXE) $(STAGE0_CLANG_CC) $(STAGE0_GLSLANG)
+$(OUT_SYSROOT)/release: $(MAKE_SRC_EXE) $(STAGE0_CLANG_CC) $(STAGE0_OBJDUMP) $(STAGE0_GLSLANG) $(LOCAL_MAKEFILE)
 	$(call rule_rm,$(OUT_SYSROOT))
 	$(call rule_mkdir,$(OUT_SYSROOT))
 	$(call rule_mkdir,$(OUT_SYSROOT)/lib)
@@ -92,6 +92,7 @@ $(OUT_SYSROOT)/release: $(MAKE_SRC_EXE) $(STAGE0_CLANG_CC) $(STAGE0_GLSLANG)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/llvm-ar.exe,$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/llvm-lib.exe,$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/llvm-rc.exe,$(OUT_SYSROOT)/bin)
+	$(call rule_cp,$(STAGE0_OBJDUMP),$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/lldb.exe,$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/lldb-dap.exe,$(OUT_SYSROOT)/bin)
 	$(call rule_cp,$(STAGE0_SYSROOT)/bin/LTO.dll,$(OUT_SYSROOT)/bin)
@@ -102,7 +103,7 @@ $(OUT_SYSROOT)/release: $(MAKE_SRC_EXE) $(STAGE0_CLANG_CC) $(STAGE0_GLSLANG)
 #	$(call rule_cpr,$(STAGE0_SYSROOT)/include,$(OUT_SYSROOT))
 	Set-Content  -Encoding UTF8 -Path "$@" -Value '$(GIT_TAG)' | Out-Null
 
-$(OUT_SYSROOT)/host.mk: $(lastword $(MAKEFILE_LIST))
+$(OUT_SYSROOT)/host.mk: $(LOCAL_MAKEFILE) $(OUT_SYSROOT)/release
 	Set-Content  -Encoding UTF8 -Path "$@" -Value 'HOST_ROOT := $$(patsubst %/,%,$$(dir $$(lastword $$(MAKEFILE_LIST))))' | Out-Null
 	Add-Content  -Encoding UTF8 -Path "$@" -Value 'HOST_BINDIR := $$(HOST_ROOT)/bin' | Out-Null
 	Add-Content  -Encoding UTF8 -Path "$@" -Value 'HOST_CC := $$(HOST_BINDIR)/clang.exe' | Out-Null

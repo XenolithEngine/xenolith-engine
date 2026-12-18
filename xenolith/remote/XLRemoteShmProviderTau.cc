@@ -35,6 +35,41 @@ namespace {
 
 static constexpr size_t kShmTauMaxBlock = 2u << 20;
 
+class TauExternalFrameLease final : public core::ExternalFrameLease {
+public:
+	bool init(Rc<ShmBlockMemory> owner, __sprt_tau_wm_block *block, __sprt_tau_wm_frame frame) {
+		_owner = sp::move(owner);
+		_block = block;
+		_frame = frame;
+		_view = {static_cast<uint8_t *>(frame.pixels), {frame.width, frame.height},
+			{frame.x, frame.y, frame.content_width, frame.content_height}, frame.stride,
+			core::ImageFormat::B8G8R8A8_UNORM, frame.serial, frame.generation, frame.slot};
+		return true;
+	}
+
+	~TauExternalFrameLease() override { (void)finish(core::ExternalFrameAction::Cancel); }
+
+	const core::ExternalFrame &getFrame() const override { return _view; }
+	uint32_t getWriteCapability() const override { return _frame.region; }
+
+	core::ExternalFrameResult finish(core::ExternalFrameAction action) override {
+		using Result = core::ExternalFrameResult;
+		if (!_frame.pixels) {
+			return Result::Lost;
+		}
+		auto status = __sprt_tau_wm_frame_finish(
+				_block, &_frame, action == core::ExternalFrameAction::Submit);
+		_view = {};
+		return status == 0 ? Result::Finished : Result::Lost;
+	}
+
+private:
+	Rc<ShmBlockMemory> _owner;
+	__sprt_tau_wm_block *_block = nullptr;
+	__sprt_tau_wm_frame _frame{};
+	core::ExternalFrame _view{};
+};
+
 class TauShmBlock : public ShmBlockMemory {
 public:
 	virtual ~TauShmBlock() {
@@ -64,11 +99,31 @@ public:
 		return {_wake, sprt::_atomic::loadSeq(_wake)};
 	}
 
+	void enableDirectFrames() { _direct = true; }
+
+	core::ExternalFrameResult acquireExternalFrame(
+			Rc<core::ExternalFrameLease> &lease) override {
+		using Result = core::ExternalFrameResult;
+		if (!_direct) {
+			return Result::Unsupported;
+		}
+		__sprt_tau_wm_frame frame{};
+		switch (__sprt_tau_wm_frame_request(_block, &frame)) {
+		case 0: break;
+		case -__SPRT_TAU_EAGAIN: return Result::Pending;
+		case -__SPRT_TAU_ENOTSUP: return Result::Unsupported;
+		default: return Result::Lost;
+		}
+		lease = Rc<TauExternalFrameLease>::create(Rc<ShmBlockMemory>(this), _block, frame);
+		return Result::Finished;
+	}
+
 	uint64_t getPeer() const { return _peer; }
 
 protected:
 	__sprt_tau_wm_block *_block = nullptr;
 	uint64_t _peer = 0;
+	bool _direct = false;
 	uint32_t *_wake = nullptr;
 };
 
@@ -100,6 +155,7 @@ public:
 				PeerIdentity peer;
 				peer.authenticated = true;
 				peer.pid = int64_t(memory->getPeer());
+				peer.tauWmConnection = __sprt_tau_wm_connection_id(block);
 				peer.description = toString("shm:tau-module=", peer.pid);
 				cb(Rc<ShmBlockMemory>(memory.get()), sp::move(peer));
 			}
@@ -131,7 +187,8 @@ public:
 
 	virtual Rc<ShmBlockMemory> connect(const Address &addr, const ShmBlockConfig &config,
 			PeerIdentity &peer) override {
-		if (addr.path != "tau.wm") {
+		const bool direct = addr.path == "tau.wm.direct";
+		if (!direct && addr.path != "tau.wm") {
 			return nullptr;
 		}
 		auto size = ShmBlock::computeSize(config);
@@ -151,7 +208,7 @@ public:
 			log::source().error("remote::shm", "Tau block format failed");
 			return nullptr;
 		}
-		auto posted = __sprt_tau_wm_post(block);
+		auto posted = direct ? __sprt_tau_wm_post_direct(block) : __sprt_tau_wm_post(block);
 		if (posted != 0) {
 			if (posted != -__SPRT_TAU_ENOENT && posted != -__SPRT_TAU_ECONNRESET
 					&& posted != -__SPRT_TAU_EBUSY) {
@@ -160,7 +217,10 @@ public:
 			return nullptr;
 		}
 		peer.authenticated = true;
-		peer.description = "shm:tau.wm (root registry)";
+		if (direct) {
+			memory->enableDirectFrames();
+		}
+		peer.description = direct ? "shm:tau.wm.direct (root registry)" : "shm:tau.wm (root registry)";
 		return memory;
 	}
 };

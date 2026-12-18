@@ -60,6 +60,7 @@ static const TestEntry s_testList[] = {
 	{"shm-local", &stappler::xenolith::remote::performShmLocalTests},
 	{"handshake", &stappler::xenolith::remote::performHandshakeTests},
 	{"replytable", &stappler::xenolith::remote::performReplyTableTests},
+	{"block-transfer", &stappler::xenolith::remote::performBlockTransferTests},
 	{"bearerkeys", &stappler::xenolith::remote::performBearerKeyTests},
 	{"ownership", &stappler::xenolith::remote::performOwnershipTests},
 	{"dependency", &stappler::xenolith::remote::performDependencyTests},

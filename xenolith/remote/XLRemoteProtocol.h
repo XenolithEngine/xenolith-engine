@@ -257,7 +257,14 @@ enum class WindowCode {
 	CompileImage = 21, // Owned-window RGBA8 image, returning a stable image handle.
 	UpdateImage = 22, // Same extent and handle; reply completes the upload.
 	ReleaseImage = 23, // Retire a handle; outstanding rendering retains its resources.
+	UpdateImageRaw = 24, // Big-endian window id, image id and extent, then RGBA8 bytes.
+	UpdateImageRawTrace = 25, // Raw image update followed by a bounded CBOR input trace.
 };
+
+constexpr bool isVideoUpdateCode(WindowCode code) {
+	return code == WindowCode::UpdateImage || code == WindowCode::UpdateImageRaw
+			|| code == WindowCode::UpdateImageRawTrace;
+}
 
 // Every WindowCode has a handler on the side that receives it; see the note on codeBit.
 constexpr uint64_t kSupportedWindowCodes = codeBit(WindowCode::CompileQueue)
@@ -272,7 +279,8 @@ constexpr uint64_t kSupportedWindowCodes = codeBit(WindowCode::CompileQueue)
 		| codeBit(WindowCode::FrameDataReset) | codeBit(WindowCode::CompileResource)
 		| codeBit(WindowCode::TextInputHints) | codeBit(WindowCode::TextInputOcclusion)
 		| codeBit(WindowCode::CompileImage) | codeBit(WindowCode::UpdateImage)
-		| codeBit(WindowCode::ReleaseImage);
+		| codeBit(WindowCode::ReleaseImage) | codeBit(WindowCode::UpdateImageRaw)
+		| codeBit(WindowCode::UpdateImageRawTrace);
 
 
 // Operations carried by WindowCode::TextInputControl.
@@ -317,7 +325,11 @@ enum class WindowError : uint8_t {
 //   Unavailable(notification) -- receiver: it can no longer hold the blob (eviction, even after a
 //             Release race); the sender must stop referencing that id.
 //   Cancel    (notification) -- sender: it is abandoning a transfer still in flight; the receiver
-//             drops the partial buffer. The mirror image of Unavailable, for the other end.
+//             drops the undelivered buffer. The mirror image of Unavailable, for the other end.
+//
+// Screenshot Announce can request deliverOnRelease. When the receiver echoes it in the reply,
+// Complete acknowledges the bytes, Release publishes the capture, and Cancel discards it even
+// after all packets arrived. Without the echo the last packet completes delivery.
 enum class DataCode : uint8_t {
 	Announce = 0,
 	Packet = 1,

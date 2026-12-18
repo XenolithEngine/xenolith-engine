@@ -60,6 +60,7 @@ struct SP_PUBLIC PresentInfo {
 	bool unchanged = false;
 	bool remote = false;
 	Rc<InputTraceBatch> inputTrace;
+	uint64_t videoSerial = 0;
 };
 
 // Turns "current frame vs a stored snapshot of what was drawn" into a list of damaged rectangles.
@@ -176,7 +177,6 @@ public:
 	// such family at all, so its pseudo-swapchain answers false and the presentation engine skips
 	// the acquisition entirely.
 	virtual bool isPresentQueueRequired() const { return true; }
-
 	SwapchainDamage &getDamage() { return _damage; }
 	virtual void invalidateImage(const ImageStorage *, bool release) = 0;
 	virtual void invalidateImage(uint32_t, bool release) = 0;

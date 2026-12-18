@@ -689,9 +689,8 @@ void Context::handleDidDestroy() { log::source().info("Context", "handleDidDestr
 void Context::handleWillStop() {
 	log::source().info("Context", "handleWillStop");
 	if (_running) {
-		for (auto &it : _components) { it.second->handleStop(this); }
-
 		_running = false;
+		for (auto &it : _components) { it.second->handleStop(this); }
 	}
 }
 
@@ -800,18 +799,22 @@ bool Context::configureWindow(NotNull<WindowInfo> w) {
 
 void Context::createWindow(Rc<WindowInfo> &&info, Function<void(Status, StringView)> &&complete) {
 	performOnThread([this, info = move(info), complete = move(complete)]() mutable {
-		// Keep our own reference: the controller moves the argument away, but we still need the
-		// final id for the completion, and the payload back if creation failed.
-		auto status = _controller->createWindow(Rc<WindowInfo>(info));
+		auto app = _application;
+		if (!app) { return; }
+		// Window requests already queued on the context thread can outlive its running state.
+		auto status = _running && _controller ? _controller->createWindow(Rc<WindowInfo>(info))
+				: Status::ErrorCancelled;
 		if (status != Status::Ok) {
-			log::source().error("Context",
-					"Fail to create native window: ", sprt::status::getStatusName(status));
+			if (status != Status::ErrorCancelled) {
+				log::source().error("Context",
+						"Fail to create native window: ", sprt::status::getStatusName(status));
+			}
 
 			// This frame holds the last reference to an app-thread payload that may own scene-graph
 			// objects. Do not release it here: hand it back so its close callback answers the
 			// opener.
 			if (auto payload = info->takeAppData()) {
-				_application->performOnAppThread([payload = move(payload)]() mutable {
+				app->performOnAppThread([payload = move(payload)]() mutable {
 					if (auto sceneInfo = dynamic_cast<WindowSceneInfo *>(payload.get())) {
 						sceneInfo->fireClose();
 					}
@@ -822,7 +825,7 @@ void Context::createWindow(Rc<WindowInfo> &&info, Function<void(Status, StringVi
 
 		if (complete) {
 			auto id = status == Status::Ok ? info->id : String();
-			_application->performOnAppThread(
+			app->performOnAppThread(
 					[complete = move(complete), status, id = move(id)]() mutable {
 				complete(status, id);
 			}, this);
@@ -1105,7 +1108,7 @@ Rc<ServerAppThread> Context::makeAppThread() {
 }
 
 Rc<AppWindow> Context::makeAppWindow(NotNull<NativeWindow> w) {
-	return Rc<AppWindow>::create(this, _application, w);
+	return _application ? Rc<AppWindow>::create(this, _application, w) : Rc<AppWindow>();
 }
 
 void Context::initializeComponent(NotNull<ContextComponent> comp) { }

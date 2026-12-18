@@ -1,0 +1,30 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau_sync.c b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+--- a/src/imagination/vulkan/winsys/pvr_tau_sync.c
++++ b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+@@ -14,3 +14,4 @@ static VkResult tau_sync_init(struct vk_device *device, struct vk_sync *base, ui
+ {
++   fprintf(stderr, "PowerVR Tau sync init=%p\n", (void *)base);
+    struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
+    if (mtx_init(&sync->lock, mtx_plain) != thrd_success)
+@@ -22,3 +23,4 @@ static VkResult tau_sync_init(struct vk_device *device, struct vk_sync *base, ui
+    sync->signaled = initial != 0;
++   fprintf(stderr, "PowerVR Tau sync initialized=%p\n", (void *)base);
+    return VK_SUCCESS;
+ }
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -404,9 +404,11 @@ static VkResult pvr_process_transfer_cmds(struct pvr_device *device,
+    struct vk_sync *sync;
+    VkResult result;
+ 
++   fprintf(stderr, "PowerVR queue transfer sync create\n");
+    result = vk_sync_create(&device->vk,
+                            &device->pdevice->ws->syncobj_type,
+                            0U,
+                            0UL,
+                            &sync);
++   fprintf(stderr, "PowerVR queue transfer sync created result=%d\n", result);
+    if (result != VK_SUCCESS)
+      return result;
+ 

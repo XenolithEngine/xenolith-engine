@@ -78,7 +78,7 @@ public:
 	bool init(const vk::Instance *instance, DeviceInfo &&, const Features &,
 			const Vector<StringView> &);
 
-	const Instance *getInstance() const { return _vkInstance; }
+	const Instance *getInstance() const { return _vkInstance.get(); }
 	VkDevice getDevice() const { return _device; }
 	VkPhysicalDevice getPhysicalDevice() const;
 
@@ -169,15 +169,16 @@ private:
 	using core::Device::init;
 
 	void doImageTransfer(const Loop &loop, const Rc<core::DynamicImage> &, Bytes &&, bool isUpdate,
-			Function<void(bool)> &&);
+			Function<void(bool)> &&, bool fenced = false, bool stageForComposition = false);
 
 	friend class DeviceQueue;
+	friend class Loop;
 
 	bool setup(const Instance *instance, VkPhysicalDevice p, const Properties &prop,
 			const Vector<core::DeviceQueueFamily> &queueFamilies, const Features &features,
 			const Vector<StringView> &requiredExtension);
 
-	const vk::Instance *_vkInstance = nullptr;
+	Rc<vk::Instance> _vkInstance;
 	DeviceTable *_table = nullptr;
 #if VK_HOOK_DEBUG
 	const DeviceTable *_original = nullptr;
@@ -198,6 +199,8 @@ private:
 
 	sprt::condition_variable _resourceQueueCond;
 	sprt::mutex _queueMutex;
+	sprt::mutex _videoTransferMutex;
+	Vector<Rc<Buffer>> _videoTransferBuffers;
 	sprt::atomic<uint8_t> _testFault = 0;
 	sprt::atomic<bool> _fenceExport = true;
 	sprt::atomic<uint64_t> _exportedFences = 0;

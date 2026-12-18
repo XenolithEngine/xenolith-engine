@@ -90,6 +90,8 @@ public:
 
 	// All inputs for a frame were submitted; stop routing further input for it.
 	void handleFrameCommit(uint64_t frameId);
+	void requestVideoReplay(uint64_t windowId);
+	void invalidateVideoReplay(uint64_t windowId);
 
 	/* Cancel every frame this client is too late with, and tell the caller whether it has been late
 	once too often.
@@ -154,8 +156,21 @@ protected:
 		// its own timer for the same moment (FrameRequest::setDeadline); this one is what lets the
 		// server notice, count it and let the window go on.
 		uint64_t inputDeadline = 0;
+		Vector<const core::AttachmentData *> replayAttachments;
+		Rc<core::AttachmentInputData> replayInput;
+		unsigned inputMessages = 0;
 	};
 	Map<uint64_t, PendingFrame> _pendingFrames;
+	struct VideoReplay {
+		Rc<core::Queue> queue;
+		core::FrameConstraints constraints;
+		Vector<const core::AttachmentData *> attachments;
+		Rc<core::AttachmentInputData> input;
+	};
+	VideoReplay _videoReplay;
+	uint64_t _videoReplayWindow = 0, _videoReplayAfter = 0;
+	unsigned _videoReplayFrames = 0;
+	bool _videoReplayRequested = false;
 
 	// Client-minted material dependency ids -> server-local events signalled by the forwarded
 	// compile. Reconciled in handleFrameInput.

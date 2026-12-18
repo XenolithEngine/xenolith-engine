@@ -76,6 +76,7 @@ struct SP_PUBLIC PlaneState {
 	bool enabled = false;
 	bool focusable = true;
 	Vector<IRect> inputRegion; // empty: the whole dst
+	bool inputPassthrough = false;
 };
 
 class SP_PUBLIC DisplayPlane : public Ref {

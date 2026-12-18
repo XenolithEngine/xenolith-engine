@@ -903,8 +903,11 @@ overflow:
 	return -1;
 }
 
+extern "C" thread_local const char *__sprt_stdio_active_fmt = nullptr;
+
 // printf core parameterised by the decimal-point radix (resolved once per call).
 static int __vfprintf_l(FILE *__restrict f, const char *__restrict fmt, va_list ap, sprt::__numeric_fmt nf) {
+	__sprt_stdio_active_fmt = fmt;
 	va_list ap2;
 	int nl_type[NL_ARGMAX + 1] = {0};
 	union arg nl_arg[NL_ARGMAX + 1];
@@ -916,6 +919,7 @@ static int __vfprintf_l(FILE *__restrict f, const char *__restrict fmt, va_list 
 	va_copy(ap2, ap);
 	if (printf_core(0, fmt, &ap2, nl_arg, nl_type, nf) < 0) {
 		va_end(ap2);
+		__sprt_stdio_active_fmt = nullptr;
 		return -1;
 	}
 
@@ -948,6 +952,7 @@ static int __vfprintf_l(FILE *__restrict f, const char *__restrict fmt, va_list 
 	f->flags |= olderr;
 	FUNLOCK(f);
 	va_end(ap2);
+	__sprt_stdio_active_fmt = nullptr;
 	return ret;
 }
 

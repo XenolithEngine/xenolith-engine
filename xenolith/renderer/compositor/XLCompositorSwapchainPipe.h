@@ -42,6 +42,10 @@ public:
 	void invalidate();
 
 	const Rc<core::Queue> &getQueue() const { return _queue; }
+	void requestPreparedFrame(AppWindow &);
+	Rc<PlaneSetInput> prepareNextFrame();
+	void discardPreparedFrame() { _nextInput = nullptr; }
+	bool hasPreparedFrame() const { return bool(_nextInput); }
 
 	virtual void acquireFrame(uint64_t windowId, NotNull<core::FrameRequestProxy>,
 			Function<void(bool)> &&) override;
@@ -57,8 +61,10 @@ public:
 	virtual void pushDrawStat(uint64_t, const core::DrawStat &) override { }
 
 protected:
+	Rc<PlaneSetInput> collectPlanes() const;
 	SwapchainDisplayPipe *_pipe = nullptr;
 	Rc<core::Queue> _queue;
+	Rc<PlaneSetInput> _nextInput;
 	const core::AttachmentData *_planeSet = nullptr;
 };
 

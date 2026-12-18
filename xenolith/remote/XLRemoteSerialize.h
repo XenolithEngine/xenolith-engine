@@ -63,6 +63,10 @@ struct SP_PUBLIC ImageUpload {
 // Validates before a receiving handler allocates image or staging storage.
 SP_PUBLIC bool decodeImageUpload(const Value &, ImageUpload &, bool create);
 
+inline constexpr size_t RawImageHeaderSize = 24;
+inline constexpr size_t RawImageTraceMaxBytes = 1'024 - RawImageHeaderSize;
+SP_PUBLIC bool splitRawImageUpload(BytesView, ImageUpload &, BytesView &trace, bool traced);
+
 class SP_PUBLIC QueueCodec {
 public:
 	static constexpr uint64_t ResourceUploadMaxBytes = 16 * 1'024 * 1'024;

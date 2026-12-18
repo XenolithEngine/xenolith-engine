@@ -80,16 +80,8 @@ uint32_t DamageCollector::makeSignature(const CmdInfo *cmd, const core::Material
 	auto instances = uint32_t(iv.instances.size());
 	mix(&instances, sizeof(instances));
 
-	/* The images the element samples. Their contents change with no vertex data changing at all -
-	a dynamic image gets a new frame. Such an update always publishes a new DynamicImage instance
-	(its `gen` grows) with a new view, even when the backend writes into the same image object - so
-	the view id and the instance generation are the version, and the image id is not. Without them
-	a slot drawn before the update keeps the old pixels for as long as the element does not change.
-
-	An image with an atlas is the exception: an element addresses its entries by object id, and
-	what an id draws does not change when the atlas is rebuilt around it. What does change - an
-	entry the element was drawn without arriving - is in `unresolved` (VertexData::getBounds).
-	Versioning a font atlas would repaint every label on the screen for each new glyph. */
+	// Instance and content versions cover image swaps and writes through an existing view.
+	// Atlas entries keep their identity through repacking; `unresolved` covers missing entries.
 	mix(&unresolved, sizeof(unresolved));
 
 	if (material) {
@@ -105,6 +97,8 @@ uint32_t DamageCollector::makeSignature(const CmdInfo *cmd, const core::Material
 			}
 			if (it.dynamic) {
 				mix(&it.dynamic->gen, sizeof(it.dynamic->gen));
+				auto content = it.dynamic->contentVersion.load();
+				mix(&content, sizeof(content));
 			}
 		}
 	}

@@ -1,0 +1,462 @@
+diff --git a/src/imagination/vulkan/meson.build b/src/imagination/vulkan/meson.build
+index f38f11c..4e41ec6 100644
+--- a/src/imagination/vulkan/meson.build
++++ b/src/imagination/vulkan/meson.build
+@@ -30,6 +30,7 @@ pvr_drirc = custom_target(
+ )
+
+ pvr_files = files(
++  'winsys/pvr_winsys_helper.c',
+   'pvr_bo.c',
+   'pvr_csb.c',
+   'pvr_descriptor_set.c',
+@@ -61,7 +62,6 @@ else
+     'winsys/powervr/pvr_drm_job_render.c',
+     'winsys/powervr/pvr_drm_job_transfer.c',
+     'winsys/pvr_winsys.c',
+-    'winsys/pvr_winsys_helper.c',
+   )
+ endif
+
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 61db2e5..64b0e32 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -697,11 +697,6 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+
+    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+
+-#ifdef __TAU__
+-   /* Logical device initialization requires job and firmware object support. */
+-   return VK_ERROR_FEATURE_NOT_PRESENT;
+-#endif
+-
+    result = pvr_winsys_create(pdevice->render_path,
+                               pdevice->display_path, false,
+                               pAllocator ? pAllocator : &instance->vk.alloc,
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index bca3e07..5e5ce3a 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -1373,6 +1373,9 @@ VkResult pvr_CreateDevice(VkPhysicalDevice physicalDevice,
+ {
+    VK_FROM_HANDLE(pvr_physical_device, pdevice, physicalDevice);
+
++#ifdef __TAU__
++   return pvr_tau_create_device(pdevice->ws);
++#else
+    enum pvr_device_arch arch = pdevice->dev_info.ident.arch;
+    VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+    PVR_ARCH_DISPATCH_RET(create_device,
+@@ -1384,6 +1387,7 @@ VkResult pvr_CreateDevice(VkPhysicalDevice physicalDevice,
+                          pDevice);
+
+    return result;
++#endif
+ }
+
+ void pvr_DestroyDevice(VkDevice _device,
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index d4a82bf..d71eb91 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -7,12 +7,23 @@
+
+ #include "pvr_device_info.h"
+ #include "pvr_winsys.h"
++#include "pvr_winsys_helper.h"
++#include "util/simple_mtx.h"
++#include "util/u_atomic.h"
+ #include "vk_alloc.h"
+
+ enum {
+    TAU_GPU_KIND_POWERVR = 4,
+    TAU_GPU_QUERY_PARAMS = 1,
++   TAU_GPU_BO_MAPPABLE = 1,
++   TAU_GPU_VM_WRITE = 1,
+    TAU_PVR_BUFFER_DEVICE_ADDRESS = 1,
++   TAU_PVR_GENERAL = 0,
++   TAU_PVR_PDS,
++   TAU_PVR_USC,
++   TAU_PVR_TRANSFER,
++   TAU_PVR_VISIBILITY,
++   TAU_PVR_REGION_HEADER,
+    TAU_PVR_HEAP_COUNT = 6,
+ };
+
+@@ -29,8 +40,209 @@ _Static_assert(sizeof(struct tau_pvr_params) == 112, "dev.gpu PowerVR params lay
+ struct pvr_tau_winsys {
+    struct pvr_winsys base;
+    struct tau_pvr_params params;
++   struct pvr_winsys_heap heaps[TAU_PVR_HEAP_COUNT];
++   unsigned heap_count;
++   unsigned long long session;
++   int failed;
++   __typeof__(&__sprt_tau_gpu_session) get_session;
++   __typeof__(&__sprt_tau_gpu_bo_create) bo_create;
++   __typeof__(&__sprt_tau_gpu_bo_destroy) bo_destroy;
++   __typeof__(&__sprt_tau_gpu_pvr_vm_map) vm_map;
++   __typeof__(&__sprt_tau_gpu_pvr_vm_unmap) vm_unmap;
+ };
+
++struct pvr_tau_bo {
++   struct pvr_winsys_bo base;
++   void *data;
++   unsigned handle;
++   unsigned refs;
++   bool cpu_access;
++};
++
++static bool tau_alive(struct pvr_tau_winsys *tau)
++{
++   return !p_atomic_read(&tau->failed) && tau->get_session() == tau->session;
++}
++
++static VkResult tau_result(int status)
++{
++   switch (status) {
++   case 0: return VK_SUCCESS;
++   case -__SPRT_TAU_ENOMEM: return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   case -__SPRT_TAU_EINVAL: return VK_ERROR_UNKNOWN;
++   default: return VK_ERROR_DEVICE_LOST;
++   }
++}
++
++static void tau_get_heaps(struct pvr_winsys *ws, struct pvr_winsys_heaps *heaps)
++{
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   *heaps = (struct pvr_winsys_heaps){
++      .general_heap = &tau->heaps[TAU_PVR_GENERAL],
++      .pds_heap = &tau->heaps[TAU_PVR_PDS],
++      .usc_heap = &tau->heaps[TAU_PVR_USC],
++      .transfer_frag_heap = &tau->heaps[TAU_PVR_TRANSFER],
++      .vis_test_heap = &tau->heaps[TAU_PVR_VISIBILITY],
++      .rgn_hdr_heap = &tau->heaps[TAU_PVR_REGION_HEADER],
++   };
++}
++
++static VkResult tau_buffer_create(struct pvr_winsys *ws, uint64_t size,
++                                  uint64_t alignment, enum pvr_winsys_bo_type type,
++                                  uint32_t flags, struct pvr_winsys_bo **out)
++{
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   if (!tau_alive(tau))
++      return VK_ERROR_DEVICE_LOST;
++   if (type != PVR_WINSYS_BO_TYPE_GPU || flags & ~PVR_WINSYS_BO_FLAG_CPU_ACCESS)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   if (!size || size > ws->device_heap_size || !util_is_power_of_two_nonzero64(alignment))
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct pvr_tau_bo *bo = vk_zalloc(ws->alloc, sizeof(*bo), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!bo)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   size = ALIGN_POT(size, ws->page_size);
++   bo->cpu_access = flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS;
++   VkResult result = tau_result(tau->bo_create(0, bo->cpu_access ? TAU_GPU_BO_MAPPABLE : 0,
++                                               size, 0, 0, &bo->handle, &bo->data));
++   if (result != VK_SUCCESS) {
++      vk_free(ws->alloc, bo);
++      return result;
++   }
++
++   bo->base.ws = ws;
++   bo->base.size = size;
++   bo->refs = 1;
++   *out = &bo->base;
++   return VK_SUCCESS;
++}
++
++static void tau_buffer_destroy(struct pvr_winsys_bo *base)
++{
++   struct pvr_tau_bo *bo = container_of(base, struct pvr_tau_bo, base);
++   struct pvr_tau_winsys *tau = container_of(base->ws, struct pvr_tau_winsys, base);
++   if (!p_atomic_dec_zero(&bo->refs))
++      return;
++
++   if (tau_alive(tau) && tau->bo_destroy(bo->handle))
++      p_atomic_set(&tau->failed, 1);
++   vk_free(base->ws->alloc, bo);
++}
++
++static VkResult tau_buffer_map(struct pvr_winsys_bo *base, void *addr)
++{
++   struct pvr_tau_winsys *tau = container_of(base->ws, struct pvr_tau_winsys, base);
++   struct pvr_tau_bo *bo = container_of(base, struct pvr_tau_bo, base);
++   if (!tau_alive(tau))
++      return VK_ERROR_DEVICE_LOST;
++   if (!bo->cpu_access || base->map || (addr && addr != bo->data))
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   base->map = bo->data;
++   return VK_SUCCESS;
++}
++
++static VkResult tau_buffer_unmap(struct pvr_winsys_bo *base, bool reserve)
++{
++   if (reserve)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   base->map = NULL;
++   return VK_SUCCESS;
++}
++
++static VkResult tau_alloc_vma(struct pvr_winsys_heap *heap, pvr_dev_addr_t fixed,
++                              uint64_t size, uint64_t alignment,
++                              struct pvr_winsys_vma **out)
++{
++   struct pvr_tau_winsys *tau = container_of(heap->ws, struct pvr_tau_winsys, base);
++   if (!tau_alive(tau))
++      return VK_ERROR_DEVICE_LOST;
++   if (!size || size > heap->size || !util_is_power_of_two_nonzero64(alignment))
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct pvr_winsys_vma *vma =
++      vk_zalloc(heap->ws->alloc, sizeof(*vma), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!vma)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   size = ALIGN_POT(size, heap->page_size);
++   alignment = MAX2(alignment, heap->page_size);
++   pthread_mutex_lock(&heap->lock);
++   uint64_t address;
++   if (fixed.addr) {
++      address = !(fixed.addr & (alignment - 1)) &&
++                util_vma_heap_alloc_addr(&heap->vma_heap, fixed.addr, size) ? fixed.addr : 0;
++   } else {
++      address = util_vma_heap_alloc(&heap->vma_heap, size, alignment);
++   }
++   pthread_mutex_unlock(&heap->lock);
++   if (!address) {
++      vk_free(heap->ws->alloc, vma);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++
++   p_atomic_inc(&heap->ref_count);
++   *vma = (struct pvr_winsys_vma){ .heap = heap, .dev_addr = PVR_DEV_ADDR(address), .size = size };
++   *out = vma;
++   return VK_SUCCESS;
++}
++
++static VkResult tau_heap_alloc(struct pvr_winsys_heap *heap, uint64_t size,
++                                uint64_t alignment, struct pvr_winsys_vma **out)
++{
++   return tau_alloc_vma(heap, PVR_DEV_ADDR(0), size, alignment, out);
++}
++
++static void tau_heap_free(struct pvr_winsys_vma *vma)
++{
++   struct pvr_winsys *ws = vma->heap->ws;
++   pvr_winsys_helper_heap_free(vma);
++   vk_free(ws->alloc, vma);
++}
++
++static VkResult tau_vma_map(struct pvr_winsys_vma *vma, struct pvr_winsys_bo *base,
++                            uint64_t offset, uint64_t size, pvr_dev_addr_t *out)
++{
++   struct pvr_winsys *ws = vma->heap->ws;
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   struct pvr_tau_bo *bo = container_of(base, struct pvr_tau_bo, base);
++   if (!tau_alive(tau))
++      return VK_ERROR_DEVICE_LOST;
++   if (base->ws != ws || vma->bo || !size || offset >= base->size || size > base->size - offset)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++
++   const uint64_t head = offset & (ws->page_size - 1);
++   const uint64_t rounded = ALIGN_POT(head + size, ws->page_size);
++   if (rounded > vma->size)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++
++   VkResult result = tau_result(tau->vm_map(bo->handle, TAU_GPU_VM_WRITE, offset - head,
++                                            vma->dev_addr.addr, rounded));
++   if (result != VK_SUCCESS)
++      return result;
++
++   p_atomic_inc(&bo->refs);
++   vma->bo = base;
++   vma->bo_offset = offset;
++   vma->mapped_size = rounded;
++   if (out)
++      *out = PVR_DEV_ADDR_OFFSET(vma->dev_addr, head);
++   return VK_SUCCESS;
++}
++
++static void tau_vma_unmap(struct pvr_winsys_vma *vma)
++{
++   struct pvr_tau_winsys *tau = container_of(vma->heap->ws, struct pvr_tau_winsys, base);
++   struct pvr_winsys_bo *bo = vma->bo;
++   if (tau_alive(tau) && tau->vm_unmap(vma->dev_addr.addr, vma->mapped_size))
++      p_atomic_set(&tau->failed, 1);
++   vma->bo = NULL;
++   vma->bo_offset = 0;
++   vma->mapped_size = 0;
++   tau_buffer_destroy(bo);
++}
++
+ static VkResult tau_device_info_init(struct pvr_winsys *ws,
+                                       struct pvr_device_info *info,
+                                       struct pvr_device_runtime_info *runtime)
+@@ -46,14 +258,65 @@ static VkResult tau_device_info_init(struct pvr_winsys *ws,
+
+ void pvr_winsys_destroy(struct pvr_winsys *ws)
+ {
+-   vk_free(ws->alloc, container_of(ws, struct pvr_tau_winsys, base));
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   for (unsigned i = 0; i < tau->heap_count; ++i)
++      pvr_winsys_helper_winsys_heap_finish(&tau->heaps[i]);
++   vk_free(ws->alloc, tau);
+ }
+
+ static const struct pvr_winsys_ops tau_ops = {
+    .destroy = pvr_winsys_destroy,
+    .device_info_init = tau_device_info_init,
++   .get_heaps_info = tau_get_heaps,
++   .buffer_create = tau_buffer_create,
++   .buffer_destroy = tau_buffer_destroy,
++   .buffer_map = tau_buffer_map,
++   .buffer_unmap = tau_buffer_unmap,
++   .heap_alloc = tau_heap_alloc,
++   .heap_free = tau_heap_free,
++   .vma_map = tau_vma_map,
++   .vma_unmap = tau_vma_unmap,
+ };
+
++static bool tau_init_heaps(struct pvr_tau_winsys *tau)
++{
++   const uint64_t limit = UINT64_C(1) << 40;
++   const uint64_t page = tau->base.page_size;
++   for (unsigned i = 0; i < TAU_PVR_HEAP_COUNT; ++i) {
++      struct pvr_winsys_heap *heap = &tau->heaps[i];
++      const uint64_t start = tau->params.va_base[i], size = tau->params.va_size[i];
++      if (!start || size < page || (start | size) & (page - 1) ||
++          start >= limit || size > limit - start)
++         return false;
++
++      for (unsigned j = 0; j < i; ++j)
++         if (start < tau->params.va_base[j] + tau->params.va_size[j] &&
++             tau->params.va_base[j] < start + size)
++            return false;
++
++      if (pthread_mutex_init(&heap->lock, NULL))
++         return false;
++
++      heap->ws = &tau->base;
++      heap->base_addr = PVR_DEV_ADDR(start);
++      heap->size = size;
++      heap->page_size = page;
++      heap->log2_page_size = tau->base.log2_page_size;
++      util_vma_heap_init(&heap->vma_heap, start, size);
++      heap->vma_heap.alloc_high = false;
++      ++tau->heap_count;
++   }
++
++   for (unsigned i = TAU_PVR_GENERAL; i <= TAU_PVR_USC; ++i) {
++      tau->heaps[i].static_data_carveout_addr = tau->heaps[i].base_addr;
++      tau->heaps[i].static_data_carveout_size = page;
++   }
++   /* Firmware reserves the first 128 bytes for the fence and PDS VDM sync. */
++   tau->heaps[TAU_PVR_GENERAL].static_data_offsets.yuv_csc = 128;
++   tau->heaps[TAU_PVR_PDS].static_data_offsets.eot = 128;
++   return true;
++}
++
+ VkResult pvr_winsys_create(const char *render_path,
+                            const char *display_path,
+                            bool keep_display_master,
+@@ -86,6 +349,16 @@ VkResult pvr_winsys_create(const char *render_path,
+    if (!ws)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+
++   ws->get_session = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_session");
++   ws->bo_create = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_create");
++   ws->bo_destroy = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_bo_destroy");
++   ws->vm_map = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_map");
++   ws->vm_unmap = dlsym(RTLD_DEFAULT, "__sprt_tau_gpu_pvr_vm_unmap");
++   if (!ws->get_session || !ws->bo_create || !ws->bo_destroy || !ws->vm_map ||
++       !ws->vm_unmap || !(ws->session = ws->get_session())) {
++      vk_free(alloc, ws);
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++   }
+    ws->params = params;
+    ws->base = (struct pvr_winsys){
+       .native_buffer_device_address = params.flags & TAU_PVR_BUFFER_DEVICE_ADDRESS,
+@@ -97,6 +370,37 @@ VkResult pvr_winsys_create(const char *render_path,
+       .alloc = alloc,
+       .ops = &tau_ops,
+    };
++   if (!tau_init_heaps(ws)) {
++      pvr_winsys_destroy(&ws->base);
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++
+    *ws_out = &ws->base;
+    return VK_SUCCESS;
+ }
++
++VkResult pvr_tau_create_device(struct pvr_winsys *ws)
++{
++   static simple_mtx_t init_lock = SIMPLE_MTX_INITIALIZER;
++   struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
++   struct pvr_winsys_vma *general, *pds, *usc;
++
++   /* The provider has one VM and fixed addresses for the firmware data. */
++   simple_mtx_lock(&init_lock);
++   VkResult result =
++      pvr_winsys_helper_allocate_static_memory(ws, tau_alloc_vma,
++                                               &tau->heaps[TAU_PVR_GENERAL],
++                                               &tau->heaps[TAU_PVR_PDS],
++                                               &tau->heaps[TAU_PVR_USC],
++                                               &general, &pds, &usc);
++   if (result == VK_SUCCESS) {
++      result = pvr_winsys_helper_fill_static_memory(ws, general, pds, usc);
++      pvr_winsys_helper_free_static_memory(general, pds, usc);
++   }
++   if (!tau_alive(tau))
++      result = VK_ERROR_DEVICE_LOST;
++   simple_mtx_unlock(&init_lock);
++
++   /* Logical devices need job and firmware object support. */
++   return result == VK_SUCCESS ? VK_ERROR_FEATURE_NOT_PRESENT : result;
++}
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 22bcd36..be241ef 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -482,4 +482,8 @@ VkResult pvr_winsys_create(const char *render_path,
+                            const VkAllocationCallbacks *alloc,
+                            struct pvr_winsys **ws_out);
+
++#ifdef __TAU__
++VkResult pvr_tau_create_device(struct pvr_winsys *ws);
++#endif
++
+ #endif /* PVR_WINSYS_H */
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys_helper.c b/src/imagination/vulkan/winsys/pvr_winsys_helper.c
+index 5dcd402..132e7ba 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys_helper.c
++++ b/src/imagination/vulkan/winsys/pvr_winsys_helper.c
+@@ -25,7 +25,9 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <vulkan/vulkan.h>
++#ifndef __TAU__
+ #include <xf86drm.h>
++#endif
+
+ #include "pco/pco_data.h"
+ #include "pco_uscgen_programs.h"
+@@ -38,6 +40,7 @@
+ #include "util/u_atomic.h"
+ #include "vk_log.h"
+
++#ifndef __TAU__
+ VkResult pvr_winsys_helper_display_buffer_create(struct pvr_winsys *const ws,
+                                                  uint64_t size,
+                                                  uint32_t *const handle_out)
+@@ -74,6 +77,8 @@ VkResult pvr_winsys_helper_display_buffer_destroy(struct pvr_winsys *ws,
+                     VK_ERROR_UNKNOWN);
+ }
+
++#endif
++
+ bool pvr_winsys_helper_winsys_heap_finish(struct pvr_winsys_heap *const heap)
+ {
+    if (p_atomic_read(&heap->ref_count) != 0)

@@ -35,6 +35,7 @@
 namespace STAPPLER_VERSIONIZED stappler::xenolith::vk {
 
 class Surface;
+class Buffer;
 
 struct SP_PUBLIC DeviceMemoryInfo {
 	VkDeviceSize size;
@@ -123,6 +124,10 @@ public:
 	void setPendingBarrier(const ImageMemoryBarrier &);
 	const ImageMemoryBarrier *getPendingBarrier() const;
 	void dropPendingBarrier();
+	void stageVideoUpload(Rc<Buffer> &&);
+	Rc<Buffer> getVideoUpload(uint64_t &serial) const;
+	bool hasVideoUpload() const;
+	void completeVideoUpload(uint64_t serial);
 
 	bool bindMemory(Rc<DeviceMemory> &&, VkDeviceSize = 0);
 
@@ -132,6 +137,9 @@ protected:
 	Rc<DeviceMemory> _memory;
 	VkImage _image = VK_NULL_HANDLE;
 	sprt::optional<ImageMemoryBarrier> _barrier;
+	mutable sprt::mutex _videoUploadMutex;
+	Rc<Buffer> _videoUpload;
+	uint64_t _videoUploadSerial = 0;
 };
 
 class SP_PUBLIC Buffer : public core::BufferObject {

@@ -1,0 +1,65 @@
+--- a/src/vulkan/wsi/wsi_common_tau.c
++++ b/src/vulkan/wsi/wsi_common_tau.c
+@@ -706,6 +706,7 @@
+    VkExtent2D extent;
+    unsigned long long generation, serial;
+    uint32_t next_image;
++   bool reported_present;
+    struct { uint32_t x0, y0, x1, y1; } pending[2];
+    struct wsi_tau_image images[0];
+ };
+@@ -742,7 +743,6 @@
+ {
+    struct wsi_tau_swapchain *chain = (struct wsi_tau_swapchain *)wsi_chain;
+    struct wsi_tau_screen *screen = chain->screen;
+-   fprintf(stderr, "Tau WSI: acquire next image\n");
+    struct timespec deadline, delta;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    timespec_from_nsec(&delta, info->timeout == UINT64_MAX ? 0 : info->timeout);
+@@ -806,19 +806,23 @@
+    const struct wsi_device *wsi = chain->base.wsi;
+ 
+    assert(image_index < chain->base.image_count);
+-   fprintf(stderr, "Tau WSI: present image=%u\n", image_index);
+-   /* the common code waits for the blit of a software rasterizer only */
+-   if (!wsi->sw)
++   /* The common code waits for the blit of a software rasterizer only. */
++   VkResult result = wsi->sw ? VK_SUCCESS :
+       wsi->WaitForFences(chain->base.device, 1, &chain->base.fences[image_index], true, ~0ull);
+-   fprintf(stderr, "Tau WSI: present fence passed image=%u\n", image_index);
+    mtx_lock(&screen->mutex);
+-   VkResult result = wsi_tau_check(screen, chain->generation, chain->serial);
++   if (result == VK_SUCCESS)
++      result = wsi_tau_check(screen, chain->generation, chain->serial);
+    if (result != VK_SUCCESS)
+       goto done;
+    if (screen->planes) {
+       result = wsi_tau_show(chain, image_index);
+       if (result != VK_SUCCESS)
+          goto lost;
++      if (!chain->reported_present) {
++         chain->reported_present = true;
++         fprintf(stderr, "Tau WSI: first plane present image=%u buffer=%u after fence\n",
++                 image_index, chain->images[image_index].buffer);
++      }
+       goto done;
+    }
+ 
+@@ -883,7 +887,6 @@
+    chain->images[image_index].acquired = false;
+    cnd_broadcast(&screen->available);
+    mtx_unlock(&screen->mutex);
+-   fprintf(stderr, "Tau WSI: present done image=%u result=%d\n", image_index, result);
+    return result;
+ }
+ 
+@@ -954,7 +957,8 @@
+       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+    unsigned token = 0;
+-   if (wsi->GetMemoryFdKHR(chain->base.device, &fd_info, &image->fd) != VK_SUCCESS ||
++   if (!wsi->GetMemoryFdKHR ||
++       wsi->GetMemoryFdKHR(chain->base.device, &fd_info, &image->fd) != VK_SUCCESS ||
+        screen->buf_token(screen->dmabuf_buf(image->fd), &token) < 0 ||
+        screen->p_import(token, wsi_tau_plane_format(format), chain->extent.width,
+                         chain->extent.height, image->base.row_pitches[0], 0, &image->buffer) < 0) {

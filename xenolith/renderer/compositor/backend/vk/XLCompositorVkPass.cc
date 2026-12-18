@@ -30,6 +30,7 @@
 #include "XLVkObject.h"
 #include "XLCoreFrameQueue.h"
 #include "XLCoreFrameHandle.h"
+#include "XLCoreComposeTrace.h"
 #include "XLCoreQueueData.h"
 #include "glsl/include/XLCompositorGlslData.h"
 
@@ -111,11 +112,19 @@ bool CompositorPassHandle::prepare(core::FrameQueue &q, Function<void(bool)> &&c
 	_onLocked = sp::move(cb);
 	_pendingLocks = uint32_t(_planes.size());
 	_lockDeferred = false;
+	if (q.getFrame()->getRequest()->getPresentationFrame()) {
+		core::composeMark(q.getFrame()->getOrder(), core::ComposeMark::LocksRequested);
+	}
 
 	// A frame being copied (a screenshot moves its layout) is sampled only after the copy.
 	auto loop = q.getLoop();
 	for (auto &it : _planes) {
-		it.frame->lock(core::PlaneFrameAccess::Shared, loop,
+		auto image = static_cast<xvk::Image *>(it.frame->getImage());
+		const auto exclusive = it.frame->isPresentLayout()
+				|| !hasFlag(image->getInfo().usage, core::ImageUsage::Sampled)
+				|| image->hasVideoUpload();
+		it.frame->lock(exclusive ? core::PlaneFrameAccess::Exclusive : core::PlaneFrameAccess::Shared,
+				loop,
 				[this, handle = Rc<CompositorPassHandle>(this), queue = Rc<core::FrameQueue>(&q)](
 						Rc<core::PlaneFrameLock> &&lock) {
 			if (_finalized) {
@@ -141,6 +150,9 @@ bool CompositorPassHandle::prepare(core::FrameQueue &q, Function<void(bool)> &&c
 }
 
 bool CompositorPassHandle::prepareLocked(core::FrameQueue &q) {
+	if (q.getFrame()->getRequest()->getPresentationFrame()) {
+		core::composeMark(q.getFrame()->getOrder(), core::ComposeMark::LocksReady);
+	}
 	auto pass = static_cast<CompositorPass *>(_queuePass.get());
 	auto device = static_cast<xvk::Device *>(q.getFrame()->getDevice());
 
@@ -151,7 +163,7 @@ bool CompositorPassHandle::prepareLocked(core::FrameQueue &q) {
 		if (slots) {
 			it.view = slots->getView(it.frame->getSlot());
 		}
-		if (!hasFlag(image->getInfo().usage, core::ImageUsage::Sampled)) {
+		if (it.frame->isPresentLayout() || !hasFlag(image->getInfo().usage, core::ImageUsage::Sampled)) {
 			// The slot's view is of its shadow: an optimal image of the same size and format.
 			if (!it.view || it.view->getImage() == image) {
 				auto info = image->getInfo();
@@ -201,6 +213,56 @@ bool CompositorPassHandle::prepareLocked(core::FrameQueue &q) {
 	});
 }
 
+void CompositorPassHandle::preparePartialRedraw(core::FrameQueue &q) {
+	auto pass = static_cast<CompositorPass *>(_queuePass.get());
+	if (pass->isOffscreen()) {
+		auto planes = getAttachmentHandle(pass->getPlaneSet());
+		auto input = planes ? static_cast<PlaneSetInput *>(planes->getInput()) : nullptr;
+		if (!input || !input->outputGeneration) { return; }
+		_damageSwapchain = input->outputGeneration;
+		_damageSlot = input->outputSlot;
+		core::FrameRequest::PresentDamage present;
+		input->outputFull = !pass->getDamage().update(input, _damageSwapchain, _damageSlot,
+				_extent, _offscreenDamage, present, false, true);
+		if (input->outputFull) { _offscreenDamage.clear(); }
+		input->outputDamage = _offscreenDamage;
+		_skipRedraw = !input->outputFull && _offscreenDamage.empty();
+		if (_skipRedraw) { q.getFrame()->getRequest()->setRedrawSkipped(true); }
+		return;
+	}
+	auto output = static_cast<xvk::ImageAttachmentHandle *>(getAttachmentHandle(pass->getOutput()));
+	if (!output || !output->getImage() || !output->getImage()->isSwapchainImage()) { return; }
+	auto image = static_cast<core::SwapchainImage *>(output->getImage());
+	auto swapchain = image->getSwapchain();
+	if (!swapchain) { return; }
+
+	auto planes = getAttachmentHandle(pass->getPlaneSet());
+	auto input = planes ? static_cast<PlaneSetInput *>(planes->getInput()) : nullptr;
+	auto request = q.getFrame()->getRequest();
+	core::FrameRequest::PresentDamage present;
+	Vector<URect> redraw;
+	_damageSwapchain = swapchain->getSerial();
+	_damageSlot = image->getSwapchainSlot();
+	const bool partial = pass->getDamage().update(input, _damageSwapchain, _damageSlot, _extent, redraw, present);
+	request->setPresentDamage(sp::move(present));
+	if (!partial) { return; }
+	if (redraw.empty()) {
+		_skipRedraw = true;
+		request->setRedrawSkipped(true);
+		return;
+	}
+	auto x = redraw.front().x, y = redraw.front().y;
+	uint32_t right = 0, bottom = 0;
+	for (const auto &rect : redraw) {
+		x = sprt::min(x, rect.x);
+		y = sprt::min(y, rect.y);
+		right = sprt::max(right, rect.x + rect.width);
+		bottom = sprt::max(bottom, rect.y + rect.height);
+	}
+	_partialRedraw = true;
+	_partialRedrawArea = {{int32_t(x), int32_t(y)}, {right - x, bottom - y}};
+}
+
 void CompositorPassHandle::collectPlanes(const PlaneSetInput &input, const Extent2 &output) {
 	_background = input.background;
 	_planes.clear();
@@ -223,11 +285,13 @@ void CompositorPassHandle::collectPlanes(const PlaneSetInput &input, const Exten
 		int64_t width = sprt::min(it.src.width, extent.width - it.src.x);
 		int64_t height = sprt::min(it.src.height, extent.height - it.src.y);
 
-		// 1:1, clipped to the output; the source origin moves with the clip.
+		const bool scaled = it.src.width != it.dst.width || it.src.height != it.dst.height;
+		const auto dstWidth = scaled ? it.dst.width : uint32_t(width);
+		const auto dstHeight = scaled ? it.dst.height : uint32_t(height);
 		auto x0 = sprt::max(int64_t(it.dst.x), int64_t(0));
 		auto y0 = sprt::max(int64_t(it.dst.y), int64_t(0));
-		auto x1 = sprt::min(int64_t(it.dst.x) + width, int64_t(output.width));
-		auto y1 = sprt::min(int64_t(it.dst.y) + height, int64_t(output.height));
+		auto x1 = sprt::min(int64_t(it.dst.x) + dstWidth, int64_t(output.width));
+		auto y1 = sprt::min(int64_t(it.dst.y) + dstHeight, int64_t(output.height));
 		if (x0 >= x1 || y0 >= y1) {
 			continue;
 		}
@@ -235,8 +299,9 @@ void CompositorPassHandle::collectPlanes(const PlaneSetInput &input, const Exten
 		Plane plane;
 		plane.frame = it.frame;
 		plane.dst = URect(uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0));
-		plane.srcOrigin =
-				UVec2(uint32_t(it.src.x + (x0 - it.dst.x)), uint32_t(it.src.y + (y0 - it.dst.y)));
+		plane.srcOrigin = UVec2(it.src.x, it.src.y);
+		plane.scale = UVec4(uint32_t(width), uint32_t(height), dstWidth, dstHeight);
+		plane.origin = IVec2(it.dst.x, it.dst.y);
 		plane.alpha = it.alpha;
 		plane.blend = it.blend;
 		_planes.emplace_back(sp::move(plane));
@@ -277,14 +342,28 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 
 	auto buf = _pool->recordBuffer(*_device, Vector<Rc<xvk::DescriptorPool>>(_descriptors),
 			[&, this](xvk::CommandBuffer &buf) {
+		if (_skipRedraw) { return true; }
 		for (size_t i = first; i < _planes.size(); ++i) {
 			auto &it = _planes[i];
-			if (!it.shadow) {
+			auto source = static_cast<xvk::Image *>(it.frame->getImage());
+			uint64_t uploadSerial = 0;
+			if (auto staging = source->getVideoUpload(uploadSerial)) {
+				buf.writeImageUpdate(staging, source);
+				it.uploadSerial = uploadSerial;
+			}
+			if (!it.shadow || it.frame->getShadowContent() == it.shadow->getIndex()) {
 				continue;
 			}
-			// The source waits for readers in TransferSrc (it is not Sampled): copied as it is.
-			auto source = static_cast<xvk::Image *>(it.frame->getImage());
+			it.shadowCopied = true;
 			auto extent = source->getInfo().extent;
+			const bool presentLayout = it.frame->isPresentLayout();
+			if (presentLayout) {
+				xvk::ImageMemoryBarrier before(source, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+						VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+						VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+				buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+						VK_PIPELINE_STAGE_TRANSFER_BIT, 0, makeSpanView(&before, 1));
+			}
 			xvk::ImageMemoryBarrier toCopy(it.shadow, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 					VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 			buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
@@ -293,6 +372,12 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 				{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {extent.width, extent.height, 1}};
 			buf.cmdCopyImage(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, it.shadow,
 					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+			if (presentLayout) {
+				xvk::ImageMemoryBarrier after(source, VK_ACCESS_TRANSFER_READ_BIT, 0,
+						VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+				buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+						VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, makeSpanView(&after, 1));
+			}
 			xvk::ImageMemoryBarrier toRead(it.shadow, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			buf.cmdPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
@@ -312,36 +397,60 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 						BytesView(reinterpret_cast<const uint8_t *>(&data), sizeof(data)));
 			};
 
-			auto scissor = [&](const URect &rect) {
-				VkRect2D r{{int32_t(rect.x), int32_t(rect.y)}, {rect.width, rect.height}};
-				buf.cmdSetScissor(0, makeSpanView(&r, 1));
+			auto draw = [&](const URect &clip) {
+				auto scissor = [&](const URect &rect) {
+					auto x = rect.x, y = rect.y;
+					auto right = x + rect.width, bottom = y + rect.height;
+					x = sprt::max(x, clip.x);
+					y = sprt::max(y, clip.y);
+					right = sprt::min(right, clip.x + clip.width);
+					bottom = sprt::min(bottom, clip.y + clip.height);
+					if (_partialRedraw) {
+						const auto &area = _partialRedrawArea;
+						x = sprt::max(x, uint32_t(area.offset.x));
+						y = sprt::max(y, uint32_t(area.offset.y));
+						right = sprt::min(right, uint32_t(area.offset.x) + area.extent.width);
+						bottom = sprt::min(bottom, uint32_t(area.offset.y) + area.extent.height);
+					}
+					if (right <= x || bottom <= y) { return false; }
+					VkRect2D r{{int32_t(x), int32_t(y)}, {right - x, bottom - y}};
+					buf.cmdSetScissor(0, makeSpanView(&r, 1));
+					return true;
+				};
+
+				if (!covered) {
+					auto &bg = _background;
+					data.dst = UVec4(0, 0, _extent.width, _extent.height);
+					data.color = Vec4(bg.r * bg.a, bg.g * bg.a, bg.b * bg.a, bg.a);
+					scissor(URect(0, 0, _extent.width, _extent.height));
+					buf.cmdBindPipelineWithDescriptors(solid);
+					push();
+					buf.cmdDraw(6, 1, 0, 0);
+				}
+
+				for (size_t i = first; i < _planes.size(); ++i) {
+					auto &it = _planes[i];
+					auto isOpaque = it.blend == PlaneBlend::Opaque;
+					data.dst = UVec4(it.dst.x, it.dst.y, it.dst.width, it.dst.height);
+					data.srcOrigin = it.srcOrigin;
+					data.scale = it.scale;
+					data.origin = UVec2(uint32_t(it.origin.x), uint32_t(it.origin.y));
+					data.alpha = it.alpha;
+					data.opaque = isOpaque ? 1 : 0;
+					data.index = uint32_t(i);
+					if (!scissor(it.dst)) { continue; }
+					buf.cmdBindPipelineWithDescriptors(
+							(isOpaque && it.alpha >= 1.0f) ? opaque : premultiplied);
+					push();
+					buf.cmdDraw(6, 1, 0, 0);
+				}
 			};
-
-			if (!covered) {
-				auto &bg = _background;
-				data.dst = UVec4(0, 0, _extent.width, _extent.height);
-				data.color = Vec4(bg.r * bg.a, bg.g * bg.a, bg.b * bg.a, bg.a);
-				scissor(URect(0, 0, _extent.width, _extent.height));
-				buf.cmdBindPipelineWithDescriptors(solid);
-				push();
-				buf.cmdDraw(6, 1, 0, 0);
+			if (_offscreenDamage.empty()) {
+				draw(URect(0, 0, _extent.width, _extent.height));
+			} else {
+				for (auto &rect : _offscreenDamage) { draw(rect); }
 			}
-
-			for (size_t i = first; i < _planes.size(); ++i) {
-				auto &it = _planes[i];
-				auto isOpaque = it.blend == PlaneBlend::Opaque;
-				data.dst = UVec4(it.dst.x, it.dst.y, it.dst.width, it.dst.height);
-				data.srcOrigin = it.srcOrigin;
-				data.alpha = it.alpha;
-				data.opaque = isOpaque ? 1 : 0;
-				data.index = uint32_t(i);
-				scissor(it.dst);
-				buf.cmdBindPipelineWithDescriptors(
-						(isOpaque && it.alpha >= 1.0f) ? opaque : premultiplied);
-				push();
-				buf.cmdDraw(6, 1, 0, 0);
-			}
-		}, true);
+		}, true, !_offscreenDamage.empty());
 		return true;
 	});
 
@@ -355,6 +464,9 @@ Vector<const core::CommandBuffer *> CompositorPassHandle::doPrepareCommands(
 
 void CompositorPassHandle::finalize(core::FrameQueue &q, bool successful) {
 	_finalized = true;
+	if (!successful && _damageSwapchain) {
+		static_cast<CompositorPass *>(_queuePass.get())->getDamage().invalidate(_damageSwapchain, _damageSlot);
+	}
 	_locks.clear();
 	_onLocked = nullptr;
 	xvk::QueuePassHandle::finalize(q, successful);
@@ -362,7 +474,14 @@ void CompositorPassHandle::finalize(core::FrameQueue &q, bool successful) {
 
 void CompositorPassHandle::doComplete(core::FrameQueue &q, Function<void(bool)> &&func,
 		bool success) {
-	// The device is done with the planes' images: a waiting copy may take them now.
+	if (success) {
+		for (auto &plane : _planes) {
+			if (plane.shadowCopied) { plane.frame->setShadowContent(plane.shadow->getIndex()); }
+			if (plane.uploadSerial) {
+				static_cast<xvk::Image *>(plane.frame->getImage())->completeVideoUpload(plane.uploadSerial);
+			}
+		}
+	}
 	_locks.clear();
 	xvk::QueuePassHandle::doComplete(q, sp::move(func), success);
 }
@@ -371,8 +490,7 @@ bool CompositorPass::makeRenderQueue(core::Queue::Builder &builder,
 		const CompositorQueueInfo &info) {
 	using namespace core;
 
-	// Every frame is composed whole: the planes change under it, not the other way around.
-	builder.setDamageFlags(QueueDamageFlags::None);
+	builder.setDamageFlags(QueueDamageFlags::PartialRedraw | QueueDamageFlags::SkipEmptyFrames);
 	builder.setApi(InstanceApi::Vulkan);
 
 	builder.addPass("CompositorPass", PassType::Graphics, RenderOrderingHighest,
@@ -385,7 +503,7 @@ bool CompositorPass::makeRenderQueue(core::Queue::Builder &builder,
 
 PlaneCaps CompositorPass::getCaps() {
 	PlaneCaps caps;
-	caps.scaling = false;
+	caps.scaling = true;
 	caps.planeAlpha = true;
 	caps.premultiplied = true;
 	caps.maxPlanes = MaxPlanes;
@@ -396,17 +514,19 @@ bool CompositorPass::init(core::Queue::Builder &queueBuilder, core::QueuePassBui
 		const CompositorQueueInfo &info) {
 	using namespace core;
 
+	_offscreen = info.offscreen;
 	_output =
 			queueBuilder.addAttachemnt("Output", [&](AttachmentBuilder &builder) -> Rc<Attachment> {
 		builder.defineAsOutput();
 
 		// No clear: the pass writes every pixel, the background included.
 		return Rc<xvk::ImageAttachment>::create(builder,
-				ImageInfo(info.extent, core::ForceImageUsage(core::ImageUsage::ColorAttachment),
+				ImageInfo(info.extent, core::ForceImageUsage(core::ImageUsage::ColorAttachment
+						| (_offscreen ? core::ImageUsage::TransferSrc : core::ImageUsage::None)),
 						info.target->getCommonFormat()),
 				core::ImageAttachment::AttachmentInfo{
 					.initialLayout = AttachmentLayout::Undefined,
-					.finalLayout = AttachmentLayout::PresentSrc,
+					.finalLayout = _offscreen ? AttachmentLayout::TransferSrcOptimal : AttachmentLayout::PresentSrc,
 					.clearOnLoad = false,
 					.clearColor = info.background,
 				});

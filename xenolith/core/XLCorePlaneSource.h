@@ -143,6 +143,10 @@ public:
 	uint64_t getTracePublished() const { return _tracePublished; }
 	void setRemote(bool value) { _remote = value; }
 	bool isRemote() const { return _remote; }
+	void setPresentLayout() { _presentLayout = true; }
+	bool isPresentLayout() const { return _presentLayout; }
+	void setVideoSerial(uint64_t serial) { _videoSerial = serial; }
+	uint64_t getVideoSerial() const { return _videoSerial; }
 
 	// What differs from the frame of the previous serial, in the frame's pixels. Full unless the
 	// backend knows: an empty list that is not full is the same picture.
@@ -150,12 +154,21 @@ public:
 	SpanView<URect> getDamage() const { return _damage; }
 	bool isDamageFull() const { return _damageFull; }
 
+	// Protected by the exclusive frame lock.
+	uint64_t getShadowContent() const { return _shadowContent; }
+	void setShadowContent(uint64_t image) { _shadowContent = image; }
+
 	// On the loop thread: `cb` gets the lock once it is granted - at once, or later on the loop
 	// thread, when the readers ahead of it let go. Waiters are served in order.
 	void lock(PlaneFrameAccess, NotNull<Loop>, LockCallback &&cb);
+	Rc<PlaneFrameLock> tryLockExclusive(NotNull<Loop>);
+	Rc<PlaneFrameLock> tryLockShared(NotNull<Loop>);
 
 protected:
 	friend class PlaneFrameLock;
+	friend class Loop;
+
+	size_t cancelLocks(Loop &);
 
 	struct LockRequest {
 		PlaneFrameAccess access;
@@ -170,11 +183,14 @@ protected:
 
 	uint64_t _serial = 0;
 	uint64_t _contentClock = 0;
+	uint64_t _videoSerial = 0;
+	uint64_t _shadowContent = maxOf<uint64_t>();
 	Rc<InputTraceBatch> _inputTrace;
 	uint64_t _tracePublished = 0;
 	Vector<URect> _damage;
 	bool _damageFull = true;
 	bool _remote = false;
+	bool _presentLayout = false;
 	uint32_t _slot = 0;
 	Rc<ImageObject> _image;
 	Rc<PlaneSlotTable> _slots;

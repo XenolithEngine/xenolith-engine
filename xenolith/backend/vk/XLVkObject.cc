@@ -270,6 +270,29 @@ const ImageMemoryBarrier *Image::getPendingBarrier() const {
 
 void Image::dropPendingBarrier() { _barrier.reset(); }
 
+void Image::stageVideoUpload(Rc<Buffer> &&buffer) {
+	static sprt::atomic<uint64_t> nextSerial = 1;
+	sprt::unique_lock lock(_videoUploadMutex);
+	_videoUpload = sp::move(buffer);
+	_videoUploadSerial = nextSerial.fetch_add(1);
+}
+
+Rc<Buffer> Image::getVideoUpload(uint64_t &serial) const {
+	sprt::unique_lock lock(_videoUploadMutex);
+	serial = _videoUploadSerial;
+	return _videoUpload;
+}
+
+bool Image::hasVideoUpload() const {
+	sprt::unique_lock lock(_videoUploadMutex);
+	return bool(_videoUpload);
+}
+
+void Image::completeVideoUpload(uint64_t serial) {
+	sprt::unique_lock lock(_videoUploadMutex);
+	if (_videoUploadSerial == serial) { _videoUpload = nullptr; }
+}
+
 bool Image::bindMemory(Rc<DeviceMemory> &&mem, VkDeviceSize offset) {
 	auto dev = (Device *)_object.device;
 	if (dev->getTable()->vkBindImageMemory(dev->getDevice(), _image, mem->getMemory(),

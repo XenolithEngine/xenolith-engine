@@ -394,12 +394,12 @@ $(OUT_VK)/toolchain-vulkan.cmake: $(THIS_FILE) $(OUT_VK)/.flags | $(OUT_VK)
 $(SPRT_SO):
 	$(MAKE) -C $(SP_RUNTIME_ROOT) SPRT_SHARED=1 STAPPLER_TARGET=$(SP_ARCH)-tau-none-elf+dll
 
-# Built into $(OUT_VK); the libraries, the headers and the driver's manifest go to the dll sysroot.
-vulkan: $(OUT_VK)/toolchain-vulkan.cmake $(SPRT_SO)
+# Keep the diagnostic PowerVR manifest in OUT_VK for explicit loader selection.
+vulkan-libraries vulkan-powervr: $(OUT_VK)/toolchain-vulkan.cmake $(SPRT_SO)
 	mkdir -p $(OUT_VK)/usr/lib $(OUT_VK)/usr/include $(OUT_VK)/lib/clang
 	for l in m dl rt pthread; do $(HOST_DIR)/bin/llvm-ar rc $(OUT_VK)/usr/lib/lib$$l.a; done
 	ln -sfn $(HOST_DIR)/lib/clang/$(SP_LLVM_VER)/include $(OUT_VK)/lib/clang/include
-	$(MAKE) -C $(MAKE_ROOT) -f vulkan.mk \
+	$(MAKE) -C $(MAKE_ROOT) -f vulkan.mk $(if $(filter vulkan-powervr,$@),powervr,all) \
 		SP_ARCH=$(SP_ARCH) \
 		SP_ARCH_TARGET_CLANG=$(SP_TARGET_CLANG) \
 		SP_TAU_ARCH_FLAGS="$(TAU_ARCH_FLAGS) $(TAU_EL0_FLAGS)" \
@@ -411,6 +411,8 @@ vulkan: $(OUT_VK)/toolchain-vulkan.cmake $(SPRT_SO)
 		SP_AR=$(HOST_DIR)/bin/llvm-ar \
 		LIB_SRC_DIR=$(LIB_SRC_DIR) \
 		MAKE_ROOT=$(MAKE_ROOT)
+
+vulkan: vulkan-libraries
 	mkdir -p $(T_DLL)/usr/share/vulkan/icd.d
 	cp -f $(OUT_VK)/usr/lib/libvulkan.so.1 $(OUT_VK)/usr/lib/libvulkan_lvp.so $(OUT_VK)/usr/lib/libvulkan_virtio.so $(OUT_VK)/usr/lib/libvulkan_broadcom.so $(OUT_VK)/usr/lib/libvulkan_panfrost.so $(T_DLL)/usr/lib/
 	cp -rf $(OUT_VK)/usr/include/vulkan $(OUT_VK)/usr/include/vk_video $(OUT_VK)/usr/include/spirv $(T_DLL)/usr/include/
@@ -426,4 +428,4 @@ lavapipe-host:
 clean:
 	rm -rf $(OUT) $(OUT_DLL) $(OUT_LIBS) $(OUT_VK) $(T_KERNEL) $(T_USER) $(T_DLL)
 
-.PHONY: all kernel user dll libs vulkan lavapipe-host clean
+.PHONY: all kernel user dll libs vulkan vulkan-libraries vulkan-powervr lavapipe-host clean

@@ -23,6 +23,7 @@
 #ifndef XENOLITH_REMOTE_XLREMOTETRANSPORT_H_
 #define XENOLITH_REMOTE_XLREMOTETRANSPORT_H_
 
+#include "XLCoreExternalFrame.h"
 #include "XLRemoteAddress.h"
 
 #include <sprt/runtime/dispatch/event.h> // sprt::dispatch::NativeHandle
@@ -66,6 +67,9 @@ struct SP_PUBLIC PeerIdentity {
 	int64_t gid = -1;
 	int64_t pid = -1;
 	String description; // for logs; never parsed
+#if SPRT_TAU
+	uint64_t tauWmConnection = 0; // Server-local rendezvous identity
+#endif
 
 	String getDescription() const;
 };
@@ -127,6 +131,11 @@ public:
 	// Service the transport: read datagrams, run timers, complete writes. Called from the looper on
 	// readiness and on every update tick.
 	virtual Status handleEvents() = 0;
+
+	virtual core::ExternalFrameResult acquireExternalFrame(Rc<core::ExternalFrameLease> &) {
+		return core::ExternalFrameResult::Unsupported;
+	}
+
 
 	virtual bool isClosed() = 0;
 	virtual void close(bool graceful = true) = 0;

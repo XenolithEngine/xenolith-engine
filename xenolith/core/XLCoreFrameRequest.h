@@ -141,6 +141,8 @@ public:
 	// creation, or a remote client's AcquireFrame. An input handled before it may show in the frame.
 	void setContentClock(uint64_t val) { _contentClock = val; }
 	uint64_t getContentClock() const { return _contentClock; }
+	void setVideoSerial(uint64_t serial) { _videoSerial.store(serial); }
+	uint64_t getVideoSerial() const { return _videoSerial.load(); }
 	void setInputTrace(Rc<InputTraceBatch> trace) { _inputTrace = sp::move(trace); }
 	const Rc<InputTraceBatch> &getInputTrace() const { return _inputTrace; }
 
@@ -176,6 +178,7 @@ protected:
 	PresentDamage _presentDamage;
 	uint64_t _deadline = 0; // absolute monotonic-clock deadline (us); 0 = none
 	uint64_t _contentClock = 0;
+	sprt::atomic<uint64_t> _videoSerial = 0;
 	Rc<InputTraceBatch> _inputTrace;
 
 	Map<const ImageAttachment *, ImageInfoData> _imageSpecialization;

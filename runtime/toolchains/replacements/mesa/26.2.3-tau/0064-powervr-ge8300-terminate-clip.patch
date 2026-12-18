@@ -1,0 +1,38 @@
+--- a/src/imagination/vulkan/pvr_arch_framebuffer.c
++++ b/src/imagination/vulkan/pvr_arch_framebuffer.c
+@@ -31,8 +31,14 @@
+ pvr_render_state_create_ppp_state(struct pvr_device *device,
+                                   struct pvr_render_state *rstate)
+ {
+-   const uint32_t cache_line_size =
+-      pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
++   const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
++   const uint32_t cache_line_size = pvr_get_slc_cache_line_size(dev_info);
++   /* GE8300 terminate coordinates count 16x16 tiles. */
++   const bool ge8300 = pvr_get_packed_bvnc(dev_info) == PVR_BVNC_PACK(22, 68, 54, 30);
++   const uint32_t clip_block_width =
++      ge8300 ? 16U : ROGUE_TA_STATE_TERMINATE0_CLIP_RIGHT_BLOCK_SIZE_IN_PIXELS;
++   const uint32_t clip_block_height =
++      ge8300 ? 16U : ROGUE_TA_STATE_TERMINATE0_CLIP_BOTTOM_BLOCK_SIZE_IN_PIXELS;
+    uint32_t ppp_state[3];
+    VkResult result;
+ 
+@@ -41,16 +47,8 @@
+    }
+ 
+    pvr_csb_pack (&ppp_state[1], TA_STATE_TERMINATE0, term0) {
+-      term0.clip_right =
+-         DIV_ROUND_UP(
+-            rstate->width,
+-            ROGUE_TA_STATE_TERMINATE0_CLIP_RIGHT_BLOCK_SIZE_IN_PIXELS) -
+-         1;
+-      term0.clip_bottom =
+-         DIV_ROUND_UP(
+-            rstate->height,
+-            ROGUE_TA_STATE_TERMINATE0_CLIP_BOTTOM_BLOCK_SIZE_IN_PIXELS) -
+-         1;
++      term0.clip_right = DIV_ROUND_UP(rstate->width, clip_block_width) - 1;
++      term0.clip_bottom = DIV_ROUND_UP(rstate->height, clip_block_height) - 1;
+    }
+ 
+    pvr_csb_pack (&ppp_state[2], TA_STATE_TERMINATE1, term1) {

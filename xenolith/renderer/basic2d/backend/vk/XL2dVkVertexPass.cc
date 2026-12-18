@@ -39,6 +39,7 @@
 #include "backend/vk/XL2dVkParticlePass.h"
 #include "glsl/include/XL2dGlslVertexData.h"
 #include <vulkan/vulkan_core.h>
+#include <sprt/c/__sprt_stdlib.h>
 
 namespace STAPPLER_VERSIONIZED stappler::xenolith::basic2d::vk {
 
@@ -500,6 +501,32 @@ Vector<const core::CommandBuffer *> VertexPassHandle::doPrepareCommands(FrameHan
 					outputImageBarriers);
 		}
 
+#if SPRT_TAU
+		if (!isRedrawSkipped() && __sprt_getenv("XL_VK_UPLOAD_IN_RENDER")) {
+			Set<Image *> updated;
+			uint64_t serial = 0;
+			auto upload = [&](SpanView<VertexSpan> spans) {
+				for (auto &span : spans) {
+					auto material = materials->getMaterialById(span.material);
+					if (!material) { continue; }
+					for (auto &entry : material->getImages()) {
+						if (!entry.dynamic) { continue; }
+						auto image = ref_cast<Image>(entry.dynamic->data.image);
+						if (!image || updated.contains(image.get())) { continue; }
+						uint64_t uploaded = 0;
+						if (auto staging = image->getVideoUpload(uploaded)) {
+							buf.writeImageUpdate(staging, image);
+							updated.emplace(image.get());
+							serial = sprt::max(serial, uploaded);
+						}
+					}
+				}
+			};
+			upload(_vertexBuffer->getVertexData());
+			upload(_vertexBuffer->getOverlayData());
+			if (serial) { handle.getRequest()->setVideoSerial(serial); }
+		}
+#endif
 		prepareRenderPass(buf);
 
 		_data->impl.cast<RenderPass>()->perform(*this, buf,
@@ -753,7 +780,7 @@ void VertexPassHandle::recordOverlayPass(CommandBuffer &buf) {
 	// anything the overlay moved is already inside the damaged rectangle.
 	const VkRect2D *renderArea = nullptr;
 	VkRect2D area;
-	if (hasPartialRedrawArea(area)) {
+	if (!pass->usesAlternativeAttachments(*this) && hasPartialRedrawArea(area)) {
 		renderArea = &area;
 	}
 
@@ -837,21 +864,23 @@ void VertexPassHandle::recordFrameCapture(CommandBuffer &buf) {
 			barriers);
 }
 
-void VertexPassHandle::clearDynamicState(CommandBuffer &buf) {
-	auto currentExtent = getFramebuffer()->getExtent();
+VkRect2D VertexPassHandle::getDrawArea() const {
+	VkRect2D area;
+	auto pass = _data->impl.cast<RenderPass>();
+	if (!pass->usesAlternativeAttachments(*this) && hasPartialRedrawArea(area)) {
+		return area;
+	}
+	const auto extent = getFramebuffer()->getExtent();
+	return {{0, 0}, {extent.width, extent.height}};
+}
 
-	VkViewport viewport{
-		0.0f,
-		0.0f,
-		float(currentExtent.width),
-		float(currentExtent.height),
-		0.0f,
-		1.0f,
-	};
+void VertexPassHandle::clearDynamicState(CommandBuffer &buf) {
+	const auto extent = getFramebuffer()->getExtent();
+	VkViewport viewport{0.0f, 0.0f, float(extent.width), float(extent.height), 0.0f, 1.0f};
 	buf.cmdSetViewport(0, makeSpanView(&viewport, 1));
 
-	VkRect2D scissorRect{{0, 0}, {currentExtent.width, currentExtent.height}};
-	buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
+	const auto area = getDrawArea();
+	buf.cmdSetScissor(0, makeSpanView(&area, 1));
 
 	_dynamicStateId = maxOf<StateId>();
 	_dynamicState = DrawStateValues();
@@ -862,41 +891,38 @@ void VertexPassHandle::applyDynamicState(const FrameContextHandle2d *commands, C
 	if (stateId == _dynamicStateId) {
 		return;
 	}
+	_dynamicStateId = stateId;
 
-	auto currentExtent = getFramebuffer()->getExtent();
-	auto state = commands->getState(stateId);
-	// log::source().verbose("VertexPassHandle", (void *)this, " enable state: ", stateId, " ",
-	// (void *)state);
-	if (!state) {
-		if (_dynamicState.isScissorEnabled()) {
-			_dynamicState.enabled &= ~(core::DynamicState::Scissor);
-			VkRect2D scissorRect{{0, 0}, {currentExtent.width, currentExtent.height}};
-			buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-		}
-	} else {
-		if (state->isScissorEnabled()) {
-			if (_dynamicState.isScissorEnabled()) {
-				if (_dynamicState.scissor != state->scissor) {
-					auto scissorRect = rotateScissor(_constraints, state->scissor);
-					buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-					_dynamicState.scissor = state->scissor;
-				}
-			} else {
-				_dynamicState.enabled |= core::DynamicState::Scissor;
-				auto scissorRect = rotateScissor(_constraints, state->scissor);
-				buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-				_dynamicState.scissor = state->scissor;
-			}
-		} else {
-			if (_dynamicState.isScissorEnabled()) {
-				_dynamicState.enabled &= ~(core::DynamicState::Scissor);
-				VkRect2D scissorRect{{0, 0}, {currentExtent.width, currentExtent.height}};
-				buf.cmdSetScissor(0, makeSpanView(&scissorRect, 1));
-			}
-		}
+	const auto state = commands->getState(stateId);
+	const bool scissored = state && state->isScissorEnabled();
+	const bool wasScissored = _dynamicState.isScissorEnabled();
+	if (!scissored && !wasScissored) {
+		return;
+	}
+	if (scissored && wasScissored && state->scissor == _dynamicState.scissor) {
+		return;
 	}
 
-	_dynamicStateId = stateId;
+	auto area = getDrawArea();
+	if (scissored) {
+		const auto clip = rotateScissor(_constraints, state->scissor);
+		const auto x = sprt::max(area.offset.x, clip.offset.x);
+		const auto y = sprt::max(area.offset.y, clip.offset.y);
+		const auto right = sprt::min(int64_t(area.offset.x) + area.extent.width,
+				int64_t(clip.offset.x) + clip.extent.width);
+		const auto bottom = sprt::min(int64_t(area.offset.y) + area.extent.height,
+				int64_t(clip.offset.y) + clip.extent.height);
+		if (right > x && bottom > y) {
+			area = {{x, y}, {uint32_t(right - x), uint32_t(bottom - y)}};
+		} else {
+			area.extent = {0, 0};
+		}
+		_dynamicState.enabled |= core::DynamicState::Scissor;
+		_dynamicState.scissor = state->scissor;
+	} else {
+		_dynamicState.enabled &= ~core::DynamicState::Scissor;
+	}
+	buf.cmdSetScissor(0, makeSpanView(&area, 1));
 }
 
 } // namespace stappler::xenolith::basic2d::vk

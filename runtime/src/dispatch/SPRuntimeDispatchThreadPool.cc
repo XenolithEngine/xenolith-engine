@@ -196,7 +196,8 @@ void ThreadPool::Worker::threadInit() {
 void ThreadPool::Worker::threadDispose() { Thread::threadDispose(); }
 
 bool ThreadPool::Worker::worker() {
-	if (!_continueExecution.test_and_set()) {
+	// A finalized queue has no further work, including after a wake during cancellation.
+	if (_queue->finalized.load() || !_continueExecution.test_and_set()) {
 		return false;
 	}
 

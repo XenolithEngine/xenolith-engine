@@ -55,6 +55,15 @@ MESA_SONAME := libvulkan_panfrost.so
 MESA_ICD_NAME := panfrost_icd.json
 # mesa_clc, vtn_bindgen2 and panfrost_compile of mesa-host.mk.
 MESA_ENV := PATH=$(MESA_HOST)/bin:$$PATH
+else ifeq ($(MESA_VARIANT),powervr)
+MESA_BUILD := $(SP_INSTALL_PREFIX)/mesa-build-powervr
+MESA_VARIANT_OPTIONS := $(MESA_COMMON_OPTIONS) -Dvulkan-drivers=imagination -Dgallium-drivers= -Dllvm=disabled \
+	-Dmesa-clc=system -Dprecomp-compiler=system
+MESA_LIB := src/imagination/vulkan/libvulkan_powervr_mesa.so
+MESA_ICD := src/imagination/vulkan/powervr_mesa_icd.$(SP_ARCH).json
+MESA_SONAME := libvulkan_powervr_mesa.so
+MESA_ICD_NAME := powervr_mesa_icd.json
+MESA_ENV := PATH=$(MESA_HOST)/bin:$$PATH
 else
 MESA_BUILD := $(SP_INSTALL_PREFIX)/mesa-build
 MESA_VARIANT_OPTIONS := $(MESA_OPTIONS)

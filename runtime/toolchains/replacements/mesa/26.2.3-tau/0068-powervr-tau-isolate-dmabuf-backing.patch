@@ -1,0 +1,37 @@
+--- a/src/imagination/vulkan/pvr_device.c
++++ b/src/imagination/vulkan/pvr_device.c
+@@ -242,6 +242,7 @@
+    const VkImportMemoryFdInfoKHR *fd_info = NULL;
+    VK_FROM_HANDLE(pvr_device, device, _device);
+    enum pvr_winsys_bo_type type = PVR_WINSYS_BO_TYPE_GPU;
++   VkDeviceSize backing_size = pAllocateInfo->allocationSize;
+    struct pvr_device_memory *mem;
+    VkResult result;
+
+@@ -278,8 +279,16 @@
+       case VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO:
+ #ifdef __TAU__
+          if (((const VkExportMemoryAllocateInfo *)ext)->handleTypes &
+-             VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
++             VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) {
++            /* A Tau Region exposes whole 2 MiB units, including buffer padding. */
++            const VkDeviceSize region_unit = 2ull * 1024 * 1024;
++            if (backing_size > UINT64_MAX - (region_unit - 1)) {
++               result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++               goto err_vk_device_memory_destroy;
++            }
++            backing_size = align64(backing_size, region_unit);
+             type = PVR_WINSYS_BO_TYPE_DISPLAY;
++         }
+ #endif
+          break;
+       case VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO:
+@@ -356,7 +365,7 @@
+        * that they can be looked up.
+        */
+       result = device->ws->ops->buffer_create(device->ws,
+-                                              pAllocateInfo->allocationSize,
++                                              backing_size,
+                                               alignment,
+                                               type,
+                                               PVR_WINSYS_BO_FLAG_CPU_ACCESS,

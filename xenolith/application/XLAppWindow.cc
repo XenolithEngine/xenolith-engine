@@ -178,6 +178,7 @@ void AppWindow::releaseSceneInfo() {
 }
 
 void AppWindow::end() {
+	_preparedFrame = nullptr;
 	if (!_presentationEngine) {
 		// The engine never came up (or end() ran twice); the payload still has to be released on
 		// the app thread.
@@ -328,7 +329,7 @@ void AppWindow::handleInputEvents(Vector<InputEventData> &&events) {
 			}
 		}
 		_client->handleInputEvents(getSharedWindowId(), sp::move(events));
-		if (_client->wantsFrameOnInput()) {
+		if (_automaticInputFrames && _client->wantsFrameOnInput()) {
 			setReadyForNextFrame();
 		}
 	}, this, true);
@@ -492,6 +493,17 @@ void AppWindow::acquireFrameData(NotNull<core::PresentationFrame> frame,
 		frame->markRemote();
 	}
 
+	if (_preparedFrame && !frame->hasFlag(core::PresentationFrame::OffscreenTarget)) {
+		auto prepare = sp::move(_preparedFrame);
+		if (_preparedClientGeneration == _renderClientGeneration.load(sprt::memory_order_acquire)
+				&& prepare(*frame)) {
+			// Let the presentation engine schedule image acquisition before submitting.
+			_context->performOnThread([frame = Rc<core::PresentationFrame>(frame), cb = sp::move(cb)]() mutable {
+				cb(frame);
+			}, this, false);
+			return;
+		}
+	}
 
 	_application->performOnAppThread(
 			[this, frame = Rc<core::PresentationFrame>(frame), cb = sp::move(cb),
@@ -880,6 +892,19 @@ void AppWindow::setReadyForNextFrame() {
 	}, this, true);
 }
 
+void AppWindow::setPreparedFrame(Function<bool(core::PresentationFrame &)> &&prepare) {
+	const auto generation = _renderClientGeneration.load(sprt::memory_order_acquire);
+	_context->performOnThread([this, generation, prepare = sp::move(prepare)]() mutable {
+		if (_inCloseRequest || !_presentationEngine
+				|| generation != _renderClientGeneration.load(sprt::memory_order_acquire)) {
+			return;
+		}
+		_preparedClientGeneration = generation;
+		_preparedFrame = sp::move(prepare);
+		_presentationEngine->setReadyForNextFrame();
+	}, this, true);
+}
+
 bool AppWindow::isVirtual() const {
 	return _info && hasFlag(_info->flags, WindowCreationFlags::Virtual);
 }
@@ -933,10 +958,14 @@ void AppWindow::setRenderClient(core::RenderClientChannel *c) {
 	// flag also sees everything the app thread wrote before it.
 	_clientIsRemote.store(c && c->isRemote(), sprt::memory_order_release);
 	_clientWantsPresented.store(c && c->wantsFramePresented(), sprt::memory_order_release);
+	_renderClientGeneration.fetch_add(1, sprt::memory_order_release);
 }
 
 void AppWindow::resetForRenderClientChange() {
 	_context->performOnThread([this] {
+		if (_preparedClientGeneration != _renderClientGeneration.load(sprt::memory_order_acquire)) {
+			_preparedFrame = nullptr;
+		}
 		if (_presentationEngine) {
 			_presentationEngine->resetForRenderClientChange();
 		}

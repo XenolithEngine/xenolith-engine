@@ -118,6 +118,12 @@ THE SOFTWARE.
 #else
 
 #include <sprt/wrappers/libc/stdlib.h>
+#if SPRT_LINUX
+__SPRT_BEGIN_DECL
+char *secure_getenv(const char *);
+int clearenv(void);
+__SPRT_END_DECL
+#endif
 
 // MSVC's <stdlib.h> transitively pulls in <corecrt_malloc.h>, so the _aligned_*
 // family is reachable through <cstdlib>/<stdlib.h> as well as <malloc.h>. Mirror

@@ -52,6 +52,11 @@ THE SOFTWARE.
 #include <sprt/c/sys/__sprt_ioctl.h>
 #include <sprt/c/__sprt_stdarg.h>
 
+#if SPRT_LINUX
+#define FIONBIO 0x5421
+#define FIONREAD 0x541B
+#endif
+
 #define TIOCGWINSZ __SPRT_TIOCGWINSZ
 #define TIOCSWINSZ __SPRT_TIOCSWINSZ
 

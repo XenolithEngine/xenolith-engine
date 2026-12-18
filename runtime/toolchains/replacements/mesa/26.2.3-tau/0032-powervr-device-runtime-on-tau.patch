@@ -1,0 +1,85 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 80715d26302..c3f1a2b6d4e 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -8,6 +8,9 @@
+ #include <time.h>
+ #include <sprt/c/cross/tau_sprt/sprt_tau.h>
+ 
++#include "pvr_csb.h"
++#include "csbgen/rogue/cdm.h"
++#include "hwdef/rogue_hw_defs.h"
+ #include "pvr_device_info.h"
+ #include "pvr_winsys.h"
+ #include "pvr_winsys_helper.h"
+@@ -344,12 +345,32 @@ static VkResult tau_device_info_init(struct pvr_winsys *ws,
+    if (pvr_device_info_init(info, tau->params.bvnc))
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+ 
++   const uint32_t partition_size =
++      PVR_GET_FEATURE_VALUE(info, tile_size_x, 0) *
++      PVR_GET_FEATURE_VALUE(info, tile_size_y, 0) *
++      PVR_GET_FEATURE_VALUE(info, max_partitions, 0) *
++      PVR_GET_FEATURE_VALUE(info, usc_min_output_registers_per_pix, 0);
++   const uint32_t reserved_shared_size =
++      PVR_GET_FEATURE_VALUE(info, common_store_size_in_dwords, 512U * 4U * 4U) -
++      (256U * 4U) - partition_size;
++   const uint32_t max_coeffs = reserved_shared_size -
++      PVR_GET_FEATURE_VALUE(info, isp_max_tiles_in_flight, 0) *
++      ROGUE_MAX_PIXEL_SHARED_REGISTERS - ROGUE_MAX_VERTEX_SHARED_REGISTERS;
++
++   fprintf(stderr, "PowerVR Tau runtime partition=%u shared=%u coeffs=%u\n",
++           partition_size, reserved_shared_size, max_coeffs);
++
+    /* The GE8300 has one core and a single phantom. */
+    *runtime = (struct pvr_device_runtime_info){
+       .core_count = 1,
+       .num_phantoms = 1,
+       .min_free_list_size = TAU_PVR_FIXED_PM_PAGES * ws->page_size,
+       .max_free_list_size = TAU_PVR_FIXED_PM_PAGES * ws->page_size,
++      .reserved_shared_size = reserved_shared_size,
++      .total_reserved_partition_size = partition_size,
++      .max_coeffs = max_coeffs,
++      .cdm_max_local_mem_size_regs =
++         MIN2(max_coeffs, ROGUE_MAX_PER_KERNEL_LOCAL_MEM_SIZE_REGS),
+    };
+    return VK_SUCCESS;
+ }
+@@ -836,6 +858,7 @@ static VkResult tau_transfer_submit(const struct pvr_winsys_transfer_ctx *base,
+    if (info->cmd_count != 1 || !info->cmds[0].fw_stream_len ||
+        info->cmds[0].fw_stream_len > sizeof(info->cmds[0].fw_stream))
+       return VK_ERROR_INITIALIZATION_FAILED;
++   fprintf(stderr, "PowerVR Tau transfer begin\n");
+    VkResult result = tau_wait_sync(info->wait);
+    if (result == VK_SUCCESS)
+       result = tau_submit_sync(base->ws, &ctx->context, TAU_SUBMIT_PVR_TRANSFER,
+@@ -845,5 +868,6 @@ static VkResult tau_transfer_submit(const struct pvr_winsys_transfer_ctx *base,
+                                info->cmds[0].flags.use_single_core, NULL, 0, NULL, NULL);
+    if (result == VK_SUCCESS && signal_sync)
+       result = vk_sync_signal(NULL, signal_sync, 0);
++   fprintf(stderr, "PowerVR Tau transfer complete result=%d\n", result);
+    return result;
+ }
+@@ -936,5 +960,6 @@ static VkResult tau_render_submit(const struct pvr_winsys_render_ctx *base,
+       result = vk_sync_signal(NULL, signal_geom, 0);
+    if (result == VK_SUCCESS && signal_frag)
+       result = vk_sync_signal(NULL, signal_frag, 0);
++   fprintf(stderr, "PowerVR Tau render complete result=%d\n", result);
+    return result;
+ }
+@@ -941,9 +965,14 @@ static VkResult tau_null_job_submit(struct pvr_winsys *ws, struct vk_sync_wait *
+ {
++   fprintf(stderr, "PowerVR Tau barrier begin waits=%u\n", wait_count);
+    for (uint32_t i = 0; i < wait_count; ++i) {
++      fprintf(stderr, "PowerVR Tau barrier wait=%u sync=%p\n", i, (void *)waits[i].sync);
+       VkResult result = vk_sync_wait(NULL, waits[i].sync, waits[i].wait_value,
+                                      VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
++      fprintf(stderr, "PowerVR Tau barrier wait=%u result=%d\n", i, result);
+       if (result != VK_SUCCESS)
+          return result;
+    }
+-   return signal ? vk_sync_signal(NULL, signal->sync, signal->signal_value) : VK_SUCCESS;
++   VkResult result = signal ? vk_sync_signal(NULL, signal->sync, signal->signal_value) : VK_SUCCESS;
++   fprintf(stderr, "PowerVR Tau barrier complete result=%d\n", result);
++   return result;
+ }

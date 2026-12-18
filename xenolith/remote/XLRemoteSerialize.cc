@@ -974,12 +974,28 @@ core::SwapchainConfig deserializeSwapchainConfig(const Value &v) {
 	return c;
 }
 
-// --- CompileMaterials MaterialImage codec ----------------------------------
-//
-// Distinct from the MaterialSet codec's encodeMaterialImage above: there the image is a server-minted
-// registry id (server -> client). Here the client forwards a runtime material to the server, so the
-// image is keyed by its stable wire index and the server resolves the real image (font atlas / static
-// resource) itself; only the descriptor binding + view info are carried.
+bool splitRawImageUpload(BytesView payload, ImageUpload &out, BytesView &trace, bool traced) {
+	out = {};
+	trace = {};
+	if (payload.size() < RawImageHeaderSize) { return false; }
+	BytesViewNetwork data(payload.data(), payload.size());
+	auto window = data.readUnsigned64();
+	auto image = data.readUnsigned64();
+	auto width = data.readUnsigned32();
+	auto height = data.readUnsigned32();
+	auto pixelBytes = uint64_t(width) * height;
+	if (!window || !image || !width || !height || width > 4'096 || height > 4'096
+			|| pixelBytes > QueueCodec::ResourceUploadMaxBytes / 4) {
+		return false;
+	}
+	pixelBytes *= 4;
+	if (data.size() < pixelBytes) { return false; }
+	const auto traceBytes = data.size() - pixelBytes;
+	if (traced ? (!traceBytes || traceBytes > RawImageTraceMaxBytes) : traceBytes != 0) { return false; }
+	out = {window, image, width, height, BytesView(data.data(), size_t(pixelBytes))};
+	trace = BytesView(data.data() + pixelBytes, size_t(traceBytes));
+	return true;
+}
 
 bool decodeImageUpload(const Value &v, ImageUpload &out, bool create) {
 	out = ImageUpload();
@@ -1003,6 +1019,7 @@ bool decodeImageUpload(const Value &v, ImageUpload &out, bool create) {
 	return true;
 }
 
+// CompileMaterials sends a wire index that the server resolves to a local image.
 Value serializeMaterialImage(const core::MaterialImage &mi) {
 	Value v;
 	v.setInteger(int64_t(mi.image && mi.image->image ? mi.image->image->getIndex() : 0), "i");
@@ -2286,11 +2303,18 @@ Value serializeInputTrace(const core::InputTraceBatch &trace) {
 			row.addInteger(int64_t(value));
 		}
 	}
+	if (const auto &image = trace.image; image.serial) {
+		auto &timing = result.addValue(Value(Value::Type::ARRAY));
+		for (auto stamp : {image.serial, image.deadline, image.wake, image.run, image.convert,
+				 image.converted, image.runDone, image.mailbox, image.consumed}) {
+			timing.addInteger(int64_t(stamp));
+		}
+	}
 	return result;
 }
 
 Rc<core::InputTraceBatch> deserializeInputTrace(const Value &value) {
-	if (!value.isArray() || value.size() != 4 || !value.getValue(0).isInteger()
+	if (!value.isArray() || (value.size() != 4 && value.size() != 5) || !value.getValue(0).isInteger()
 			|| value.getInteger(0) != 1 || !value.getValue(1).isInteger() || value.getInteger(1) < 0
 			|| uint64_t(value.getInteger(1)) > maxOf<uint32_t>() || !value.getValue(2).isInteger()
 			|| value.getInteger(2) < 0 || !value.getValue(3).isArray()
@@ -2300,6 +2324,18 @@ Rc<core::InputTraceBatch> deserializeInputTrace(const Value &value) {
 	auto result = Rc<core::InputTraceBatch>::alloc();
 	result->overflow = uint32_t(value.getInteger(1));
 	result->sent = uint64_t(value.getInteger(2));
+	if (value.size() == 5) {
+		const auto &timing = value.getValue(4);
+		if (!timing.isArray() || timing.size() != 9 || !timing.getValue(0).getInteger()) {
+			return nullptr;
+		}
+		for (const auto &stamp : timing.asArray()) {
+			if (!stamp.isInteger() || stamp.getInteger() < 0) { return nullptr; }
+		}
+		auto stamp = [&](size_t i) { return uint64_t(timing.getInteger(i)); };
+		result->image = {stamp(0), stamp(1), stamp(2), stamp(3), stamp(4), stamp(5),
+			stamp(6), stamp(7), stamp(8)};
+	}
 	for (auto &row : value.getValue(3).asArray()) {
 		if (!row.isArray() || (row.size() != 12 && row.size() != 13)) {
 			return nullptr;

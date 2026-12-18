@@ -48,6 +48,7 @@ struct SP_PUBLIC BlendSource {
 	IVec2 origin;
 	uint8_t alpha = 255; // the plane's own alpha, applied on top of the pixels'
 	PlaneBlend blend = PlaneBlend::Opaque;
+	Extent2 dstExtent; // zero uses the source extent
 };
 
 // Compose `clip` of the target: the background, then the sources bottom to top. The target and the
@@ -55,6 +56,9 @@ struct SP_PUBLIC BlendSource {
 // straight colour and is premultiplied here.
 SP_PUBLIC void blendPlanes(const raster::Target &, SpanView<BlendSource> bottomToTop,
 		const Color4F &background, const URect &clip);
+
+// Blend only the intersection of the layer and clip, preserving the pixels beneath it.
+SP_PUBLIC void blendOver(const raster::Target &, const BlendSource &, const URect &clip);
 
 } // namespace stappler::xenolith::compositor
 

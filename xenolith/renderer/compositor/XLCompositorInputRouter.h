@@ -68,6 +68,7 @@ public:
 
 	// A batch from the host window.
 	void handleHostEvents(SpanView<core::InputEventData>);
+	DisplayPlane *findPlane(const Vec2 &host) const;
 	void setTraceRouteCallback(Function<void(const core::InputEventData &, uint32_t)> &&fn) {
 		_traceRoute = sp::move(fn);
 	}
@@ -98,8 +99,6 @@ protected:
 		Rc<DisplayPlane> plane;
 		Vector<core::InputEventData> events;
 	};
-
-	DisplayPlane *findPlane(const Vec2 &host) const;
 
 	// Host pixels (y up) to the plane's pixels (y up).
 	Vec2 toPlane(const DisplayPlane *, const Vec2 &host) const;

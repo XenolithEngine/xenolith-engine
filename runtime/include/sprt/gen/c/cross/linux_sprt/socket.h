@@ -101,7 +101,7 @@ struct __SPRT_MMSGHDR_NAME {
 	unsigned int msg_len;
 };
 
-struct __SPRT_ID(ucred) {
+struct __SPRT_UCRED_NAME {
 	__SPRT_ID(pid_t) pid;
 	__SPRT_ID(uid_t) uid;
 	__SPRT_ID(gid_t) gid;

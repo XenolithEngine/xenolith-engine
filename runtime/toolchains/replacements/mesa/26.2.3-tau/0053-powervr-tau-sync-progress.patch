@@ -1,0 +1,34 @@
+--- a/src/imagination/vulkan/winsys/pvr_tau_sync.c
++++ b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+@@ -44,6 +44,7 @@
+    sync->signaled = true;
+    u_cnd_monotonic_broadcast(&sync->changed);
+    mtx_unlock(&sync->lock);
++   fprintf(stderr, "PowerVR Tau sync signaled=%p\n", (void *)base);
+    return VK_SUCCESS;
+ }
+
+@@ -53,12 +54,13 @@
+    mtx_lock(&sync->lock);
+    sync->signaled = false;
+    mtx_unlock(&sync->lock);
++   fprintf(stderr, "PowerVR Tau sync reset=%p\n", (void *)base);
+    return VK_SUCCESS;
+ }
+
+ static VkResult tau_sync_move(struct vk_device *device, struct vk_sync *dst, struct vk_sync *src)
+ {
+-   PVR_TAU_LOG("PowerVR Tau sync move=%p to=%p\n", (void *)src, (void *)dst);
++   fprintf(stderr, "PowerVR Tau sync move=%p to=%p\n", (void *)src, (void *)dst);
+    if (dst == src)
+       return VK_SUCCESS;
+    struct pvr_tau_sync *out = container_of(dst, struct pvr_tau_sync, base);
+@@ -87,7 +89,7 @@
+       timespec_from_nsec(&time, deadline);
+
+    mtx_lock(&sync->lock);
+-   PVR_TAU_LOG("PowerVR Tau sync wait=%p signaled=%d\n", (void *)base, sync->signaled);
++   fprintf(stderr, "PowerVR Tau sync wait=%p signaled=%d\n", (void *)base, sync->signaled);
+    /* A synchronous submit publishes its point only after the GPU fence. */
+    int status = thrd_success;
+    while (!sync->signaled && status == thrd_success)

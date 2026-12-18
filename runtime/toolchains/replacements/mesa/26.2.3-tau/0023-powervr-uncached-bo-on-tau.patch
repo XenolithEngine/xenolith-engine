@@ -1,0 +1,39 @@
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index d71eb91..f3c17eb 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -16,8 +16,10 @@ enum {
+    TAU_GPU_KIND_POWERVR = 4,
+    TAU_GPU_QUERY_PARAMS = 1,
+    TAU_GPU_BO_MAPPABLE = 1,
++   TAU_GPU_BO_PVR_UNCACHED = 16,
+    TAU_GPU_VM_WRITE = 1,
+    TAU_PVR_BUFFER_DEVICE_ADDRESS = 1,
++   TAU_PVR_UNCACHED_BO = 2,
+    TAU_PVR_GENERAL = 0,
+    TAU_PVR_PDS,
+    TAU_PVR_USC,
+@@ -94,7 +96,9 @@ static VkResult tau_buffer_create(struct pvr_winsys *ws, uint64_t size,
+    struct pvr_tau_winsys *tau = container_of(ws, struct pvr_tau_winsys, base);
+    if (!tau_alive(tau))
+       return VK_ERROR_DEVICE_LOST;
+-   if (type != PVR_WINSYS_BO_TYPE_GPU || flags & ~PVR_WINSYS_BO_FLAG_CPU_ACCESS)
++   const uint32_t supported = PVR_WINSYS_BO_FLAG_CPU_ACCESS |
++      ((tau->params.flags & TAU_PVR_UNCACHED_BO) ? PVR_WINSYS_BO_FLAG_GPU_UNCACHED : 0);
++   if (type != PVR_WINSYS_BO_TYPE_GPU || (flags & ~supported))
+       return VK_ERROR_FEATURE_NOT_PRESENT;
+    if (!size || size > ws->device_heap_size || !util_is_power_of_two_nonzero64(alignment))
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -105,8 +109,10 @@ static VkResult tau_buffer_create(struct pvr_winsys *ws, uint64_t size,
+
+    size = ALIGN_POT(size, ws->page_size);
+    bo->cpu_access = flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS;
+-   VkResult result = tau_result(tau->bo_create(0, bo->cpu_access ? TAU_GPU_BO_MAPPABLE : 0,
+-                                               size, 0, 0, &bo->handle, &bo->data));
++   unsigned bo_flags = bo->cpu_access ? TAU_GPU_BO_MAPPABLE : 0;
++   if (flags & PVR_WINSYS_BO_FLAG_GPU_UNCACHED)
++      bo_flags |= TAU_GPU_BO_PVR_UNCACHED;
++   VkResult result = tau_result(tau->bo_create(0, bo_flags, size, 0, 0, &bo->handle, &bo->data));
+    if (result != VK_SUCCESS) {
+       vk_free(ws->alloc, bo);
+       return result;

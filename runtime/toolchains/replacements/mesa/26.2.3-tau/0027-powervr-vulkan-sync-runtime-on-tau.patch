@@ -1,0 +1,300 @@
+diff --git a/src/imagination/vulkan/meson.build b/src/imagination/vulkan/meson.build
+index 4e41ec6..db6892f 100644
+--- a/src/imagination/vulkan/meson.build
++++ b/src/imagination/vulkan/meson.build
+@@ -53,5 +53,5 @@ pvr_files = files(
+
+ if host_machine.system() == 'tau'
+-  pvr_files += files('winsys/pvr_tau.c')
++  pvr_files += files('winsys/pvr_tau.c', 'winsys/pvr_tau_sync.c', '../../tau/tau_drm.c')
+ else
+   pvr_files += files(
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index b423d4c..9b03a3e 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -21,4 +21,7 @@
+ #include "pvr_border.h"
+ #include "pvr_job_compute.h"
++#include "vk_common_entrypoints.h"
++#include "vk_queue.h"
++#include "vk_sync.h"
+ #include "pvr_clear.h"
+ #include "pvr_entrypoints.h"
+@@ -687,4 +690,71 @@ static void pvr_device_init_default_sampler_state(struct pvr_device *device)
+
+ #ifdef __TAU__
++struct pvr_tau_probe_queue {
++   struct vk_queue queue;
++   struct pvr_compute_ctx *context;
++};
++
++static VkResult pvr_tau_probe_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
++{
++   struct pvr_tau_probe_queue *probe = container_of(queue, struct pvr_tau_probe_queue, queue);
++   VkResult result = pvr_rogue_probe_compute_job(probe->context);
++   if (result != VK_SUCCESS)
++      return result;
++   return vk_sync_signal_many(queue->base.device, submit->signal_count, submit->signals);
++}
++
++static VkResult pvr_tau_probe_fence(struct pvr_compute_ctx *ctx)
++{
++   struct vk_device *vk = &ctx->device->vk;
++   VkDevice device = vk_device_to_handle(vk);
++   const float priority = 1.0f;
++   const VkDeviceQueueCreateInfo queue_info = {
++      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++      .queueCount = 1,
++      .pQueuePriorities = &priority,
++   };
++   struct pvr_tau_probe_queue probe = { .context = ctx };
++   VkResult result = vk_queue_init(&probe.queue, vk, &queue_info, 0);
++   if (result != VK_SUCCESS)
++      return result;
++   probe.queue.driver_submit = pvr_tau_probe_submit;
++
++   const VkFenceCreateInfo fence_info = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
++   VkFence fence;
++   result = vk_common_CreateFence(device, &fence_info, NULL, &fence);
++   if (result == VK_SUCCESS) {
++      const VkSubmitInfo2 submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
++      if (vk_common_GetFenceStatus(device, fence) != VK_NOT_READY) {
++         result = VK_ERROR_INITIALIZATION_FAILED;
++      } else {
++         result = vk_common_QueueSubmit2(vk_queue_to_handle(&probe.queue), 1, &submit, fence);
++         if (result == VK_SUCCESS)
++            result = vk_common_WaitForFences(device, 1, &fence, VK_TRUE, 0);
++         if (result == VK_SUCCESS)
++            result = vk_common_ResetFences(device, 1, &fence);
++         if (result == VK_SUCCESS && vk_common_GetFenceStatus(device, fence) != VK_NOT_READY)
++            result = VK_ERROR_INITIALIZATION_FAILED;
++      }
++      vk_common_DestroyFence(device, fence, NULL);
++   }
++   vk_queue_finish(&probe.queue);
++   return result;
++}
++
++static VkResult pvr_tau_probe_timeline(struct pvr_device *device)
++{
++   struct vk_device *vk = &device->vk;
++   VkResult result;
++   struct vk_sync *timeline;
++   result = vk_sync_create(vk, device->ws->sync_types[1], VK_SYNC_IS_TIMELINE, 1, &timeline);
++   if (result != VK_SUCCESS)
++      return result;
++   result = vk_sync_signal(vk, timeline, 3);
++   if (result == VK_SUCCESS)
++      result = vk_sync_wait(vk, timeline, 2, VK_SYNC_WAIT_COMPLETE, 0);
++   vk_sync_destroy(vk, timeline);
++   return result;
++}
++
+ static VkResult pvr_tau_prepare_compute(void *data)
+ {
+@@ -700,5 +770,5 @@ static VkResult pvr_tau_prepare_compute(void *data)
+       result = pvr_device_init_compute_empty_program(device);
+       if (result == VK_SUCCESS) {
+-         result = pvr_rogue_probe_compute_job(context);
++         result = pvr_tau_probe_fence(context);
+          pvr_bo_suballoc_free(device->pds_compute_empty_program.pvr_bo);
+       }
+@@ -706,8 +776,9 @@ static VkResult pvr_tau_prepare_compute(void *data)
+    }
+    pvr_arch_compute_ctx_destroy(context);
+-   return result;
++   return result == VK_SUCCESS ? pvr_tau_probe_timeline(device) : result;
+ }
+
+ VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
++                                   const VkDeviceCreateInfo *create_info,
+                                    const VkAllocationCallbacks *allocator)
+ {
+@@ -719,7 +790,10 @@ VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+-   vk_object_base_init(&device->vk, &device->vk.base, VK_OBJECT_TYPE_DEVICE);
+-   device->vk.physical = &pdevice->vk;
+-   device->vk.alloc = *alloc;
++   VkResult result = vk_device_init(&device->vk, &pdevice->vk, NULL, create_info, alloc);
++   if (result != VK_SUCCESS) {
++      vk_object_base_finish(&device->vk.base);
++      vk_free(alloc, device);
++      return result;
++   }
+    device->instance = pdevice->instance;
+    device->pdevice = pdevice;
+@@ -731,5 +805,5 @@ VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
+    pvr_bo_suballocator_init(&device->suballoc_usc, device->heaps.usc_heap,
+                             device, PVR_SUBALLOCATOR_USC_SIZE);
+-   VkResult result = pvr_tau_prepare_device(ws, pvr_tau_prepare_compute, device);
++   result = pvr_tau_prepare_device(ws, pvr_tau_prepare_compute, device);
+    pvr_bo_suballocator_fini(&device->suballoc_usc);
+    pvr_bo_suballocator_fini(&device->suballoc_pds);
+@@ -737,5 +811,5 @@ VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
+       result = VK_ERROR_DEVICE_LOST;
+
+-   vk_object_base_finish(&device->vk.base);
++   vk_device_finish(&device->vk);
+    vk_free(alloc, device);
+    return result;
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 57b912f..18578db 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -1382,5 +1382,5 @@ VkResult pvr_CreateDevice(VkPhysicalDevice physicalDevice,
+    /* Keep the fixed GPU VA ranges exclusive through the last teardown. */
+    simple_mtx_lock(&device_init_lock);
+-   VkResult result = pvr_rogue_prepare_context(pdevice, pAllocator);
++   VkResult result = pvr_rogue_prepare_context(pdevice, pCreateInfo, pAllocator);
+    simple_mtx_unlock(&device_init_lock);
+    return result;
+diff --git a/src/imagination/vulkan/winsys/pvr_tau.c b/src/imagination/vulkan/winsys/pvr_tau.c
+index 19fe046..ef03a0b 100644
+--- a/src/imagination/vulkan/winsys/pvr_tau.c
++++ b/src/imagination/vulkan/winsys/pvr_tau.c
+@@ -13,4 +13,5 @@
+ #include "util/u_atomic.h"
+ #include "vk_alloc.h"
++#include "vk_sync_timeline.h"
+
+ enum {
+@@ -62,4 +63,5 @@ _Static_assert(sizeof(struct tau_pvr_job) == 40, "dev.gpu PowerVR job layout");
+ struct pvr_tau_winsys {
+    struct pvr_winsys base;
++   struct vk_sync_timeline_type timeline_type;
+    struct tau_pvr_params params;
+    struct pvr_winsys_heap heaps[TAU_PVR_HEAP_COUNT];
+@@ -547,4 +549,7 @@ VkResult pvr_winsys_create(const char *render_path,
+       .ops = &tau_ops,
+    };
++   ws->timeline_type = vk_sync_timeline_get_type(&pvr_tau_binary_sync_type);
++   ws->base.sync_types[0] = &pvr_tau_binary_sync_type;
++   ws->base.sync_types[1] = &ws->timeline_type.sync;
+    if (!tau_init_heaps(ws)) {
+       pvr_winsys_destroy(&ws->base);
+diff --git a/src/imagination/vulkan/winsys/pvr_tau_sync.c b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+new file mode 100644
+index 0000000..40aced0
+--- /dev/null
++++ b/src/imagination/vulkan/winsys/pvr_tau_sync.c
+@@ -0,0 +1,106 @@
++/* SPDX-License-Identifier: MIT */
++#include "pvr_winsys.h"
++#include "util/cnd_monotonic.h"
++#include "util/timespec.h"
++#include "vk_sync.h"
++
++struct pvr_tau_sync {
++   struct vk_sync base;
++   mtx_t lock;
++   struct u_cnd_monotonic changed;
++   bool signaled;
++};
++
++static VkResult tau_sync_init(struct vk_device *device, struct vk_sync *base, uint64_t initial)
++{
++   struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
++   if (mtx_init(&sync->lock, mtx_plain) != thrd_success)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   if (u_cnd_monotonic_init(&sync->changed) != thrd_success) {
++      mtx_destroy(&sync->lock);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   sync->signaled = initial != 0;
++   return VK_SUCCESS;
++}
++
++static void tau_sync_finish(struct vk_device *device, struct vk_sync *base)
++{
++   struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
++   u_cnd_monotonic_destroy(&sync->changed);
++   mtx_destroy(&sync->lock);
++}
++
++static VkResult tau_sync_signal(struct vk_device *device, struct vk_sync *base, uint64_t value)
++{
++   struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
++   mtx_lock(&sync->lock);
++   sync->signaled = true;
++   u_cnd_monotonic_broadcast(&sync->changed);
++   mtx_unlock(&sync->lock);
++   return VK_SUCCESS;
++}
++
++static VkResult tau_sync_reset(struct vk_device *device, struct vk_sync *base)
++{
++   struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
++   mtx_lock(&sync->lock);
++   sync->signaled = false;
++   mtx_unlock(&sync->lock);
++   return VK_SUCCESS;
++}
++
++static VkResult tau_sync_move(struct vk_device *device, struct vk_sync *dst, struct vk_sync *src)
++{
++   if (dst == src)
++      return VK_SUCCESS;
++   struct pvr_tau_sync *out = container_of(dst, struct pvr_tau_sync, base);
++   struct pvr_tau_sync *in = container_of(src, struct pvr_tau_sync, base);
++   struct pvr_tau_sync *first = (uintptr_t)out < (uintptr_t)in ? out : in;
++   struct pvr_tau_sync *second = first == out ? in : out;
++   mtx_lock(&first->lock);
++   mtx_lock(&second->lock);
++   out->signaled = in->signaled;
++   in->signaled = false;
++   if (out->signaled)
++      u_cnd_monotonic_broadcast(&out->changed);
++   mtx_unlock(&second->lock);
++   mtx_unlock(&first->lock);
++   return VK_SUCCESS;
++}
++
++static VkResult tau_sync_wait(struct vk_device *device, struct vk_sync *base, uint64_t value,
++                              enum vk_sync_wait_flags flags, uint64_t deadline)
++{
++   struct pvr_tau_sync *sync = container_of(base, struct pvr_tau_sync, base);
++   const bool forever = deadline == UINT64_MAX;
++   struct timespec time;
++   if (!forever)
++      timespec_from_nsec(&time, deadline);
++
++   mtx_lock(&sync->lock);
++   /* A synchronous submit publishes its point only after the GPU fence. */
++   int status = thrd_success;
++   while (!sync->signaled && status == thrd_success)
++      status = forever ? u_cnd_monotonic_wait(&sync->changed, &sync->lock) :
++                         u_cnd_monotonic_timedwait(&sync->changed, &sync->lock, &time);
++   const bool signaled = sync->signaled;
++   mtx_unlock(&sync->lock);
++   if (signaled)
++      return VK_SUCCESS;
++   return status == thrd_timedout ? VK_TIMEOUT : VK_ERROR_UNKNOWN;
++}
++
++const struct vk_sync_type pvr_tau_binary_sync_type = {
++   .size = sizeof(struct pvr_tau_sync),
++   .features = VK_SYNC_FEATURE_BINARY | VK_SYNC_FEATURE_GPU_WAIT |
++               VK_SYNC_FEATURE_GPU_MULTI_WAIT | VK_SYNC_FEATURE_CPU_WAIT |
++               VK_SYNC_FEATURE_CPU_RESET | VK_SYNC_FEATURE_CPU_SIGNAL |
++               VK_SYNC_FEATURE_WAIT_PENDING,
++   .init = tau_sync_init,
++   .finish = tau_sync_finish,
++   .signal = tau_sync_signal,
++   .reset = tau_sync_reset,
++   .move = tau_sync_move,
++   .wait = tau_sync_wait,
++};
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index d7a3334..780deb1 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -485,5 +485,7 @@ VkResult pvr_winsys_create(const char *render_path,
+ #ifdef __TAU__
+ struct pvr_physical_device;
++extern const struct vk_sync_type pvr_tau_binary_sync_type;
+ VkResult pvr_rogue_prepare_context(struct pvr_physical_device *pdevice,
++                                   const VkDeviceCreateInfo *create_info,
+                                    const VkAllocationCallbacks *allocator);
+ VkResult pvr_tau_prepare_device(struct pvr_winsys *ws,

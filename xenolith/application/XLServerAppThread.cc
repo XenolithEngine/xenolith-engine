@@ -734,6 +734,12 @@ bool ServerAppThread::hasCredentials() const {
 }
 
 bool ServerAppThread::startListening() {
+	{
+		sprt::unique_lock lock(_postingMutex);
+		if (_stopRequested || _postsStopped) {
+			return false;
+		}
+	}
 	if (_listener && _listener->isOpen()) {
 		log::error("AppThread", "startListening: already listening");
 		return false;
@@ -1034,6 +1040,8 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 		switch (remote::WindowCode(h.code)) {
 		case remote::WindowCode::CompileImage:
 		case remote::WindowCode::UpdateImage:
+		case remote::WindowCode::UpdateImageRaw:
+		case remote::WindowCode::UpdateImageRawTrace:
 		case remote::WindowCode::ReleaseImage:
 			if (conn) { session->handleDynamicImage(h, payload); }
 			return true;
@@ -1164,6 +1172,7 @@ bool ServerAppThread::dispatchSessionMessage(RemoteSession *session, const remot
 			auto w = resolveWindow(windowId);
 			session->countFrameRequest(w == nullptr);
 			if (w) {
+				if (client) { client->invalidateVideoReplay(windowId); }
 				w->setReadyForNextFrame();
 			} else if (session->getPeerInfo().supports(remote::Domain::Window,
 							   toInt(remote::WindowCode::FrameDeclined))) {

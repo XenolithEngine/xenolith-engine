@@ -83,6 +83,7 @@ void performShmPeerProcess();
 void performShmLocalTests();
 void performHandshakeTests();
 void performReplyTableTests();
+void performBlockTransferTests();
 void performBearerKeyTests();
 void performOwnershipTests();
 void performDependencyTests();
