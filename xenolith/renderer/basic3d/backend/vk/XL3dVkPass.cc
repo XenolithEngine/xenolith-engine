@@ -608,13 +608,24 @@ static void Pass3d_record(core::FrameQueue &q, const core::SubpassData &subpass,
 }
 
 bool Pass3d::addToQueue(core::Loop *loop, core::Queue::Builder &builder, Extent2 extent,
-		SpanView<Pipeline3dInfo> appPipelines) {
+		SpanView<Pipeline3dInfo> appPipelines, SpanView<StringView> sampled) {
 	using namespace core;
 
 	auto output = builder.getAttachment("Output");
 	if (!output) {
 		log::source().error("basic3d::Pass3d", "the queue has no Output: build basic2d's first");
 		return false;
+	}
+
+	Vector<const AttachmentData *> images;
+	for (auto name : sampled) {
+		auto image = builder.getAttachment(name);
+		if (!image || !dynamic_cast<ImageAttachment *>(image->attachment.get())
+				|| sprt::find(images.begin(), images.end(), image) != images.end()) {
+			log::source().error("basic3d::Pass3d", "invalid sampled attachment: ", name);
+			return false;
+		}
+		images.emplace_back(image);
 	}
 
 	auto depth = builder.addAttachemnt(DepthAttachmentName,
@@ -662,7 +673,7 @@ bool Pass3d::addToQueue(core::Loop *loop, core::Queue::Builder &builder, Extent2
 	// before basic2d's pass (RenderOrderingHighest), which loads what this one drew
 	builder.addPass("Basic3dPass", PassType::Graphics, RenderOrdering(10),
 			[&](core::QueuePassBuilder &passBuilder) -> Rc<core::QueuePass> {
-		return Rc<Pass3d>::create(passBuilder, output, depth, input, sp::move(pipelines));
+		return Rc<Pass3d>::create(passBuilder, output, depth, input, sp::move(pipelines), images);
 	});
 
 	return true;
@@ -670,7 +681,7 @@ bool Pass3d::addToQueue(core::Loop *loop, core::Queue::Builder &builder, Extent2
 
 bool Pass3d::init(core::QueuePassBuilder &passBuilder, const core::AttachmentData *output,
 		const core::AttachmentData *depth, const core::AttachmentData *input,
-		Vector<PipelineProgram> &&pipelines) {
+		Vector<PipelineProgram> &&pipelines, SpanView<const core::AttachmentData *> sampled) {
 	using namespace core;
 
 	_input = input;
@@ -698,6 +709,24 @@ bool Pass3d::init(core::QueuePassBuilder &passBuilder, const core::AttachmentDat
 	auto depthPass = passBuilder.addAttachment(depth);
 	auto inputPass = passBuilder.addAttachment(input);
 
+	Vector<const AttachmentPassData *> images;
+	for (auto image : sampled) {
+		images.emplace_back(passBuilder.addAttachment(image, [](AttachmentPassBuilder &builder) {
+			builder.setAttachmentOps(AttachmentOps::ReadColor);
+			builder.setFinalLayout(AttachmentLayout::ShaderReadOnlyOptimal);
+			builder.setDependency(AttachmentDependencyInfo{PipelineStage::FragmentShader,
+				AccessType::ShaderRead, PipelineStage::FragmentShader, AccessType::ShaderRead,
+				FrameRenderPassState::Submitted});
+		}));
+	}
+
+	auto addImages = [&](DescriptorSetBuilder &setBuilder) {
+		for (auto image : images) {
+			setBuilder.addDescriptor(image, DescriptorType::CombinedImageSampler,
+					AttachmentLayout::ShaderReadOnlyOptimal);
+		}
+	};
+
 	auto addTextures = [&](DescriptorSetBuilder &setBuilder) {
 		setBuilder.addDescriptorArray(inputPass, MaxTextures, DescriptorType::CombinedImageSampler,
 				AttachmentLayout::ShaderReadOnlyOptimal);
@@ -706,7 +735,12 @@ bool Pass3d::init(core::QueuePassBuilder &passBuilder, const core::AttachmentDat
 	};
 
 	auto layout = passBuilder.addDescriptorLayout("Basic3dLayout",
-			[&](PipelineLayoutBuilder &layoutBuilder) { layoutBuilder.addSet(addTextures); });
+			[&](PipelineLayoutBuilder &layoutBuilder) {
+		layoutBuilder.addSet([&](DescriptorSetBuilder &setBuilder) {
+			addTextures(setBuilder);
+			addImages(setBuilder);
+		});
+	});
 
 	auto addPipelines = [&](SubpassBuilder &subpassBuilder, const PipelineLayoutData *layout,
 								bool translucent) {
@@ -770,6 +804,7 @@ bool Pass3d::init(core::QueuePassBuilder &passBuilder, const core::AttachmentDat
 			addTextures(setBuilder);
 			setBuilder.addDescriptor(depthPass, DescriptorType::InputAttachment,
 					AttachmentLayout::DepthStencilReadOnlyOptimal);
+			addImages(setBuilder);
 		});
 	});
 

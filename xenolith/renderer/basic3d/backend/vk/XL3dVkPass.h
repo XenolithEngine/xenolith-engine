@@ -177,16 +177,16 @@ public:
 		const VertexFormat3d *vertex = nullptr;
 	};
 
-	// adds the pass, its depth and its input to a queue whose Output basic2d has made
+	// Sampled images follow the texture arrays at binding 2, or 3 after translucent depth.
 	static bool addToQueue(core::Loop *, core::Queue::Builder &, Extent2 extent,
-			SpanView<Pipeline3dInfo> = SpanView<Pipeline3dInfo>());
+			SpanView<Pipeline3dInfo> = SpanView<Pipeline3dInfo>(), SpanView<StringView> sampled = {});
 
 	virtual ~Pass3d() = default;
 
 	// the first of `pipelines` is the mesh pipeline, the rest are the app's in their order
 	virtual bool init(core::QueuePassBuilder &, const core::AttachmentData *output,
 			const core::AttachmentData *depth, const core::AttachmentData *input,
-			Vector<PipelineProgram> &&pipelines);
+			Vector<PipelineProgram> &&pipelines, SpanView<const core::AttachmentData *> sampled = {});
 
 	const core::AttachmentData *getInput() const { return _input; }
 	SpanView<String> getPipelineNames() const { return _pipelineNames; }
