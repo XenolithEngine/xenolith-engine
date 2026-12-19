@@ -3,3 +3,5 @@
 /musl/src/
 /musl/build/
 /musl/*-unknown-linux-musl/
+/wamr-restricted-debug/
+/wamr-restricted-release/

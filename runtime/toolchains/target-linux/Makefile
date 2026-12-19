@@ -117,6 +117,11 @@ endef
 $(foreach a,$(GNU_ARCHS),$(eval $(call linux_target,$(a),gnu,glibc)))
 $(foreach a,$(MUSL_ARCHS),$(eval $(call linux_target,$(a),musl,musl)))
 
+.PHONY: restricted-wamr
+restricted-wamr:
+	$(MAKE) -f $(THIS_FILE) SP_ARCH=x86_64 SP_TARGET=x86_64-unknown-linux-gnu \
+		OUT_SYSROOT=$(OUT_SYSROOT)/x86_64-unknown-linux-gnu restricted-wamr-build
+
 # e2k-цели собираются внешним lcc (libc живёт в тулчейне). $(1)=арка,
 # $(2)=флаг режима разрядности (lcc -m32/-m64; e2k64 совпадает с умолчанием
 # -m64, поэтому пуст), $(3)=каталог libc-архивов в поставке lcc (lib64|lib32).
@@ -364,6 +369,13 @@ $(SP_INSTALL_PREFIX)/usr/lib/libicuuc.a: $(MAKE_ROOT)icu.mk
 $(SP_INSTALL_PREFIX)/usr/lib/libcurl-openssl.a: ../common/curl.mk $(SP_INSTALL_PREFIX)/usr/lib/libssl.a $(SP_INSTALL_PREFIX)/usr/lib/libngtcp2.a $(SP_INSTALL_PREFIX)/usr/lib/libnghttp3.a $(SP_INSTALL_PREFIX)/usr/include/idn2.h \
 		$(SP_INSTALL_PREFIX)/usr/lib/libz.a $(SP_INSTALL_PREFIX)/usr/lib/libzstd.a $(SP_INSTALL_PREFIX)/usr/lib/libbrotlienc.a
 	$(MAKE) -f $< $(FORWARD_VARS) VARIANT=openssl
+
+ifeq ($(SP_TARGET),x86_64-unknown-linux-gnu)
+.PHONY: restricted-wamr-build
+restricted-wamr-build:
+	$(MAKE) -f ../common/wamr-restricted.mk $(FORWARD_VARS) \
+		RESTRICTED_OUTPUT=$(abspath $(MAKE_ROOT)../targets/$(SP_TARGET)/usr/lib)
+endif
 
 # Both archives are produced by one submake in a shared build directory.
 $(SP_INSTALL_PREFIX)/usr/lib/libiwasm-debug.a: | $(SP_INSTALL_PREFIX)/usr/lib/libiwasm-release.a

@@ -102,3 +102,19 @@ OSTYPE_EXEC_LDFLAGS := -Wl,--import-memory,--shared-memory,--max-memory=$(OSTYPE
 OSTYPE_LIB_LDFLAGS :=
 
 WASM := 1
+
+ifeq ($(LOCAL_WASM_LIBRARY),1)
+ifneq ($(TARGET_ARCH),wasm32)
+$(error LOCAL_WASM_LIBRARY requires wasm32)
+endif
+LOCAL_MODULES += runtime_libc_freestanding
+LOCAL_INCLUDES_OBJS += $(GLOBAL_ROOT)/runtime/include \
+	$(GLOBAL_ROOT)/runtime/include_libc/cxx $(GLOBAL_ROOT)/runtime/libcxx/include \
+	$(GLOBAL_ROOT)/runtime/include_libc
+LOCAL_SRCS_OBJS += $(GLOBAL_ROOT)/runtime/wasm-library/SPRTWasmLibrary.cpp
+OSTYPE_EXEC_LDFLAGS := -Wl,--no-entry,--export-memory,--stack-first,-z,stack-size=131072 \
+	-Wl,--initial-memory=2097152,--max-memory=8388608
+TARGET_GENERAL_CFLAGS := $(filter-out -matomics -mbulk-memory,$(TARGET_GENERAL_CFLAGS)) -mno-atomics -mno-bulk-memory -mno-bulk-memory-opt
+TARGET_GENERAL_CXXFLAGS := $(filter-out -matomics -mbulk-memory,$(TARGET_GENERAL_CXXFLAGS)) -mno-atomics -mno-bulk-memory -mno-bulk-memory-opt -fno-rtti -Werror=global-constructors -Werror=exit-time-destructors
+TARGET_GENERAL_LDFLAGS := $(filter-out -matomics -mbulk-memory,$(TARGET_GENERAL_LDFLAGS)) -mno-atomics -mno-bulk-memory -mno-bulk-memory-opt
+endif
