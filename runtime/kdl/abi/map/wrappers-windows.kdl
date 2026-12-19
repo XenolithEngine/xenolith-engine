@@ -10,7 +10,8 @@ header "sprt/wrappers/windows/__sprt_config.h" external=#true {
 header "sprt/wrappers/windows/__sprt_intrin.h" external=#true {
     include "sprt/c/bits/__sprt_def.h"
     type AbnormalTermination GetExceptionCode GetExceptionInformation InterlockedAdd64 InterlockedAnd64 InterlockedCompareExchange
-    type InterlockedExchange InterlockedExchange64 InterlockedExchangeAdd InterlockedExchangePointer InterlockedOr InterlockedOr64
+    type InterlockedCompareExchange64 InterlockedExchange InterlockedExchange64 InterlockedExchangeAdd InterlockedExchangeAdd64
+    type InterlockedExchangePointer InterlockedOr InterlockedOr64
     type SPRT_WRAPPERS_WINDOWS___SPRT_INTRIN_H_ _EXCEPTION_POINTERS abnormal_termination exception_code exception_info
     type (p)DEF_LDAR (p)DEF_STLR
 }

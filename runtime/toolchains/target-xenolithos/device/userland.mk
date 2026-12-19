@@ -41,17 +41,17 @@ TARGET_VULKANINFO := $(USERLAND_SYSROOT)/usr/bin/vulkaninfo
 $(TARGET_BUSYBOX): $(TARGET_GLIBC) $(BUSYBOX_SRC_DIR) | check-engine
 	rm -rf $(TBUILD)/busybox
 	mkdir -p $(TBUILD)/busybox
-	make -C $(BUSYBOX_SRC_DIR) O=$(abspath $(TBUILD)/busybox) defconfig
+	make -C $(BUSYBOX_SRC_DIR) O=$(abspath $(TBUILD)/busybox) HOSTCC="$(abspath $(HOST_GCC_CC))" defconfig
 	sed -i 's/^CONFIG_TELNETD=y/# CONFIG_TELNETD is not set/' $(TBUILD)/busybox/.config
 	sed -i 's/^CONFIG_HTTPD=y/# CONFIG_HTTPD is not set/'     $(TBUILD)/busybox/.config
-	make -C $(BUSYBOX_SRC_DIR) O=$(abspath $(TBUILD)/busybox) oldconfig
+	make -C $(BUSYBOX_SRC_DIR) O=$(abspath $(TBUILD)/busybox) HOSTCC="$(abspath $(HOST_GCC_CC))" oldconfig
 	PATH=$(TARGET_PATH):$$PATH make -C $(BUSYBOX_SRC_DIR) \
 		O=$(abspath $(TBUILD)/busybox) \
-		CC="$(CROSS_CC)" HOSTCC=cc CROSS_COMPILE=$(SP_TARGET_TRIPLE)- \
+		CC="$(CROSS_CC)" HOSTCC="$(abspath $(HOST_GCC_CC))" CROSS_COMPILE=$(SP_TARGET_TRIPLE)- \
 		SKIP_STRIP=y $(SP_NJOBS)
 	PATH=$(TARGET_PATH):$$PATH make -C $(BUSYBOX_SRC_DIR) \
 		O=$(abspath $(TBUILD)/busybox) \
-		CC="$(CROSS_CC)" CROSS_COMPILE=$(SP_TARGET_TRIPLE)- \
+		CC="$(CROSS_CC)" HOSTCC="$(abspath $(HOST_GCC_CC))" CROSS_COMPILE=$(SP_TARGET_TRIPLE)- \
 		CONFIG_PREFIX=$(abspath $(USERLAND_SYSROOT)) install
 	@echo "[userland] busybox -> $@"
 

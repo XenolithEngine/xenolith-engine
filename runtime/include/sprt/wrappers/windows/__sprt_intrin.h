@@ -32,9 +32,12 @@ __SPRT_C_FUNC long _InterlockedOr(long volatile *_Value, long _Mask);
 __SPRT_C_FUNC long _InterlockedIncrement(long volatile *_Addend);
 __SPRT_C_FUNC long _InterlockedDecrement(long volatile *_Addend);
 __SPRT_C_FUNC long _InterlockedExchangeAdd(long volatile *_Addend, long _Value);
+__SPRT_C_FUNC __int64 _InterlockedExchangeAdd64(__int64 volatile *_Addend, __int64 _Value);
 __SPRT_C_FUNC void *_InterlockedExchangePointer(void *volatile *_Target, void *_Value);
 __SPRT_C_FUNC long _InterlockedCompareExchange(long volatile *_Destination, long _Exchange,
 		long _Comparand);
+__SPRT_C_FUNC __int64 _InterlockedCompareExchange64(__int64 volatile *_Destination,
+		__int64 _Exchange, __int64 _Comparand);
 __SPRT_C_FUNC long _InterlockedExchange(long volatile *_Target, long _Value);
 __SPRT_C_FUNC __int64 _InterlockedExchange64(__int64 volatile *_Target, __int64 _Value);
 __SPRT_C_FUNC __int64 _InterlockedOr64(__int64 volatile *_Value, __int64 _Mask);
@@ -47,8 +50,10 @@ __SPRT_C_FUNC int _abnormal_termination(void);
 #pragma intrinsic(_InterlockedIncrement)
 #pragma intrinsic(_InterlockedDecrement)
 #pragma intrinsic(_InterlockedExchangeAdd)
+#pragma intrinsic(_InterlockedExchangeAdd64)
 #pragma intrinsic(_InterlockedExchangePointer)
 #pragma intrinsic(_InterlockedCompareExchange)
+#pragma intrinsic(_InterlockedCompareExchange64)
 #pragma intrinsic(_InterlockedExchange)
 #pragma intrinsic(_InterlockedExchange64)
 #pragma intrinsic(_InterlockedOr64)
@@ -255,8 +260,10 @@ __SPRT_C_FUNC SPRT_FORCEINLINE __int64 _InterlockedAdd64(__int64 volatile *targe
 #define InterlockedExchange64 _InterlockedExchange64
 #define InterlockedOr64 _InterlockedOr64
 #define InterlockedExchangeAdd _InterlockedExchangeAdd
+#define InterlockedExchangeAdd64 _InterlockedExchangeAdd64
 #define InterlockedExchangePointer _InterlockedExchangePointer
 #define InterlockedCompareExchange _InterlockedCompareExchange
+#define InterlockedCompareExchange64 _InterlockedCompareExchange64
 #define InterlockedExchange _InterlockedExchange
 #define InterlockedAdd64 _InterlockedAdd64
 #define InterlockedAnd64 _InterlockedAnd64

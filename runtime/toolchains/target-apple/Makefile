@@ -388,15 +388,19 @@ $(SP_INSTALL_PREFIX)/usr/lib/$(SP_VVL_LIB): $(MAKE_ROOT)vulkan-validation.mk $(S
 $(SP_INSTALL_PREFIX)/usr/lib/libMoltenVK.dylib: $(MAKE_ROOT)moltenvk.mk $(SP_INSTALL_PREFIX)/usr/lib/libvulkan.dylib
 	$(MAKE) -f $< $(FORWARD_VARS)
 
-$(SP_INSTALL_PREFIX)/usr/include/vulkan/vulkan.h: ../common/vulkan-headers.mk
+$(SP_INSTALL_PREFIX)/usr/include/vulkan/vulkan.h: ../common/vulkan-headers.mk \
+		$(LIB_SRC_DIR)/vulkan-headers/include/vulkan/vulkan_core.h
 	$(MAKE) -f $< $(FORWARD_VARS)
 	touch $(SP_INSTALL_PREFIX)/usr/include/vulkan/vulkan.h
 
-$(SP_INSTALL_PREFIX)/usr/include/spirv/unified1/spirv.h: ../common/spirv-headers.mk
+$(SP_INSTALL_PREFIX)/usr/include/spirv/unified1/spirv.h: ../common/spirv-headers.mk \
+		$(LIB_SRC_DIR)/spirv-headers/include/spirv/unified1/spirv.h
 	$(MAKE) -f $< $(FORWARD_VARS)
 	touch $(SP_INSTALL_PREFIX)/usr/include/spirv/unified1/spirv.h
 
-$(SP_INSTALL_PREFIX)/usr/include/spirv-tools/libspirv.hpp: ../common/spirv-tools.mk
+$(SP_INSTALL_PREFIX)/usr/include/spirv-tools/libspirv.hpp: ../common/spirv-tools.mk \
+		$(LIB_SRC_DIR)/spirv-tools/CMakeLists.txt \
+		$(SP_INSTALL_PREFIX)/usr/include/spirv/unified1/spirv.h
 	$(MAKE) -f $< $(FORWARD_VARS)
 	touch $(SP_INSTALL_PREFIX)/usr/include/spirv-tools/libspirv.hpp
 
