@@ -1,0 +1,65 @@
+diff --git a/core/iwasm/common/wasm_runtime_common.c b/core/iwasm/common/wasm_runtime_common.c
+index 6e9e542..f7db641 100644
+--- a/core/iwasm/common/wasm_runtime_common.c
++++ b/core/iwasm/common/wasm_runtime_common.c
+@@ -2435,6 +2435,12 @@ wasm_runtime_set_instruction_count_limit(WASMExecEnv *exec_env,
+ {
+     exec_env->instructions_to_execute = instructions_to_execute;
+ }
++
++int
++wasm_runtime_get_instruction_count_remaining(WASMExecEnv *exec_env)
++{
++    return exec_env->instructions_to_execute;
++}
+ #endif
+ 
+ WASMFuncType *
+diff --git a/core/iwasm/include/wasm_export.h b/core/iwasm/include/wasm_export.h
+index 81efb8f..275c384 100644
+--- a/core/iwasm/include/wasm_export.h
++++ b/core/iwasm/include/wasm_export.h
+@@ -1876,6 +1876,10 @@ WASM_RUNTIME_API_EXTERN void
+ wasm_runtime_set_instruction_count_limit(wasm_exec_env_t exec_env,
+                                          int instruction_count);
+ 
++/* Remaining instructions in a metered classic interpreter environment. */
++WASM_RUNTIME_API_EXTERN int
++wasm_runtime_get_instruction_count_remaining(wasm_exec_env_t exec_env);
++
+ /**
+  * Dump runtime memory consumption, including:
+  *     Exec env memory consumption
+diff --git a/core/iwasm/interpreter/wasm_interp_classic.c b/core/iwasm/interpreter/wasm_interp_classic.c
+index 9f7e03e..ffae928 100644
+--- a/core/iwasm/interpreter/wasm_interp_classic.c
++++ b/core/iwasm/interpreter/wasm_interp_classic.c
+@@ -1548,12 +1548,12 @@ get_global_addr(uint8 *global_data, WASMGlobalInstance *global)
+ 
+ #if WASM_ENABLE_INSTRUCTION_METERING != 0
+ #define CHECK_INSTRUCTION_LIMIT()                                 \
+-    if (instructions_left == 0) {                                 \
++    if (exec_env->instructions_to_execute == 0) {                                 \
+         wasm_set_exception(module, "instruction limit exceeded"); \
+         goto got_exception;                                       \
+     }                                                             \
+-    else if (instructions_left > 0)                               \
+-        instructions_left--;
++    else if (exec_env->instructions_to_execute > 0)                               \
++        exec_env->instructions_to_execute--;
+ #else
+ #define CHECK_INSTRUCTION_LIMIT() (void)0
+ #endif
+@@ -1602,12 +1602,6 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
+     uint8 local_type, *global_addr;
+     uint32 cache_index, type_index, param_cell_num, cell_num;
+ 
+-#if WASM_ENABLE_INSTRUCTION_METERING != 0
+-    int instructions_left = -1;
+-    if (exec_env) {
+-        instructions_left = exec_env->instructions_to_execute;
+-    }
+-#endif
+ 
+ #if WASM_ENABLE_EXCE_HANDLING != 0
+     int32_t exception_tag_index;

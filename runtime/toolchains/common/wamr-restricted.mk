@@ -17,6 +17,9 @@ RESTRICTED_FLAGS := -DWAMR_BUILD_PLATFORM=linux -DWAMR_BUILD_TARGET=X86_64 \
 
 .PHONY: all
 all:
+	@patch="$(abspath ../replacements/wasm-micro-runtime/0001-classic-remaining-fuel.patch)"; \
+		if git -C "$(LIB_SRC_DIR)/$(LIBNAME)" apply --reverse --check "$$patch"; then :; \
+		else git -C "$(LIB_SRC_DIR)/$(LIBNAME)" apply "$$patch"; fi
 	cmake -S $(LIB_SRC_DIR)/$(LIBNAME) -B wamr-restricted-debug -G Ninja $(CONFIGURE_CMAKE) $(RESTRICTED_FLAGS) -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS_DEBUG="-O0 -g"
 	cmake --build wamr-restricted-debug --parallel 8
 	cmake -S $(LIB_SRC_DIR)/$(LIBNAME) -B wamr-restricted-release -G Ninja $(CONFIGURE_CMAKE) $(RESTRICTED_FLAGS) -DCMAKE_BUILD_TYPE=Release
@@ -24,3 +27,5 @@ all:
 	$(call rule_mkdir,$(RESTRICTED_OUTPUT))
 	$(call rule_cp,wamr-restricted-debug/libiwasm.a,$(RESTRICTED_OUTPUT)/libiwasm-restricted-debug.a)
 	$(call rule_cp,wamr-restricted-release/libiwasm.a,$(RESTRICTED_OUTPUT)/libiwasm-restricted-release.a)
+	$(call rule_mkdir,$(RESTRICTED_OUTPUT)/../include/wamr)
+	$(call rule_cp,$(LIB_SRC_DIR)/$(LIBNAME)/core/iwasm/include/wasm_export.h,$(RESTRICTED_OUTPUT)/../include/wamr/wasm_export.h)
